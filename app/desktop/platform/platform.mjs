@@ -25,6 +25,7 @@ export function createDesktopPlatform({
   let epoch = 0
   let memorySession = 0
   let disconnecting = false
+  let starting = 0
 
   function send(path, init = {}) {
     if (!API_PATH.test(path) || path.includes('\\') || path.includes('#')) {
@@ -65,11 +66,12 @@ export function createDesktopPlatform({
     const activeEpoch = epoch
     const verifier = randomBytes(48).toString('base64url')
     const codeChallenge = createHash('sha256').update(verifier, 'ascii').digest('base64url')
+    starting += 1
     const { response, data } = await json('/api/desktop-auth/device/start', {
       codeChallenge,
       deviceName: '浪浪创意工作台 · Windows',
       client: 'walangx-studio',
-    })
+    }).finally(() => { starting -= 1 })
     if (!response.ok || !data.deviceCode || !data.userCode) throw platformError('平台授权暂不可用，请稍后重试', 'PLATFORM_DEVICE_START')
     if (activeEpoch !== epoch) throw platformError('授权已取消', 'PLATFORM_DEVICE_CANCELLED', 409)
     const approval = new URL(data.verificationUriComplete)
@@ -154,9 +156,10 @@ export function createDesktopPlatform({
   }
 
   async function request(path, init = {}) {
-    const { expectedAccountId, ...requestInit } = init
+    const { expectedAccountId, assertAttachmentAccount, ...requestInit } = init
     const requestEpoch = epoch
     function verifyAccount() {
+      assertAttachmentAccount?.()
       if (requestEpoch !== epoch || (expectedAccountId && expectedAccountId !== account?.id)) {
         throw platformError('平台账号已切换', 'PLATFORM_ACCOUNT_CHANGED', 409)
       }
@@ -218,6 +221,29 @@ export function createDesktopPlatform({
         const isCurrent = () => sameSession() && Boolean(token) && account?.id === accountId;
         return isCurrent() ? { id:accountId, realm:origin, isCurrent } : null;
       } catch { return null; }
+    },
+    // A display profile from status() is not proof of the attachment principal.
+    // The closure also invalidates requests already in flight across A → B → A.
+    async captureAttachmentAccount() {
+      const transitioning = () => disconnecting || starting > 0 || Boolean(device && now() < device.expiresAt);
+      if (transitioning()) throw platformError('平台账号尚未确认，请稍后重试。', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
+      const session = memorySession;
+      const assertCurrent = () => {
+        if (transitioning() || session !== memorySession) {
+          throw platformError('平台账号已切换，请重新提交素材。', 'DESKTOP_AGENT_ACCOUNT_CHANGED', 409);
+        }
+      };
+      const storedToken = await durable.get(TOKEN_KEY);
+      assertCurrent();
+      if (!token && !storedToken && !account) return { account:'', assertCurrent };
+      const response = await request('/auth/me', { assertAttachmentAccount:assertCurrent, signal:AbortSignal.timeout(8000) });
+      const profile = await response.json();
+      assertCurrent();
+      const id = profile?.id == null ? '' : String(profile.id);
+      if (!response.ok || !id || id !== account?.id) {
+        throw platformError('无法确认当前平台账号，请稍后重试。', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
+      }
+      return { account:id, assertCurrent };
     },
     openApproval: () => device ? openExternal(device.approval) : null,
     async status() {

@@ -42,10 +42,10 @@ export function agentMessageMatches(message, scope, allowLegacy = false) {
   const thread = message?.studioCreationThreadId || (message?.studioCreationMode === 'agent' ? 'legacy' : '')
   if (!message || !validId(message.id) || thread !== scope.thread) return false
   if (message.agentImageScope) {
-    const { owner, project, session } = message.agentImageScope
-    return owner === scope.owner && message.ownerUserId === owner && project === scope.project && session === scope.session
+    const { owner, project, session, thread: boundThread, account } = message.agentImageScope
+    return owner === scope.owner && message.ownerUserId === owner && project === scope.project && session === scope.session && boundThread === scope.thread && account === scope.account
   }
-  if (!allowLegacy || (message.ownerUserId && message.ownerUserId !== scope.owner)) return false
+  if (scope.account !== undefined || !allowLegacy || (message.ownerUserId && message.ownerUserId !== scope.owner)) return false
   // Home threads share project storage with canvas; their own UUID identifies their message stream.
   return scope.thread ? (!message.workflowProjectId || message.workflowProjectId === scope.project)
     : (message.role === 'user' || message.workflowProjectId === scope.project)
@@ -66,6 +66,11 @@ export function shortClarification(text) {
     || /^(?:横版|竖版|横向|纵向|方形|正方形|横图|竖图|[1248]K|\d{1,4}\s*(?:张|个))$/i.test(value)
 }
 
+export function continuesAgentImageTask(text) {
+  const value = String(text || '').trim().replace(/[。！!]+$/, '')
+  return shortClarification(value) || /^(?:继续(?:生成)?|先做已确认(?:的)?\s*[1-9一二三四五六七八九十]\s*件)$/u.test(value)
+}
+
 // Only the immediately preceding exchange in this scope may supply an active task.
 // Committed entries point to exact source message IDs; no history/name/thumbnail search.
 export function priorAgentImageTask(messages, scope, currentId = '', { allowLegacy = true } = {}) {
@@ -75,8 +80,12 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   const previousUser = before.findLast(row => row.role === 'user')
   if (!previousUser) return null
   const reply = before.slice(before.lastIndexOf(previousUser) + 1).findLast(row => row.role === 'assistant' && row.parentMessageId === previousUser.id)
-  if (!reply || (!requestsClarification(reply) && reply.errorCode !== 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE')) return null
   const saved = previousUser.agentImageTask
+  if (!reply || reply.customApiTasks?.length || reply.action || reply.generation || reply.agentImageTerminal) return null
+  // A committed binding is available for an explicitly continued task even when the
+  // model asked in prose rather than using the clarification tool. It is not automatically sent.
+  if (!requestsClarification(reply) && reply.errorCode !== 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE'
+      && !(reply.status === 'completed' && validId(saved?.id) && Array.isArray(saved.keys))) return null
   const byMessage = new Map(before.filter(row => row.role === 'user').map(row => [row.id, row]))
   const sourceEntries = saved && Array.isArray(saved.keys) ? saved.keys.slice(0, AGENT_IMAGE_LIMIT).flatMap(key => {
     if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_-]{1,128}$/.test(key)) return []
@@ -85,8 +94,11 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
     // History edits/deletions must not turn a required source into silent text-to-image.
     return [source || { key, messageId:mid, assetId:'', name:'已失效的原图' }]
   }) : normalizeImageEntries(previousUser.files, previousUser.id)
-  if (!sourceEntries.length) return null
-  return { id: validId(saved?.id) ? saved.id : previousUser.id, entries: sourceEntries }
+  const id = validId(saved?.id) ? saved.id : previousUser.id
+  // Removing every image leaves a binding with no images, not a reason to
+  // recreate the old list or silently change the active task ID.
+  if (!sourceEntries.length && !(id !== previousUser.id && normalizeImageEntries(byMessage.get(id)?.files, id).length)) return null
+  return { id, entries: sourceEntries }
 }
 
 export function selectAgentImageTask({ messages, scope, current, allowLegacy = true, history = true }) {
@@ -97,9 +109,13 @@ export function selectAgentImageTask({ messages, scope, current, allowLegacy = t
   const matchedChoice = Boolean(prior && choice.taskId === prior.id)
   const explicitContinuation = choice.mode === 'continue' && matchedChoice
   const own = normalizeImageEntries(current.files, current.id)
-  const continued = !!prior && choice.mode !== 'new' && (explicitContinuation || shortClarification(current.accountOperationText || current.c))
-  // Current explicit attachments always replace the passive set; removing old chips affects only inheritance.
+  const continued = !!prior && choice.mode !== 'new' && (explicitContinuation ||
+    (choice.mode !== 'continue' && continuesAgentImageTask(current.accountOperationText || current.c)))
+  // Explicit continuation adds submitted attachments in order. Removing the old
+  // chip and submitting a replacement is atomic; a new task never sees old chips.
   const dropped = new Set(matchedChoice && Array.isArray(choice.omit) ? choice.omit.slice(0, AGENT_IMAGE_LIMIT) : [])
-  const entries = own.length || !continued ? own : prior.entries.filter(row => !dropped.has(row.key))
-  return { id: continued ? prior.id : current.id, entries, continued: continued && !own.length }
+  const seen = new Set()
+  const entries = [...(continued ? prior.entries.filter(row => !dropped.has(row.key)) : []), ...own]
+    .filter(({key, assetId}) => { const id = assetId || key; return !seen.has(id) && seen.add(id) })
+  return { id: continued ? prior.id : current.id, entries, continued }
 }

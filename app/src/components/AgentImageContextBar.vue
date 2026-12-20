@@ -10,8 +10,8 @@
     </button>
     <button type="button" :aria-pressed="mode === 'continue'" @click="emit('mode',mode === 'continue' ? '' : 'continue')">续接任务</button>
     <button type="button" :aria-pressed="mode === 'new'" @click="emit('mode',mode === 'new' ? '' : 'new')">新任务</button>
-    <small v-if="hasExplicit">发送新附件会替换自动续接的原图；历史消息不变。</small>
-    <small v-else>明确的短参数会自动续接；其他补充可点「续接任务」。</small>
+    <small v-if="hasExplicit">续接时追加新附件；替换请先移除旧引用。新任务只用本次提交的附件。</small>
+    <small v-else>简短的续接语句可沿用原图；其他补充可点「续接任务」。</small>
   </div>
 </template>
 <script setup>

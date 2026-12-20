@@ -285,7 +285,7 @@
       @check-update="manualCheckUpdate"
       @canvas-results="setCanvasResults"
       :before-sync="saveDesktopStudioProject" :canvas-plugins="desktopCanvasPlugins" :prompt-source="desktopPromptSource"
-      @close="showStudioSettings = false" @changed="loadModels" @platform-status="desktopPlatformConnected = $event"
+      @close="showStudioSettings = false" @changed="loadModels" @platform-status="onDesktopPlatformStatus"
       @project-changed="refreshDesktopStudioProject" @theme="theme !== $event && toggleTheme()" @appearance="showWallpaper = true"
       @toggle-plugin="setDesktopCanvasPlugin" @prompt-source="setDesktopPromptSource" @open-prompts="switchPage('cases')" />
     <DesktopMediaImportDialog v-if="mediaLinkTarget" :busy="mediaLinkBusy" :error="mediaLinkError"
@@ -2924,7 +2924,7 @@ import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
-import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, isAgentImage, priorAgentImageTask, selectAgentImageTask, shortClarification } from '../../shared/agent-image-context.js'
+import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, continuesAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
 import { createImageOriginalStatus, imageStatusKey } from '../utils/chat-image-original-status.js'
 import { assetToCreationAttachment, creationAttachmentIssue, mergeCreationAttachments } from '../utils/creationAttachments.js'
 import { allowChatImageDrop, hasChatImageDrag, takeChatImageDrop, endChatImageDrag } from '../utils/chat-image-drag.js'
@@ -13029,13 +13029,35 @@ function openSyncedAsset(id) {
 }
 const chatTxt = ref('')
 const studioCreationThreadId = ref('')
+const desktopAttachmentAccount = ref(null)
+let attachmentAccountEpoch = 0
+function onDesktopPlatformStatus(connected) {
+  desktopPlatformConnected.value = connected
+  attachmentAccountEpoch += 1
+  desktopAttachmentAccount.value = null
+  resetAgentImageChoice(homeImageChoice)
+  resetAgentImageChoice(canvasImageChoice)
+  void refreshDesktopAttachmentAccount().catch(() => {})
+}
+async function refreshDesktopAttachmentAccount() {
+  const epoch = attachmentAccountEpoch
+  try {
+    const { account } = await studioRequest('agent-attachment-account')
+    if (typeof account !== 'string' || epoch !== attachmentAccountEpoch) throw Error('无法确认当前平台账号')
+    desktopAttachmentAccount.value = account
+    return account
+  } catch (error) {
+    if (epoch === attachmentAccountEpoch) desktopAttachmentAccount.value = null
+    throw error
+  }
+}
 const homeImageChoice = reactive({ mode:'', omit:[] })
 const canvasImageChoice = reactive({ mode:'', omit:[] })
 const unavailableOriginals = reactive(new Set())
 const imageOriginalStatus = createImageOriginalStatus(unavailableOriginals)
 function imageOriginalUnavailable(surface,entryKey) { return unavailableOriginals.has(imageStatusKey(imageScope(surface),entryKey)) }
 function imageScope(surface, thread = surface === 'home' ? studioCreationThreadId.value : '') {
-  return { owner:String(user.value?.id || user.value?.userId || ''), project:activeProjectId.value, session:thread || customApiChatSessionId, thread }
+  return { owner:String(user.value?.id || user.value?.userId || ''), project:activeProjectId.value, session:thread || customApiChatSessionId, thread, account:desktopAttachmentAccount.value }
 }
 const homeImageTask = computed(() => studioCreationThreadId.value ? priorAgentImageTask(chatMsgs.value,imageScope('home')) : null)
 const canvasImageTask = computed(() => priorAgentImageTask(chatMsgs.value,imageScope('canvas'),'',{
@@ -14013,8 +14035,9 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
 
   const images = files.filter(isImageFile)
   const videos = files.filter(isVideoFile)
+  const attachmentAccount = mode === 'agent' ? await refreshDesktopAttachmentAccount() : null
   const inheritsImages = mode === 'agent' && params.useHistory !== false && homeImageChoice.mode !== 'new'
-    && (homeImageChoice.mode === 'continue' || shortClarification(text)) && homeImageTask.value?.entries.some(entry => !homeImageChoice.omit.includes(entry.key))
+    && (homeImageChoice.mode === 'continue' || continuesAgentImageTask(text)) && homeImageTask.value?.entries.some(entry => !homeImageChoice.omit.includes(entry.key))
   const feature = mode === 'agent' ? (images.length || inheritsImages ? 'vision' : 'agent')
     : mode === 'image' ? (images.length ? 'image-to-image' : 'text-to-image')
     : videos.length || images.length > 1 ? 'reference-to-video' : (images.length ? 'image-to-video' : 'text-to-video')
@@ -14037,7 +14060,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
         return { file, attachmentId: crypto.randomUUID(), name: file.name, type: canvasMediaMime(file) || file.type }
       }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
-      projectId, imageChoice:collectAgentImageChoice(homeImageChoice,homeImageTask.value),
+      projectId, attachmentAccount, imageChoice:collectAgentImageChoice(homeImageChoice,homeImageTask.value),
       creation: { mode, modelId, threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
     let accepted = false
@@ -14139,6 +14162,11 @@ async function submitAssistantComposer() {
     if (!status) window.$toast?.('未提交，请检查任务卡的参数和提示。','info',3500)
     return Boolean(status)
   }
+  let attachmentAccount
+  if (isDesktopStudio && activePage.value === 'workspace' && !attachFiles.value.some(item => isChatVideoAttachment(item) || isVideoFile(item.file))) {
+    try { attachmentAccount = await refreshDesktopAttachmentAccount() }
+    catch (error) { warnMsg.value = error.message; return false }
+  }
   const submission = {
     id: createChatRequestId(),
     text: assistantComposerText.value.trim() || (attachFiles.value.some(item => isChatVideoAttachment(item) || isVideoFile(item.file)) ? '请分析这段视频并输出逐镜脚本' : '请分析这些附件'),
@@ -14149,7 +14177,7 @@ async function submitAssistantComposer() {
     skillId: selectedAssistantSkillId.value,
     context: currentAssistantContext(),
     editSelection: assistantEditSelection.value,
-    projectId:activeProjectId.value, imageChoice:collectAgentImageChoice(canvasImageChoice,canvasImageTask.value), imageSession:customApiChatSessionId,
+    projectId:activeProjectId.value, attachmentAccount, imageChoice:collectAgentImageChoice(canvasImageChoice,canvasImageTask.value), imageSession:customApiChatSessionId,
   }
   resetAgentImageChoice(canvasImageChoice)
   chatTxt.value = ''
@@ -18225,6 +18253,8 @@ async function doChat(msg, options = {}) {
   const scopedTurn = desktopTurn && !submission?.organize && Boolean(studioThreadId || onCanvas)
   const imageTurnScope = scopedTurn ? imageScope(studioThreadId ? 'home' : 'canvas',studioThreadId) : null
   if (scopedTurn) {
+    // Preserve the original account on retries; never re-stamp a stored message after a switch.
+    imageTurnScope.account = options.retryUserMessage ? userChatMessage.agentImageScope?.account : submission?.attachmentAccount
     Object.assign(userChatMessage, { ownerUserId, agentImageScope:imageTurnScope,
       agentImageChoice:submission?.imageChoice || userChatMessage.agentImageChoice || {mode:'',omit:[]} })
     assistantChatMessage.agentImageScope = imageTurnScope
@@ -18254,7 +18284,12 @@ async function doChat(msg, options = {}) {
   let videoAnalysisMessage = resumedVideoAnalysis?.analysisMessage || null
   chatScroll.toBottom()
   try {
-    // 计算附件：文本读取原文；图片先压缩并经认证直传保存为持久资产，只把 assetId/URL 带入请求体。
+    if (scopedTurn) {
+      const account = await run.waitFor(refreshDesktopAttachmentAccount)
+      if ((options.retryUserMessage || submission?.attachmentAccount !== undefined) && account !== imageTurnScope.account) throw Error('平台账号已切换，请重新提交素材。')
+      imageTurnScope.account = account
+    }
+    // 计算附件：存原图和独立预览；请求体只传持久引用。
     let extraText = ''
     const imgs = []
     let videoMedia = resumedVideoAnalysis?.media || null
@@ -18331,8 +18366,10 @@ async function doChat(msg, options = {}) {
     refreshChatSummary()
     // 构建压缩消息体：只发送最近 3 轮左右，旧内容用本地摘要承接。
     const allMessages = studioThreadId ? (studioCreationThreads.value.get(studioThreadId)?.messages || []) : chatMsgs.value
+    const sameAccountMessages = scopedTurn
+      ? allMessages.filter(row => row === userChatMessage || row.agentImageScope?.account === imageTurnScope.account) : allMessages
     const history = creation?.useHistory === false ? [userChatMessage] : desktopTurn
-      ? threadPrefix(allMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
+      ? threadPrefix(sameAccountMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
     const body = buildCompactChatMessagesForRequest(history,userChatMessage)
     if (scopedTurn) {
       if (desktopChatProjectId !== imageTurnScope.project || imageTurnScope.project !== activeProjectId.value) throw Error('项目已切换，请在原对话中重试。')
@@ -18342,7 +18379,7 @@ async function doChat(msg, options = {}) {
       if (!await run.waitFor(() => persistChatMessages())) throw Error('无法保存附件引用，请重试。')
     }
     const turnContext = desktopTurn ? {
-      history:creation?.useHistory !== false, projectId:workflowProjectId, organize:submission?.organize === true,
+      history:creation?.useHistory !== false, projectId:imageTurnScope?.project || workflowProjectId, organize:submission?.organize === true,
       ...(scopedTurn ? {taskAttachments:{projectId:imageTurnScope.project,thread:studioThreadId,messageId:userChatMessage.id}} : {}),
       tasks:recentMediaTasks(history,ownerUserId,workflowProjectId),
       uploadTurns:scopedTurn || studioThreadId ? [] : history.slice(0,-1).filter(m=>m.role==='user' && m.files?.length).slice(-4).reverse().map(m=>m.id),
@@ -24529,6 +24566,7 @@ async function tryAutoAuth() {
     ])
     desktopPlatformConnected.value = platform?.connected === true
     user.value = localUser
+    void refreshDesktopAttachmentAccount().catch(() => {})
     return
   }
   if (!hasStoredSession()) return

@@ -31,11 +31,13 @@ describe('Agent image task boundaries', () => {
     const committed=(entries,id=reduced.id)=>({...next,agentImageTask:{id,keys:entries.map(x=>x.key)}})
     expect(ids(task(after,[a,r,committed(reduced.entries),reply(next.id),after]))).toEqual(['B'])
     expect(ids(task(after,[a,r,committed([]),reply(next.id),after]))).toEqual([])
-    const replace={...next,files:[img('C'),img('A'),img('C')]}
+    const appended={...next,files:[img('C'),img('A'),img('C')]}
+    expect(ids(task(appended))).toEqual(['A','B','C'])
+    const replace={...appended,agentImageChoice:{mode:'continue',taskId:a.id,omit:['reqA:B']}}
     const replaced=task(replace)
-    expect(ids(replaced)).toEqual(['C','A'])
-    expect(replaced.continued).toBe(false)
-    expect(ids(task(after,[a,r,{...replace,agentImageTask:{id:replaced.id,keys:replaced.entries.map(x=>x.key)}},reply(next.id),after]))).toEqual(['C','A'])
+    expect(ids(replaced)).toEqual(['A','C'])
+    expect(replaced.continued).toBe(true)
+    expect(ids(task(after,[a,r,{...replace,agentImageTask:{id:replaced.id,keys:replaced.entries.map(x=>x.key)}},reply(next.id),after]))).toEqual(['A','C'])
   })
   test('strict scope excludes other projects, home threads, sessions, users, and explicitly disabled legacy recovery', () => {
     for (const changed of [{owner:'somebody'}, {session:'other'}, {project:'other'}, {thread:'other'}]) {

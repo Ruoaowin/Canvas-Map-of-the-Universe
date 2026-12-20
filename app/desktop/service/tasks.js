@@ -4,6 +4,7 @@ import { formatFromBytes, readRemoteMediaResponse } from './media-proxy.js';
 import { validateSvg } from './svg-result.js';
 import { imageReturnSource } from '../../server/services/custom-api-media.js';
 import { desktopError } from './store.js';
+import { agentAccountChanged, resolveAgentAccount } from './agent-image-context.js';
 import { referenceSizeMessage } from './reference-images.js';
 import { desktopVideoProfile } from './video-profiles.js';
 import { defaultResultPreferences, resultFormat } from '../../shared/canvas-result-preferences.js';
@@ -136,18 +137,30 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return task;
   }
   // Resolve the entire proposal before storing any cards. No generation or billing here.
-  async function draftBatch(entries, signal) {
+  async function draftBatch(entries, signal, attachmentAccount) {
     if (!entries.length || entries.length > 4 || entries.some(e=>!['image','edit','video'].includes(e.kind))) throw desktopError('任务明细无效');
     const drafts = await Promise.all(entries.map(({kind, body}) => {
       const { useAgentOriginals, ...proposal } = body;
       return prepare(kind, proposal, randomUUID(), false, useAgentOriginals === true);
     }));
     signal.throwIfAborted();
+    attachmentAccount?.assertCurrent();
+    if (attachmentAccount) for (const task of drafts) {
+      if (task.platformAccount && task.platformAccount !== attachmentAccount.account) throw agentAccountChanged();
+      task.attachmentAccount = attachmentAccount.account;
+    }
     return store.transaction(() => drafts.map(task => view(store.write('task', task.id, task))));
+  }
+  async function verifyAttachmentAccount(task) {
+    if (task.attachmentAccount === undefined && !task.useAgentOriginals) return;
+    const scope = await resolveAgentAccount(platform);
+    if (scope.account !== task.attachmentAccount || (task.platformAccount && task.platformAccount !== scope.account)) throw agentAccountChanged();
+    return scope.assertCurrent;
   }
   async function edit(id, body) {
     const row = requireTask(id);
     if (row.status !== 'confirmation_required') throw desktopError('任务已确认，无法修改', 'DESKTOP_TASK_ALREADY_STARTED', 409);
+    const assertAttachmentAccount = await verifyAttachmentAccount(row);
     let selection=row.selection, platformAccount=row.platformAccount;
     if (body.modelId !== undefined) {
       if (typeof body.modelId !== 'string' || !body.modelId.trim()) throw desktopError('请选择生成模型');
@@ -156,6 +169,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       if(selection.source==='platform' && !platformAccount) throw desktopError('请先连接平台账号','PLATFORM_LOGIN_REQUIRED',401);
       if(row.platformAccount && platformAccount && row.platformAccount!==platformAccount) throw desktopError('平台账号已更换，请重新创建任务');
     }
+    assertAttachmentAccount?.();
+    if (platformAccount && row.attachmentAccount !== undefined && platformAccount !== row.attachmentAccount) throw agentAccountChanged();
     const current=requireTask(id);
     if(current.status!=='confirmation_required'||current.updatedAt!==row.updatedAt) throw desktopError('任务状态已变化，请刷新后重试','TASK_CHANGED',409);
     return update(row, { selection,platformAccount, prompt: promptText(body.prompt ?? row.prompt), parameters: parametersFor({...row,selection}, body.parameters || body) });
@@ -163,7 +178,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
 
   async function platformRequest(task, path, body, signal) {
     if (!platform?.request || task.platformAccount !== await account()) throw desktopError('请连接提交此任务的平台账号', 'PLATFORM_ACCOUNT_CHANGED', 401);
-    return cloudJson(await platform.request(path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal, expectedAccountId: task.platformAccount }));
+    task.assertAttachmentAccount?.();
+    return cloudJson(await platform.request(path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal, expectedAccountId: task.platformAccount, assertAttachmentAccount:task.assertAttachmentAccount }));
   }
   async function uploadPlatformReferences(task, input, signal, video = false) {
     const urls = [];
@@ -333,6 +349,11 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   const backlogLimit = 16;
   const busy = () => desktopError('执行任务过多，请稍后重试', 'DESKTOP_TASK_LIMIT', 429);
   async function confirm(id, wait = false, { waitForImageSlot = false } = {}) {
+    const before = requireTask(id);
+    if (before.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : before;
+    if (stopping) throw busy();
+    const assertAttachmentAccount = before.attachmentAccount !== undefined || before.useAgentOriginals ? await verifyAttachmentAccount(before) : undefined;
+    assertAttachmentAccount?.();
     const task = requireTask(id);
     if (task.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : task;
     if (stopping) throw busy();
@@ -346,6 +367,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
           while (!stopping && submissions.size >= submissionLimit && requireTask(id).status === 'confirmation_required') {
             await Promise.race(submissions.values());
           }
+          assertAttachmentAccount?.();
           return await confirm(id, wait);
         } finally { imageAdmission.delete(id); }
       })();
@@ -359,9 +381,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       // Freeze the preference at confirmation. Mask coordinates require the original source pixels.
       if (task.references.length && task.feature !== 'masked-edit' && !task.mask && !task.selectionInput) {
         const prefs = referencePreferences();
-        // Agent originals were explicitly selected for this task. Transport preferences still
-        // apply, but never transcode those originals before the provider receives them.
-        submitted.imagePreferences.referenceImages = task.useAgentOriginals && prefs ? { ...prefs, compress:false } : prefs;
+        // A plan-bound reference is sent as verified bytes, not a transcode or a hosted URL.
+        submitted.imagePreferences.referenceImages = task.useAgentOriginals && prefs ? { ...prefs, compress:false, hostEnabled:false } : prefs;
       }
       const svg = task.parameters.acceptSvg || (task.canvasResult && formats.length === 1 && formats[0] === 'svg');
       const parameters = { ...task.parameters };
@@ -371,7 +392,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     }
     const row = update(task, submitted);
     queueUsage(row.id);
-    const promise = launch(row);
+    const promise = launch({ ...row, assertAttachmentAccount });
     return wait ? promise : row;
   }
   function cancel(id) {

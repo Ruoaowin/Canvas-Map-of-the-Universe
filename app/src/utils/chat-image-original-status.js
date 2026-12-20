@@ -1,5 +1,5 @@
 export function imageStatusKey(scope, entryKey) {
-  return JSON.stringify([scope.owner,scope.project,scope.session,scope.thread,entryKey])
+  return JSON.stringify([scope.owner,scope.project,scope.session,scope.thread,scope.account,entryKey])
 }
 
 export function createImageOriginalStatus(unavailable) {

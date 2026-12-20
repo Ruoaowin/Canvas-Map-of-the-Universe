@@ -5,6 +5,19 @@ import { desktopError } from './store.js';
 
 const idLike = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const unavailable = () => desktopError(AGENT_IMAGE_MISSING, 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE', 409);
+export const agentAccountChanged = () => desktopError('平台账号已切换，请重新提交素材。', 'DESKTOP_AGENT_ACCOUNT_CHANGED', 409);
+
+export async function resolveAgentAccount(platform) {
+  try {
+    const scope = await platform.captureAttachmentAccount();
+    if (typeof scope?.account !== 'string' || typeof scope.assertCurrent !== 'function') throw Error('Unknown attachment account');
+    scope.assertCurrent();
+    return scope;
+  } catch (error) {
+    if (error.code === 'DESKTOP_AGENT_ACCOUNT_CHANGED') throw error;
+    throw desktopError('无法确认当前平台账号，请稍后重试。', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
+  }
+}
 
 async function imageRecord(file, assets) {
   const id = agentImageId(file);
@@ -28,41 +41,52 @@ async function projectChat(req, deps, projectId) {
 
 function scopedMessage(req, saved, scope, id) {
   if (!idLike(id) || !idLike(scope.session) || (scope.thread && scope.thread !== scope.session) || (!scope.thread && saved.sessionId !== scope.session)) throw unavailable();
-  const message = saved.messages?.find(row => row.id === id && row.role === 'user');
-  // Explicit reuse is from a message visible in the current project/branch. Passive
-  // inheritance separately disallows legacy fork ancestors and cross-session scope.
-  if (!agentMessageMatches(message, scope, true)) throw unavailable();
-  return message;
+  // Match ownership before resolving a message ID; IDs from another account
+  // in the same project must neither shadow nor satisfy the current lookup.
+  const rows = saved.messages?.filter(row => row.id === id && row.role === 'user' && agentMessageMatches(row, scope));
+  if (rows?.length !== 1) throw unavailable();
+  return rows[0];
 }
 
 export async function resolveAgentTurnImages(req, body, deps) {
   const { projectId, thread = '', messageId } = body.turnContext?.taskAttachments || {};
-  const scope = { owner:req.user.id, project:projectId, session:body.sessionId, thread };
+  const { account, assertCurrent } = deps.attachmentAccount;
+  const scope = { owner:req.user.id, project:projectId, session:body.sessionId, thread, account };
+  if (body.turnContext.projectId !== projectId) throw unavailable();
   const saved = await projectChat(req, deps, projectId);
   const current = scopedMessage(req, saved, scope, messageId);
-  if (!current.agentImageScope) throw unavailable();
-  const task = selectAgentImageTask({ messages:saved.messages, scope, current, history:body.turnContext.history !== false,
-    allowLegacy: Boolean(thread) || !(saved.tree?.current?.parent || saved.tree?.current?.at) });
+  const task = selectAgentImageTask({ messages:saved.messages, scope, current, history:body.turnContext.history !== false });
   if (task.entries.length > AGENT_IMAGE_LIMIT) throw desktopError('一次最多使用 8 张参考图，请分批处理。');
-  const unique = new Set();
+  const committed = current.agentImageTask;
+  if (committed?.id !== task.id || !Array.isArray(committed.keys) || committed.keys.length !== task.entries.length
+      || task.entries.some((entry,i) => entry.key !== committed.keys[i])) throw unavailable();
   const references = [];
   for (const entry of task.entries) {
-    let image;
-    try { image = await imageRecord({ ...entry, kind:'image' },deps.assets); }
-    catch (error) { if (error.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE') error.unavailableEntry = entry.key; throw error; }
-    if (unique.has(image.id)) continue;
-    unique.add(image.id);
-    references.push({assetId:image.id, expectedOriginalSha256:deps.assets.get(image.id).sha256});
+    // Snapshot the content-addressed digest before checking the file. Keep the key
+    // for precise failures if the original vanishes between preparation and dispatch.
+    const sha256 = deps.assets.get(entry.assetId)?.sha256;
+    try {
+      await imageRecord({ ...entry, kind:'image' },deps.assets);
+      if (!sha256 || deps.assets.get(entry.assetId)?.sha256 !== sha256) throw unavailable();
+    } catch (error) { if (error.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE') error.unavailableEntry = entry.key; throw error; }
+    references.push({assetId:entry.assetId, expectedOriginalSha256:sha256, entryKey:entry.key});
   }
+  assertCurrent();
   return { references, continued:task.continued };
 }
 
 export function registerMessageImageLookup(app, deps) {
+  app.get('/api/desktop/agent-attachment-account', async (_req, res) => {
+    const { account, assertCurrent } = await resolveAgentAccount(deps.platform);
+    assertCurrent();
+    res.set('Cache-Control','no-store').json({ok:true, account});
+  });
   app.get('/api/desktop/projects/:projectId/chat/attachments/:messageId/:index', async (req, res) => {
     const { projectId, messageId, index } = req.params;
     if (!/^\d{1,2}$/.test(index)) throw unavailable();
+    const { account, assertCurrent } = await resolveAgentAccount(deps.platform);
     const saved = await projectChat(req, deps, projectId);
-    const scope = { owner:req.user.id, project:projectId, session:req.query.session, thread:req.query.thread || '' };
+    const scope = { owner:req.user.id, project:projectId, session:req.query.session, thread:req.query.thread || '', account };
     const source = scopedMessage(req, saved, scope, messageId);
     const entry = agentMessageImageEntries(source.files,source.id).find(row => row.index === Number(index));
     if (!entry) throw unavailable();
@@ -73,6 +97,7 @@ export function registerMessageImageLookup(app, deps) {
     res.set('Cache-Control','no-store');
     try {
       const image = await imageRecord(source.files[entry.index],deps.assets);
+      assertCurrent();
       res.json({ok:true,image});
     } catch (error) {
       if (expected === entry.key && error.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE') {

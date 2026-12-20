@@ -30,10 +30,11 @@ const withDeadline = (signal, deadline) => signal ? AbortSignal.any([signal, dea
 export async function desktopRequest(urlValue, options = {}, expectedOrigin = '') {
   const url = new URL(urlValue);
   if (url.username || url.password || (expectedOrigin && url.origin !== expectedOrigin)) throw remoteError();
-  const { timeout = 180_000, deadline = AbortSignal.timeout(timeout), ...init } = options;
+  const { timeout = 180_000, deadline = AbortSignal.timeout(timeout), assertAttachmentAccount, ...init } = options;
   const signal = withDeadline(init.signal, deadline);
-  if (!LOOPBACK.has(url.hostname)) return customApiRequest(url, { ...init, signal });
+  if (!LOOPBACK.has(url.hostname)) return customApiRequest(url, { ...init, signal, beforeSend:assertAttachmentAccount });
   if (!expectedOrigin || !['http:', 'https:'].includes(url.protocol)) throw remoteError();
+  assertAttachmentAccount?.();
   try { return await fetch(url, { ...init, signal, redirect: 'error' }); }
   catch { throw remoteError(); }
 }
@@ -62,7 +63,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       const temporary = id.startsWith('temp-') ? store.read('tempImage', id) : null;
       if (temporary) return { ...dataMedia(temporary.base64, temporary.mime), name: temporary.name };
       if (row.expectedOriginalSha256) {
-        const unavailable = () => desktopError(AGENT_IMAGE_MISSING,'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE',409);
+        const unavailable = () => Object.assign(desktopError(AGENT_IMAGE_MISSING,'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE',409), { unavailableEntry: row.entryKey });
         if (record?.sha256 !== row.expectedOriginalSha256) throw unavailable();
         let bytes;
         try { bytes = await readFile(assets.locate(record).path,{signal}); }
@@ -147,7 +148,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
   }
 
   async function generate(task, signal) {
-    if (task.kind !== 'image') return generateMedia(task, signal, requestFor);
+    const guardedSend = (selection, url, options) => requestFor(selection, url, { ...options, assertAttachmentAccount:task.assertAttachmentAccount });
+    if (task.kind !== 'image') return generateMedia(task, signal, guardedSend);
     const seconds = task.imagePreferences?.timeoutSeconds ?? IMAGE_TIMEOUT_DEFAULT;
     const timeout = seconds * 1000;
     // One deadline across script calls, builtin requests and response-body reads.
@@ -155,7 +157,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     let response;
     const send = async (selection, url, options) => {
       response = undefined;
-      response = await requestFor(selection, url, { ...options, deadline });
+      response = await guardedSend(selection, url, { ...options, deadline });
       return response;
     };
     try {
@@ -181,7 +183,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       video: { ...binding, createPath: '/v1/videos', statusPath: '/v1/videos/{task_id}', contentPath: '/v1/videos/{task_id}/content' } };
   }
 
-  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384 } = {}) {
+  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384, assertAttachmentAccount } = {}) {
     const config = modelConfig(selection);
     const key = await getKey(selection);
     const build = endpointMode => {
@@ -199,7 +201,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     };
     const send = async endpointMode => {
       const request = build(endpointMode);
-      const response = await requestFor(selection, request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal });
+      const response = await requestFor(selection, request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal, assertAttachmentAccount });
       return { response, collector: createCustomAgentCollector(config.protocol, endpointMode, onEvent) };
     };
     let attempt = await send(config.agent.endpointMode);
@@ -213,8 +215,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     return result;
   }
 
-  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens } = {}) {
-    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens });
+  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens, assertAttachmentAccount } = {}) {
+    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens, assertAttachmentAccount });
     const latest = messages.findLast(message => message.role === 'user');
     const content = latest?.content;
     const parts = Array.isArray(content) ? content : [];
@@ -222,13 +224,13 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     const images = parts.map(part => part.image_url?.url).filter(Boolean);
     let nativeResult;
     const result = await invokeModelScript(selection, { capability: 'text', feature: images.length ? 'vision' : 'agent', messages, prompt, images }, {
-      request: requestFor, getKey, signal,
+      request: (route, url, options) => requestFor(route, url, { ...options, assertAttachmentAccount }), getKey, signal,
       native: async (overrides, requestSignal) => {
         const next = scriptPrompt(overrides?.prompt, prompt);
         const turns = next === prompt ? messages : messages.map(message => message === latest
           ? { ...message, content: parts.length ? [{ type: 'text', text: next }, ...parts.filter(part => part.type !== 'text')] : next }
           : message);
-        nativeResult = await agentBuiltin(selection, turns, { signal: requestSignal, tools });
+        nativeResult = await agentBuiltin(selection, turns, { signal: requestSignal, tools, assertAttachmentAccount });
         return { content: nativeResult.content };
       },
     });
@@ -322,7 +324,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     const key = await getKey(selection);
     const model = selection.model;
     if (kind === 'video' && isExtraVideoAdapter(model.adapter)) {
-      return runExtraVideo(task, { request: (url, options) => requestFor(selection, url, options), key, readMedia, signal });
+      return runExtraVideo(task, { request: (url, options) => send(selection, url, options), key, readMedia, signal });
     }
     if (kind === 'image' && isExtraImageAdapter(model.adapter)) {
       return generateExtraImage(model.adapter, {
@@ -342,7 +344,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       if (task.feature === 'image-to-video' && imageUrls[0]) instance.image = videoImage(imageUrls[0]);
       if (task.feature === 'reference-to-video') instance.referenceImages = imageUrls.map(value => ({ image: videoImage(value), referenceType: 'asset' }));
       const url = joinCustomApiUrl(config.baseUrl, '/v1beta/models/{model}:predictLongRunning', { model: model.model });
-      const response = await requestFor(selection, url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify({ instances: [instance], parameters: { aspectRatio: parameters.ratio, durationSeconds: parameters.duration, resolution: parameters.resolution } }), signal });
+      const response = await send(selection, url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify({ instances: [instance], parameters: { aspectRatio: parameters.ratio, durationSeconds: parameters.duration, resolution: parameters.resolution } }), signal });
       const payload = JSON.parse(await limitedResponse(response, 1024 * 1024));
       if (!/^models\/[A-Za-z0-9._-]+\/operations\/[A-Za-z0-9._-]+$/.test(payload.name || '')) throw desktopError('Gemini 未返回视频任务编号', 'DESKTOP_VIDEO_ID', 502);
       return { status: 'processing', upstreamTaskId: payload.name, urls: [] };

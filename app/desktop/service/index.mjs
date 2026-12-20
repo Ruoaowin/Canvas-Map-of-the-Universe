@@ -345,7 +345,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     res.json({ ok: !['failed', 'cancelled'].includes(state), status: state, progress: row.progress || 0, item: row.outputs?.[0], error: row.error?.message, pollError: row.pollError });
   });
   registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount });
-  registerMessageImageLookup(app, { store, assets, projects });
+  registerMessageImageLookup(app, { store, assets, projects, platform });
   app.post('/api/media/describe', async (req, res) => {
     const body = req.body || {};
     const selected = await models.select('vision', body.modelId);

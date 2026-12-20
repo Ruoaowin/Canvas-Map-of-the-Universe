@@ -18,7 +18,7 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
     if (match >= 0) return match + 1;
     const asset = assets.get(assetId);
     if (!asset?.mime?.startsWith('image/') || asset.mime==='image/svg+xml') return;
-    return entries.push({input:{assetId},label,task});
+    return entries.push({input:{assetId, ...(scopedImages ? {expectedOriginalSha256:asset.sha256} : {})},label,task});
   }
   if (body.assistantContext?.canvasWorkflow === true) {
     for (const [i, id] of list(context.selection,8).entries()) include(id, `画布选图 ${i+1}`);
@@ -28,7 +28,7 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
   const stored = saved?.sessionId === session ? saved.messages || [] : [];
   // A branch promoted to a root keeps its fork point and its own inherited task snapshots.
   const branch = stored.length && (saved.tree?.current?.parent || saved.tree?.current?.at);
-  if (session && context.history !== false) {
+  if (!scopedImages && session && context.history !== false) {
     for (const id of new Set(list(context.tasks,12))) {
       if (!validId(id)) continue;
       const task = tasks.get(id);
@@ -91,7 +91,7 @@ const video = tool('generate_video','准备视频确认卡，不提交。按实�
 export function availableTools({canvas, capabilities, book, vision, organize}) {
   const tools = [readTools];
   if (book.scoped && book.attachedCount > 0) tools.push(askImageDetails);
-  if (book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
+  if (book.attachedCount || book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
   if (vision && book.hasUnseen) tools.push(readImages);
   if (canvas) tools.push(plan);
   if (!organize && ['text-to-image','image-to-image','image-compose','masked-edit'].some(f=>capabilities[f])) tools.push(image);
@@ -155,17 +155,17 @@ function proposal(call,book,body) {
   check(!args.operation || images.length >= (args.operation==='compose'?2:1), '编辑或融合任务缺少参考图');
   if (body.editSelection) check(!video && images.length && images[0]===book.picked([1])[0].input && images[0].assetId===body.editSelection.assetId, '选区未匹配第一张底图');
   const common = {chatSession:body.sessionId,prompt:args.prompt,ratio:args.ratio ?? previous?.ratio,
-    ...(book.scoped && source.some(entry => entry.attached) ? { useAgentOriginals:true } : {})};
+    ...(book.scoped && source.length ? { useAgentOriginals:true } : {})};
   if (video) return {kind:'video',body:{...common,imageUrls:images,duration:args.duration,resolution:args.resolution}};
   return {kind:images.length?'edit':'image',body:{...common,referenceImages:images,count:args.count,resolution:args.resolution ?? previous?.resolution,
     operation:args.operation,editSelection:body.editSelection}};
 }
 
 // Reads can repeat or be skipped. Only a fully checked terminal proposal can produce a side effect.
-export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize}) {
+export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount}) {
   const reads = new Map([
     [readTools.name, () => ({available:capabilities, tools:tools.map(t=>t.name), sources:book.input})],
-    [readContext.name, () => ({selection:book.selection, tasks:book.results, earlier:book.earlier})],
+    [readContext.name, () => ({selection:book.selection, tasks:book.results, earlier:book.earlier, sources:book.input})],
     [readImages.name, args => {
       const chosen=book.picked(args.sources,4);
       check(chosen.length,'请指明要查看的图片编号');
@@ -223,7 +223,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       continue;
     }
     signal.throwIfAborted();
-    const cards=await tasks.draftBatch(prepared,signal);
+    const cards=await tasks.draftBatch(prepared,signal,attachmentAccount);
     const ok=cards.length===prepared.length && cards.every(c=>c.id && c.status==='confirmation_required');
     check(ok,'任务回执不完整，请检查任务列表');
     return {tasks:cards, content:`已准备 ${cards.length} 个任务，尚未提交。请核对素材、模型和参数后确认。`};

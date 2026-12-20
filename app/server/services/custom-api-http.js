@@ -26,6 +26,7 @@ export async function customApiRequest(urlValue, options = {}) {
   const buffer = options.body === undefined ? null : Buffer.from(await request.arrayBuffer());
   const headers = Object.fromEntries(request.headers);
   if (buffer) headers['content-length'] = String(buffer.length);
+  options.beforeSend?.();
   return new Promise((resolve, reject) => {
     const call = https.request(url, {
       method: request.method, headers, signal: options.signal,
