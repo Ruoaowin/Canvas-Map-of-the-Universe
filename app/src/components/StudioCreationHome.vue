@@ -27,6 +27,9 @@
           <button type="button" class="ch-thread-action" data-ch="history" :popovertarget="historyId" aria-label="创作记录">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.7 6.4M3 4v8h8m1-4v5l3 2" /></svg><span>创作记录</span>
           </button>
+          <button type="button" class="ch-thread-action" data-ch="memory" aria-label="记忆" title="创作记忆" aria-haspopup="dialog" @click="openMemory">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg><span>记忆</span>
+          </button>
         </header>
         <div v-if="conversationTitle" ref="threadViewport" class="ch-thread-scroll" tabindex="0" aria-label="对话消息">
           <div ref="threadContent" class="ch-thread-content"><slot name="conversation" /></div>
@@ -165,6 +168,9 @@
 
             <button v-if="!conversationTitle && conversationHistory.length" type="button" class="ch-icon ch-home-history" data-ch="history" :popovertarget="historyId" aria-label="创作记录" title="创作记录">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.7 6.4M3 4v8h8m1-4v5l3 2" /></svg>
+            </button>
+            <button v-if="!conversationTitle" type="button" class="ch-icon" data-ch="memory" aria-label="记忆" title="创作记忆" aria-haspopup="dialog" @click="openMemory">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg>
             </button>
             <button v-if="conversationTitle" type="button" class="ch-icon" data-ch="open-library" aria-label="提示词库" title="提示词库" @click="emit('open-cases')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v14m0-14C9 4 6 4 3 5v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1Z" /></svg>
@@ -358,6 +364,7 @@
         <pre v-else>{{ previewFile.text }}</pre>
       </section>
     </dialog>
+    <StudioCreationMemory v-if="memoryOpen" @close="closeMemory" />
     <datalist v-if="currentMode === 'audio'" id="ch-voice-options">
       <option v-for="voice in VOICE_PRESETS" :key="voice" :value="voice"></option>
     </datalist>
@@ -390,6 +397,7 @@ import {
   COMPACT_THRESHOLD_MIN,
 } from '../../shared/context-budget.js'
 import StudioHomeCases from './StudioHomeCases.vue'
+import StudioCreationMemory from './StudioCreationMemory.vue'
 import CreationAssetPicker from './CreationAssetPicker.vue'
 import { allowChatImageDrop, hasChatImageDrag, takeChatImageDrop } from '../utils/chat-image-drag.js'
 import { assetNumberLabel } from '../../shared/asset-library.js'
@@ -419,6 +427,24 @@ const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'op
 
 const historyId = `studio-history-${useId()}`
 const historyPanel = ref(null)
+const memoryOpen = ref(false)
+let memoryTrigger
+function openMemory(event) {
+  memoryTrigger = event.currentTarget
+  if (historyPanel.value?.matches(':popover-open')) historyPanel.value.hidePopover()
+  closeComposerMenus()
+  memoryOpen.value = true
+}
+function closeMemory() {
+  memoryOpen.value = false
+  const trigger = memoryTrigger
+  memoryTrigger = null
+  nextTick(() => {
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    else if (props.active) promptEl.value?.focus({ preventScroll: true })
+  })
+}
+watch(() => props.active, active => { if (!active && memoryOpen.value) closeMemory() })
 const editorExpanded = ref(false)
 const threadViewport = ref(null)
 const threadContent = ref(null)

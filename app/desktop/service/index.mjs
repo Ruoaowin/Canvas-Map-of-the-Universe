@@ -22,6 +22,8 @@ import { createUpstream } from './upstream.js';
 import { createReferenceHost } from './reference-host.js';
 import { prepareReferences } from './reference-images.js';
 import { referencePreferences, referencePreferenceError } from '../../shared/reference-preferences.js';
+import { createMemoryService } from './memory.js';
+import { registerMemoryRoutes } from './memory-routes.js';
 
 const localUser = Object.freeze({ id: 'desktop', name: '本机用户', username: '本机用户', roles: [], desktop: true });
 const json = response => response.ok ? response.json() : response.body?.cancel().then(() => ({})) || {};
@@ -91,6 +93,9 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     res.once('close', release);
     return next();
   });
+  const memory = createMemoryService(store);
+  const resolveMemoryAccount = epoch => platform.memoryAccount ? platform.memoryAccount(epoch) : null;
+  registerMemoryRoutes(app, { memory, resolveAccount:resolveMemoryAccount });
   app.use(express.json({ limit: '125mb' }));
   let cachedCatalog;
   let inFlightCatalog;
@@ -331,7 +336,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     const state = row.status === 'completed' ? 'finished' : row.status === 'submitting' ? 'processing' : row.status;
     res.json({ ok: !['failed', 'cancelled'].includes(state), status: state, progress: row.progress || 0, item: row.outputs?.[0], error: row.error?.message, pollError: row.pollError });
   });
-  registerChat(app, { store, models, upstream, platform, tasks, assets, projects });
+  registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount });
   registerMessageImageLookup(app, { store, assets, projects });
   app.post('/api/media/describe', async (req, res) => {
     const body = req.body || {};

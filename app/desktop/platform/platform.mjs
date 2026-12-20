@@ -23,6 +23,8 @@ export function createDesktopPlatform({
   let refreshPromise
   let pollPromise
   let epoch = 0
+  let memorySession = 0
+  let disconnecting = false
 
   function send(path, init = {}) {
     if (!API_PATH.test(path) || path.includes('\\') || path.includes('#')) {
@@ -113,6 +115,7 @@ export function createDesktopPlatform({
     if (epoch !== activeEpoch || current !== device) return { status: 'cancelled' }
     await durable.set(TOKEN_KEY, JSON.stringify({ account: profile, refreshToken: data.refreshToken }))
     if (epoch !== activeEpoch || current !== device) return { status: 'cancelled' }
+    memorySession += 1
     account = profile
     token = data.accessToken
     device = null
@@ -134,6 +137,7 @@ export function createDesktopPlatform({
       if (activeEpoch !== epoch) throw platformError('平台账号已退出', 'PLATFORM_LOGIN_REQUIRED', 401)
       if (!response.ok || !data.accessToken || !data.refreshToken) {
         if (response.status === 401) {
+          memorySession += 1
           await durable.delete(TOKEN_KEY)
           account = null
           token = ''
@@ -172,18 +176,22 @@ export function createDesktopPlatform({
 
   async function disconnect() {
     epoch += 1
+    memorySession += 1
+    disconnecting = true
     device = null
-    const inflight = [pollPromise, refreshPromise].filter(Boolean)
-    if (inflight.length) await Promise.allSettled(inflight)
-    const state = await saved()
-    const oldToken = token
-    token = ''
-    account = null
-    await durable.delete(TOKEN_KEY)
-    if (oldToken && state?.refreshToken) {
-      void json('/auth/logout', { refreshToken: state.refreshToken }, { Authorization: 'Bearer ' + oldToken }).catch(() => {})
-    }
-    return { connected: false, account: null }
+    try {
+      const inflight = [pollPromise, refreshPromise].filter(Boolean)
+      if (inflight.length) await Promise.allSettled(inflight)
+      const state = await saved()
+      const oldToken = token
+      token = ''
+      account = null
+      await durable.delete(TOKEN_KEY)
+      if (oldToken && state?.refreshToken) {
+        void json('/auth/logout', { refreshToken: state.refreshToken }, { Authorization: 'Bearer ' + oldToken }).catch(() => {})
+      }
+      return { connected: false, account: null }
+    } finally { disconnecting = false }
   }
 
   return {
@@ -191,6 +199,26 @@ export function createDesktopPlatform({
     poll,
     request,
     disconnect,
+    // Bind a conversation to the account generation present at HTTP arrival.
+    captureMemorySession: () => disconnecting ? null : memorySession,
+    // Unlike status(), this is an authenticated principal, never just a cached display profile.
+    async memoryAccount(activeSession = memorySession) {
+      const sameSession = () => !disconnecting && activeSession === memorySession;
+      if (!sameSession() || (!token && !(await saved())?.refreshToken) || !sameSession()) return null;
+      try {
+        // Check the current token against the established /auth/me endpoint. No memory data is sent.
+        const response = await request('/auth/me');
+        const profile = await response.json().catch(() => null);
+        if (!sameSession()) return null;
+        if (!response.ok || typeof profile?.id !== 'string' || !profile.id || profile.id !== account?.id) {
+          if ([401,403].includes(response.status) || (response.ok && profile?.id !== account?.id)) memorySession += 1;
+          return null;
+        }
+        const accountId = profile.id;
+        const isCurrent = () => sameSession() && Boolean(token) && account?.id === accountId;
+        return isCurrent() ? { id:accountId, realm:origin, isCurrent } : null;
+      } catch { return null; }
+    },
     openApproval: () => device ? openExternal(device.approval) : null,
     async status() {
       account ||= (await saved())?.account || null

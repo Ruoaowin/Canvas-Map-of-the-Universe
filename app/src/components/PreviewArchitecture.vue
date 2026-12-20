@@ -18457,6 +18457,7 @@ async function doChat(msg, options = {}) {
       body: JSON.stringify({
         messages: body,
         turnContext,
+        ...(desktopTurn && creation?.mode === 'agent' && studioThreadId ? { creationMemory: true } : {}),
         sessionId: imageTurnScope?.session || (studioThreadId && studioThreadId !== 'legacy' ? studioThreadId : customApiChatSessionId),
         accountOperationText,
         summary: creation?.useHistory === false ? '' : (desktopTurn || studioThreadId)

@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { desktopError } from './store.js';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
 import { resolveAgentTurnImages } from './agent-image-context.js';
+import { openMemoryTurn } from './memory-chat.js';
 
 // With the text transport, keep potential tool envelopes private, even across chunk boundaries.
 // A native function call can arrive after a text preamble, so those turns are committed as a unit.
@@ -78,7 +79,7 @@ function fallbackReason(error) {
   return '';
 }
 
-export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects }) {
+export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -87,6 +88,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     const supplied=body.messages.filter(row=>['user','assistant'].includes(row?.role)).slice(-40);
     const last=supplied.findLast(row=>row.role==='user');
     if (!last) throw desktopError('请输入一条消息');
+    const memoryArrival=body.creationMemory===true ? memory?.markArrival() : undefined;
+    const memorySession=memoryArrival ? platform.captureMemorySession?.() : undefined;
     const messages=body.turnContext?.history===false ? [last] : supplied.slice(0,supplied.lastIndexOf(last)+1);
     let references=Array.isArray(last.images)?last.images:[];
     let scopedImages;
@@ -127,6 +130,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       let selection=await models.select(feature,body.modelId);
       const once=store.once('agent',requestId,requestId,()=>store.write('agent',requestId,{id:requestId}));
       if (!once.created) throw desktopError('此对话已提交','IDEMPOTENT_REQUEST_REUSED',409);
+      const memoryTurn=await openMemoryTurn({memory,resolveMemoryAccount,body,last,arrival:memoryArrival,session:memorySession});
       const cloud=selection.source==='platform';
       const accountId=cloud && (selection.accountId || (await platform.status()).account?.id);
       if (cloud && !accountId) throw desktopError('请先连接平台账号','PLATFORM_LOGIN_REQUIRED',401);
@@ -146,7 +150,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}}))]};
       }));
       if (scopedImages) stage('input','completed',references.length ? `${references.length} 张已核验原图` : '没有图片输入');
-      const { turnContext, previousImageTaskId, branchProjectId, ...platformBody }=body;
+      const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, ...platformBody }=body;
       if (turnContext?.history===false) platformBody.summary='';
       const cloudRequest=(turns,turn=0)=>platform.request('/api/chat/desktop',{
         method:'POST',headers:{'Content-Type':'application/json'},
@@ -191,16 +195,17 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             if (!native && typeof event.content==='string') stream.push(event.content);
           };
           try {
+            const remembered=memoryTurn?.forReply(clean,inputLength-1,accountId) || { messages:clean, guide:'' };
             if (cloud) {
-              const turns=clean.slice(-6);
-              turns.unshift({role:'system',content:guide});
+              const turns=remembered.messages.slice(-6);
+              turns.unshift({role:'system',content:guide+remembered.guide});
               const response=await cloudRequest(turns,options.turn);
               if (response.ok && !options.turn) tasks.queueUsage(`agent-${requestId}`);
               return {...await cloudReply(response,onEvent),native,tools};
             }
             const summary=turnContext?.history===false ? '' : String(body.summary||'').trim().slice(0,16000);
-            const system={role:'system',content:guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'')};
-            const result=await upstream.agent(selection,[system,...clean],{signal,tools:native?tools:[],onEvent});
+            const system={role:'system',content:guide+remembered.guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'')};
+            const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent});
             stage('textModel','completed',trace());
             return {...result,native,tools};
           } catch(err) {
@@ -246,6 +251,12 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize});
       stage('analyze','completed',result.workflow?'画布编排':result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
+      if (!result.error && !signal.aborted && memoryTurn && !cloud && !selection.callScript) {
+        // Separate bounded classifier: no Agent tools, attachment data, history or reply output.
+        void memoryTurn.learn(async messages => (await upstream.agent(selection,messages,{
+          signal:AbortSignal.timeout(15_000),tools:[],maxTokens:768,
+        })).content);
+      }
       return finish(result);
     } catch (error) {
       if (res.destroyed) return;

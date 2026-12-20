@@ -181,12 +181,17 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       video: { ...binding, createPath: '/v1/videos', statusPath: '/v1/videos/{task_id}', contentPath: '/v1/videos/{task_id}/content' } };
   }
 
-  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [] } = {}) {
+  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384 } = {}) {
     const config = modelConfig(selection);
     const key = await getKey(selection);
     const build = endpointMode => {
-      const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens: 16_384 });
+      const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens });
       if (!tools.length) delete request.body.tools;
+      if (maxTokens<16_384) {
+        if (config.protocol==='gemini') request.body.generationConfig={...request.body.generationConfig,maxOutputTokens:maxTokens};
+        else if (endpointMode==='responses') request.body.max_output_tokens=maxTokens;
+        else if (config.protocol!=='anthropic') request.body.max_tokens=maxTokens;
+      }
       for (const header of ['Authorization', 'x-api-key', 'x-goog-api-key']) {
         if (['', 'Bearer '].includes(request.headers[header])) delete request.headers[header];
       }
@@ -208,8 +213,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     return result;
   }
 
-  async function agent(selection, messages, { signal, onEvent, tools = [] } = {}) {
-    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools });
+  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens } = {}) {
+    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens });
     const latest = messages.findLast(message => message.role === 'user');
     const content = latest?.content;
     const parts = Array.isArray(content) ? content : [];
