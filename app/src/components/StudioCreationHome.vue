@@ -120,9 +120,10 @@
               >{{ item.label }}</button>
             </div>
 
-            <div class="ch-model">
+            <div class="ch-model" @keydown.esc="onModelMenuEscape" @keyup.space="!conversationTitle && $event.stopPropagation()">
               <button
                 type="button"
+                ref="modelTrigger"
                 class="ch-model-toggle"
                 data-ch="model-toggle"
                 aria-haspopup="listbox"
@@ -135,7 +136,7 @@
                 <span class="ch-model-label">{{ currentModelLabel }}</span>
                 <svg class="ch-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6.5 4 4 4-4" /></svg>
               </button>
-              <ul v-if="modelMenuOpen" class="ch-model-list" data-ch="model-menu" role="listbox" :aria-label="`${activeMode.label}模型`">
+              <ul v-if="modelMenuOpen" ref="modelList" class="ch-model-list" data-ch="model-menu" role="listbox" :aria-label="`${activeMode.label}模型`" :popover="!conversationTitle ? 'manual' : null">
                 <li v-for="model in menuModels" :key="model.id" role="none">
                   <button
                     type="button"
@@ -472,6 +473,8 @@ const error = ref('')
 const notice = ref('')
 const dragging = ref(false)
 const modelMenuOpen = ref(false)
+const modelTrigger = ref(null)
+const modelList = ref(null)
 const paramsOpen = ref(false)
 const audioUrl = ref('')
 const caseFill = ref(null)
@@ -1147,16 +1150,30 @@ function onDrop(event) {
 
 function toggleModelMenu() {
   if (busy.value || !currentModels.value.length) return
-  modelMenuOpen.value = !modelMenuOpen.value
+  const opening = !modelMenuOpen.value
+  modelMenuOpen.value = opening
+  if (opening && !props.conversationTitle) {
+    nextTick(() => {
+      if (modelMenuOpen.value && !props.conversationTitle) modelList.value?.showPopover({ source: modelTrigger.value })
+    })
+  }
 }
-function closeModelMenu() {
+function closeModelMenu(returnFocus = false) {
+  if (!modelMenuOpen.value) return
   modelMenuOpen.value = false
+  if (returnFocus && !props.conversationTitle) modelTrigger.value?.focus({ preventScroll: true })
+}
+function onModelMenuEscape(event) {
+  if (props.conversationTitle || !modelMenuOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeModelMenu(true)
 }
 function chooseModel(id) {
   notice.value = ''
   const model = currentModels.value.find((item) => item.id === id)
   if (model) normalizeParams(currentMode.value, activeParams.value, model)
-  closeModelMenu()
+  closeModelMenu(true)
 }
 
 function requestParams(mode) {
@@ -1708,6 +1725,19 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   border-radius: 12px;
   background: var(--ch-card);
   box-shadow: var(--ch-shadow);
+}
+/* Keep the home list out of the glass composer's stacking context and the page scrollport's clip. */
+.ch-model-list:popover-open {
+  --ch-model-menu-width: min(280px, 76vw, calc(100dvw - 16px));
+  position: fixed;
+  inset: auto;
+  top: calc(anchor(bottom) + 6px);
+  right: clamp(8px, anchor(right), calc(100dvw - var(--ch-model-menu-width) - 8px));
+  width: var(--ch-model-menu-width);
+  max-height: min(268px, max(calc(100dvh - anchor(bottom) - 14px), calc(anchor(top) - 14px)));
+  position-try-fallbacks: flip-block;
+  overscroll-behavior: contain;
+  color: var(--ch-text);
 }
 .ch-model-option {
   display: flex;
