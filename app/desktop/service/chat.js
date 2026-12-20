@@ -5,25 +5,9 @@ import { desktopError } from './store.js';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
-
-// With the text transport, keep potential tool envelopes private, even across chunk boundaries.
-// A native function call can arrive after a text preamble, so those turns are committed as a unit.
-function textStream(emit) {
-  let buffer='', plain=false, streamed=false;
-  return {
-    get streamed() { return streamed; },
-    push(chunk) {
-      if (!chunk) return;
-      if (plain) { emit({content:chunk}); return; }
-      buffer+=chunk;
-      const start=buffer.trimStart();
-      if (!start || start.startsWith('{') || start.startsWith('`')) return;
-      plain=streamed=true;
-      emit({content:buffer});
-      buffer='';
-    },
-  };
-}
+import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
+import { hasScopedClarification, beginClarification, isLatestClarificationMessage } from './agent-clarification.js';
+import { isBareAgentContinue, isUnboundPartialChoice, requestedProductCount } from '../../shared/agent-clarification.js';
 
 // Only text and cost metadata are forwarded. The platform cannot supply local execution receipts.
 async function cloudReply(response, onEvent) {
@@ -63,7 +47,7 @@ async function cloudReply(response, onEvent) {
 function observations(reply, calls, values) {
   if (!calls) return [{role:'user',content:JSON.stringify({validation:values[0]})}];
   const data=values.map(({images,...value})=>value);
-  if (!reply.native) return [{role:'assistant',content:reply.content},
+  if (!reply.native) return [{role:'assistant',content:JSON.stringify({walangx:1,calls:calls.map(({name,args})=>({name,args}))})},
     {role:'user',content:JSON.stringify({observations:calls.map((c,i)=>({name:c.name,result:data[i]}))})}];
   return [{role:'assistant',content:'',tool_calls:calls.map(c=>c.call)},
     ...calls.map((c,i)=>({role:'tool',name:c.name,tool_call_id:c.call.id,content:JSON.stringify(data[i])}))];
@@ -79,7 +63,8 @@ function fallbackReason(error) {
   return '';
 }
 
-export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount }) {
+export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
+  imageBatches, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages, prepareClarifiedRange }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -107,24 +92,39 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       res.write(`data: ${typeof event==='string'?event:JSON.stringify(event)}\n\n`);
     };
     const stage=(id,status,detail='')=>emit({_execution:{id,status,detail}});
-    const stream=textStream(emit);
+    let displayed=false, readProseLength=0, preview;
+    function show(text, continued=false) {
+      if (!text) return;
+      emit({content:(displayed && !continued ? '\n' : '')+text});
+      displayed=true;
+    }
     function finish(result) {
-      if (result.error) {
+      const failed=Boolean(result.error);
+      if (failed) {
         stage('audit','failed',result.error);
         result={content:result.error,tasks:[], imageTerminal:true};
       }
       if (body.stream===false) return res.json({ok:true,...result});
       if (result.imageClarification || result.imageTerminal || result.workflow) emit({_agentImageState:result.imageClarification ? 'clarification' : 'terminal'});
+      if (result.clarification) emit({_agentClarification:result.clarification});
+      if (result.batch) emit({_agentBatch:result.batch});
       if (result.workflow) emit({_workflow:result.workflow,_workflowSources:result.sources});
       for (const card of result.tasks) emit({_customApiTask:card});
-      if (result.content && !stream.streamed) emit({content:result.content});
+      const finalText=result.content || '';
+      // runAgent joins each successful reading round's prose with one newline.
+      // Failed proposals have no such prefix in the result.
+      const afterReads=!failed && readProseLength ? finalText.slice(readProseLength+1) : finalText;
+      if (!failed && preview?.shown && afterReads.startsWith(preview.shown)) show(afterReads.slice(preview.shown.length),true);
+      else show(afterReads);
       emit('[DONE]');
       res.end();
     }
     try {
+      let clarification, batchTurn;
       if (body.turnContext?.taskAttachments) {
-        attachmentAccount = await resolveAgentAccount(platform);
-        scopedImages = await resolveAgentTurnImages(req, body, {store, assets, projects, attachmentAccount});
+        attachmentAccount = await resolveAccount(platform);
+        scopedImages = await resolveTurnImages(req, body, {store, assets, projects, platform, attachmentAccount});
+        attachmentAccount.assertCurrent();
         // The saved scoped binding is the only image source. Compacted, retried,
         // or bridged message payloads cannot smuggle older visual attachments.
         for (const row of messages) {
@@ -133,10 +133,37 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         }
         references = last.images = scopedImages.references;
       }
-      const feature=messages.some(row=>row.images?.length)?'vision':'agent';
-      let selection=await models.select(feature,body.modelId);
+      const action = body.turnContext?.clarificationAction;
+      if (action !== undefined && (!scopedImages?.taskId || !action)) throw desktopError('此动作没有可校验的当前任务。','DESKTOP_AGENT_CLARIFICATION_STALE',409);
+      const scopedText = scopedImages?.message?.accountOperationText || scopedImages?.message?.c;
+      if (scopedImages?.scope && !isLatestClarificationMessage(store,scopedImages)) throw desktopError('当前任务已有新一轮。','DESKTOP_AGENT_CLARIFICATION_STALE',409);
       const once=store.once('agent',requestId,requestId,()=>store.write('agent',requestId,{id:requestId}));
       if (!once.created) throw desktopError('此对话已提交','IDEMPOTENT_REQUEST_REUSED',409);
+      if (scopedImages && (action || (references.length && requestedProductCount(scopedText) !== null)
+        || hasScopedClarification(store,scopedImages))) {
+        clarification = beginClarification({store,...scopedImages,batchEnabled:Boolean(imageBatches)},attachmentAccount,action);
+        if (clarification.early) {
+          clarification.assertCurrent();
+          const approval = clarification.authorizedScope;
+          if (approval?.pendingPlanId && imageBatches) {
+            const batch = await imageBatches.prepareKnown(approval,signal,attachmentAccount,clarification.assertCurrent);
+            clarification.assertCurrent();
+            return finish({ ...clarification.early, batch });
+          }
+          if (approval && prepareClarifiedRange) return finish(await prepareClarifiedRange(approval,{signal,assertCurrent:clarification.assertCurrent}));
+          return finish(clarification.early);
+        }
+      } else if (scopedImages && (isBareAgentContinue(scopedText) || isUnboundPartialChoice(scopedText))) {
+        return finish(scopedImages.continued
+          ? {content:'已沿用当前任务及原图；继续不代表确认生成。',tasks:[],imageClarification:true}
+          : {content:'当前没有可以继续的待澄清任务，未提交生成。',tasks:[],imageTerminal:true});
+      }
+      if (imageBatches && attachmentAccount) {
+        const {projectId:project, thread}=body.turnContext.taskAttachments;
+        batchTurn=imageBatches.startTurn({project,session:body.sessionId,thread},scopedImages.taskId ?? null,attachmentAccount);
+      }
+      const feature=messages.some(row=>row.images?.length)?'vision':'agent';
+      let selection=await models.select(feature,body.modelId);
       const memoryTurn=await openMemoryTurn({memory,resolveMemoryAccount,body,last,arrival:memoryArrival,session:memorySession});
       const cloud=selection.source==='platform';
       const accountId=cloud && (selection.accountId || (await platform.status()).account?.id);
@@ -201,11 +228,37 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const vision=cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
           const tools=availableTools({...options,vision});
           const guide=agentGuide({...options,tools,native});
+          // Native text may be a preamble to a contradictory tool call. Only the
+          // text protocol has a shared scanner for safe incremental display.
+          const scanner=body.stream!==false && !native && !clarification ? createTextToolScanner() : null;
+          preview={shown:''};
+          let leading='', deltaText='';
           const onEvent=event=>{
             attachmentAccount?.assertCurrent();
+            clarification?.assertCurrent();
             started=true;
             if (event._cost) emit({_cost:event._cost});
-            if (!native && typeof event.content==='string') stream.push(event.content);
+            if (!scanner || typeof event.content!=='string' || signal.aborted) return;
+            deltaText+=event.content;
+            const part=scanner.push(event.content);
+            if (!preview.shown && !part.trim()) { leading+=part; return; }
+            const text=leading+part;
+            leading='';
+            if (text) { show(text,Boolean(preview.shown)); preview.shown+=text; }
+          };
+          const completed=result=>{
+            const content=String(result.content || '');
+            if (preview.shown && content!==deltaText) {
+              throw desktopError('上游结束快照与已显示的回复冲突，未执行工具。','CUSTOM_API_STREAM_INVALID',502);
+            }
+            let textDecision;
+            if (!native) {
+              if (scanner && content===deltaText) {
+                const tail=scanner.finish();
+                textDecision={content:preview.shown+leading+tail.content,calls:tail.calls};
+              } else textDecision=parseTextToolReply(content);
+            }
+            return {...result,native,tools,textDecision};
           };
           try {
             const remembered=memoryTurn?.forReply(clean,inputLength-1,accountId) || { messages:clean, guide:'' };
@@ -218,21 +271,22 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
               if (response.ok && !options.turn) tasks.queueUsage(`agent-${requestId}`);
               const result=await cloudReply(response,onEvent);
               attachmentAccount?.assertCurrent();
-              return {...result,native,tools};
+              return completed(result);
             }
             const summary=turnContext?.history===false ? '' : String(body.summary||'').trim().slice(0,16000);
             const system={role:'system',content:guide+remembered.guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'')};
             attachmentAccount?.assertCurrent();
             const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent,assertAttachmentAccount:attachmentAccount?.assertCurrent});
             attachmentAccount?.assertCurrent();
+            const reply=completed(result);
             stage('textModel','completed',trace());
-            return {...result,native,tools};
+            return reply;
           } catch(err) {
             if (cloud || signal.aborted) throw err;
             const reason=fallbackReason(err);
             let backup;
             // The queue is consumed once per user submission, including subsequent read-only tool turns.
-            if (reason && !started && !stream.streamed) {
+            if (reason && !started) {
               while (queue.length && !backup) {
                 signal.throwIfAborted();
                 const candidate=await models.select(feature,queue.shift()).catch(()=>null);
@@ -266,11 +320,20 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             : {role:'user',content:[{type:'text',text:content},...images.map(url=>({type:'image_url',image_url:{url}}))]});
           if (queue.length) portableReads.push(clean.at(-1));
         }
+        if (!clarification && body.stream!==false && calls && !reply.native) {
+          const prose=reply.textDecision.content;
+          if (prose.trim()) {
+            const shown=preview.shown;
+            show(prose.slice(shown.length),Boolean(shown));
+            readProseLength+=prose.length+Number(readProseLength!==0);
+          }
+        }
       };
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,clarification,imageBatches,batchTurn});
       attachmentAccount?.assertCurrent();
-      stage('analyze','completed',result.workflow?'画布编排':result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
-      if (!result.workflow && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
+      clarification?.assertCurrent();
+      stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
+      if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
       if (!result.error && !signal.aborted && memoryTurn && !cloud && !selection.callScript) {
         // Separate bounded classifier: no Agent tools, attachment data, history or reply output.
         void memoryTurn.learn(async messages => (await upstream.agent(selection,messages,{

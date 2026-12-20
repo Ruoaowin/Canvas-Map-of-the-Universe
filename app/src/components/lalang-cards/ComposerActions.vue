@@ -15,6 +15,7 @@ const props = defineProps({
   canSend: { type: Boolean, default: false },
   canStop: { type: Boolean, default: false },
   stopping: { type: Boolean, default: false },
+  showAttach: { type: Boolean, default: true },
 })
 const emit = defineEmits(['send', 'stop', 'attach'])
 
@@ -35,7 +36,7 @@ function stop() {
 <template>
   <div class="deeix-composer-actions" role="group" aria-label="消息输入操作" v-bind="$attrs">
     <div class="deeix-composer-actions__tools">
-      <button class="deeix-composer-actions__button" type="button" aria-label="添加附件" title="添加附件" data-theme-control="composer" data-theme-part="附件" @click="emit('attach')">
+      <button v-if="showAttach" class="deeix-composer-actions__button" type="button" aria-label="添加附件" title="添加附件" data-theme-control="composer" data-theme-part="附件" @click="emit('attach')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true" focusable="false">
           <path d="M12 5v14M5 12h14" />
         </svg>

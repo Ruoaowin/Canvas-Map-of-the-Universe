@@ -66,7 +66,7 @@ export function buildCustomAgentRequest(config, apiKey, messages, { stream = tru
   return { url: config.protocol === 'gemini' && stream ? url.replace(':generateContent', ':streamGenerateContent') + '?alt=sse' : url, headers, body };
 }
 
-export function createCustomAgentCollector(protocol, endpointMode, onEvent = () => {}) {
+export function createCustomAgentCollector(protocol, endpointMode, onEvent = () => {}, { completedReply = false } = {}) {
   const calls = new Map(); let content = ''; let ended = false;
   const emitText = text => { if (text) { content += text; onEvent({ content: text }); } };
   function call(index, values = {}, append = false) {
@@ -76,6 +76,11 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
   function event(payload) {
     if (payload.type === 'message_stop' || payload.type === 'response.completed' || payload.candidates?.[0]?.finishReason || payload.choices?.[0]?.finish_reason) ended = true;
     if (payload.error || payload.type === 'error' || payload.type === 'response.failed') throw customApiError('上游返回请求失败，请检查模型与接口配置', 'CUSTOM_API_STREAM_FAILED', 502);
+    const stopReason=payload.choices?.[0]?.finish_reason || payload.candidates?.[0]?.finishReason || payload.delta?.stop_reason || payload.stop_reason;
+    if (completedReply && (payload.type==='response.incomplete' || payload.status==='incomplete' ||
+        ['length','content_filter','MAX_TOKENS','SAFETY','RECITATION','max_tokens','refusal'].includes(stopReason))) {
+      throw customApiError('上游回复未完整结束，未执行工具。','CUSTOM_API_STREAM_INTERRUPTED',502);
+    }
     if (protocol === 'anthropic') {
       if (payload.type === 'content_block_start' && payload.content_block?.type === 'tool_use') call(payload.index, { id: payload.content_block.id, name: payload.content_block.name, arguments: Object.keys(payload.content_block.input || {}).length ? JSON.stringify(payload.content_block.input) : '' });
       if (payload.delta?.type === 'text_delta') emitText(payload.delta.text);
@@ -91,14 +96,27 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
       if (payload.type === 'response.output_item.done' && payload.item?.type === 'function_call') call(payload.output_index, { id: payload.item.call_id, name: payload.item.name, arguments: payload.item.arguments || '' });
       if ((!payload.type || payload.type === 'response') && payload.output) for (const item of payload.output) { if (item.type === 'function_call') call(item.call_id, { id: item.call_id, name: item.name, arguments: item.arguments }); for (const part of item.content || []) if (part.type === 'output_text') emitText(part.text); }
     } else {
-      const delta = payload.choices?.[0]?.delta || payload.choices?.[0]?.message || {};
-      emitText(typeof delta.content === 'string' ? delta.content : textOf(delta.content));
+      const choice=payload.choices?.[0];
+      const message=choice?.message;
+      const delta=choice?.delta || message || {};
+      const text=typeof delta.content==='string' ? delta.content : textOf(delta.content);
+      if (completedReply && message && !choice.delta && choice.finish_reason) {
+        // A terminal message is a full snapshot, not another delta. Use its
+        // explicit fields once, without appending them to already accumulated data.
+        if (typeof message.content==='string' || Array.isArray(message.content)) {
+          // The completed snapshot is authoritative. Append only its extension;
+          // the desktop text consumer checks that already displayed text agrees.
+          if (text.startsWith(content)) emitText(text.slice(content.length));
+          else content=text;
+        }
+        if (Array.isArray(message.tool_calls)) calls.clear();
+      } else emitText(text);
       if (delta.reasoning_content) onEvent({ _thinking: { text: delta.reasoning_content } });
       for (const item of delta.tool_calls || []) call(item.index ?? item.id ?? calls.size, { ...(item.id ? { id: item.id } : {}), ...(item.function?.name ? { name: item.function.name } : {}), arguments: item.function?.arguments || '' }, true);
     }
   }
   function result() { return { content, toolCalls: [...calls.values()].filter(item => item.name).map(item => ({ id: item.id || 'tool_' + crypto.randomUUID(), type: 'function', ...(item.thoughtSignature ? { thoughtSignature: item.thoughtSignature } : {}), function: { name: item.name, arguments: item.arguments || '{}' } })) }; }
-  return { event, result, ended: () => ended };
+  return { event, result, ended: () => ended, completedReply };
 }
 
 export async function readCustomAgentResponse(response, collector, signal) {
@@ -120,8 +138,14 @@ export async function readCustomAgentResponse(response, collector, signal) {
       while ((match = /\r?\n\r?\n/.exec(buffer))) {
         const frame = buffer.slice(0, match.index); buffer = buffer.slice(match.index + match[0].length);
         const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-        if (data === '[DONE]') { done = true; continue; }
-        if (!data) continue;
+        if (data === '[DONE]') {
+          if (collector.completedReply) return collector.result();
+          done = true;
+          continue;
+        }
+        // A desktop reply is dispatched only once. Ignore late content and calls
+        // after the provider commits it, while leaving other consumers unchanged.
+        if (!data || (collector.completedReply && collector.ended())) continue;
         let payload; try { payload = JSON.parse(data); } catch { throw customApiError('上游流格式错误', 'CUSTOM_API_STREAM_INVALID', 502); }
         collector.event(payload);
       }

@@ -112,7 +112,7 @@ export async function readRemoteMediaResponse(response, { kind, maxBytes, allowe
 /** Download bytes for a service-owned action. The renderer receives only a local asset URL. */
 export async function downloadRemoteMedia(value, {
   imageResult = false,
-  baseUrl, headers, allowedHosts, signal, timeout = 90_000, kind, maxBytes, allowedMimes,
+  baseUrl, headers, allowedHosts, signal, timeout = 90_000, kind, maxBytes, allowedMimes, assertCurrent,
   request = customApiRequest, requestLocal = fetch,
 } = {}) {
   let url = resolveRemoteMediaUrl(value, baseUrl);
@@ -136,7 +136,10 @@ export async function downloadRemoteMedia(value, {
       headers: { Accept: kind ? `${kind}/*` : 'image/*, video/*', 'Accept-Encoding': 'identity', ...(withinProvider ? headers : {}) },
     };
     let response;
-    try { response = await (loopback ? requestLocal(url, options) : request(url, options)); }
+    try {
+      assertCurrent?.();
+      response = await (loopback ? requestLocal(url, options) : request(url, { ...options, assertCurrent }));
+    }
     catch (error) { throw error?.status ? error : unavailable(); }
     if (!redirects.has(response.status)) return readRemoteMediaResponse(response, { kind, maxBytes, allowedMimes, imageResult });
     const target = response.headers.get('location');

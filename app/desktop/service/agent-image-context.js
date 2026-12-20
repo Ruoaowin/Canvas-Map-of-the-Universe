@@ -71,8 +71,10 @@ export async function resolveAgentTurnImages(req, body, deps) {
     } catch (error) { if (error.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE') error.unavailableEntry = entry.key; throw error; }
     references.push({assetId:entry.assetId, expectedOriginalSha256:sha256, entryKey:entry.key});
   }
+  const roots = saved.messages.filter(row => row.id === task.id && row.role === 'user' && agentMessageMatches(row,scope));
+  const trustedRoot = roots.length === 1 && saved.messages.indexOf(roots[0]) <= saved.messages.indexOf(current);
   assertCurrent();
-  return { references, continued:task.continued };
+  return { references, continued:task.continued, ...(trustedRoot ? {taskId:task.id} : {}), scope, messageId, message:current };
 }
 
 export function registerMessageImageLookup(app, deps) {

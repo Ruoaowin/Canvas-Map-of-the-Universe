@@ -10,7 +10,8 @@ import { createDesktopPlatform } from '../platform/platform.mjs';
 import { createSyncRouter } from '../platform/sync.mjs';
 import { createAssetsRouter, dataMedia } from './assets.js';
 import { registerChat } from './chat.js';
-import { registerMessageImageLookup } from './agent-image-context.js';
+import * as agentImages from './agent-image-context.js';
+import { createImageBatchService } from './batch-image-service.js';
 import { connectionForModel, createModelService, normalizeBase } from './models.js';
 import { createPromptLibrary } from './prompts.js';
 import { createPromptCovers } from './prompt-covers.js';
@@ -38,7 +39,7 @@ function openVault(store, sealSecret, openSecret) {
   };
 }
 
-export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile }) {
+export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages }) {
   if (!dataDir || typeof sessionToken !== 'string' || sessionToken.length < 24 || typeof sealSecret !== 'function' || typeof openSecret !== 'function') throw new Error('Desktop service configuration incomplete');
   dataDir = resolve(dataDir);
   const store = openStore(dataDir);
@@ -88,7 +89,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   let activeWrites = 0;
   let restartHeld = false;
   function liveUpdateBlockReason() {
-    if (store.hasActiveGeneration()) return 'generation';
+    if (imageBatches?.hasWork() || store.hasActiveGeneration()) return 'generation';
     return activeWrites > 0 ? 'busy' : '';
   }
   app.use((req, res, next) => {
@@ -145,6 +146,11 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     return resultPreferenceError(saved) ? defaultResultPreferences() : { transport: 'auto', autoExpandSvgLayers: false, ...saved };
   };
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs });
+  // Task 1 supplies this shared production contract. No inferred account or offline fallback.
+  const imageBatches = createImageBatchService({ store, tasks, resolveAccount: () => {
+    if (typeof agentImageContracts.resolveAgentAccount !== 'function') throw error('批量任务账号核验暂不可用', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
+    return agentImageContracts.resolveAgentAccount(platform);
+  } });
   const media = await createAssetsRouter({
     assets, dataDir, readRemote: (url, { signal }) => downloadRemoteMedia(url, { signal, timeout: 30_000 }),
   });
@@ -344,8 +350,16 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     const state = row.status === 'completed' ? 'finished' : row.status === 'submitting' ? 'processing' : row.status;
     res.json({ ok: !['failed', 'cancelled'].includes(state), status: state, progress: row.progress || 0, item: row.outputs?.[0], error: row.error?.message, pollError: row.pollError });
   });
-  registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount });
-  registerMessageImageLookup(app, { store, assets, projects, platform });
+  const batchPath = '/api/desktop/image-batches/:id';
+  app.get(batchPath, async (req, res) => {
+    res.set('Cache-Control', 'no-store').json({ batch: await imageBatches.status(req.params.id, req.query) });
+  });
+  app.post(`${batchPath}/confirm`, async (req, res) => res.json({ batch: await imageBatches.confirm(req.params.id, req.body?.scope) }));
+  app.post(`${batchPath}/retry`, async (req, res) => res.json({ batch: await imageBatches.retry(req.params.id, req.body?.scope, req.body?.targetId, req.body?.attempt) }));
+  registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
+    imageBatches: typeof agentImageContracts.resolveAgentAccount === 'function' ? imageBatches : null,
+    resolveTurnImages: agentImageContracts.resolveAgentTurnImages, resolveAccount: agentImageContracts.resolveAgentAccount });
+  agentImages.registerMessageImageLookup(app, { store, assets, projects, platform });
   app.post('/api/media/describe', async (req, res) => {
     const body = req.body || {};
     const selected = await models.select('vision', body.modelId);
@@ -434,6 +448,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
       server.closeAllConnections();
       await sync.close();
       await tasks.close();
+      await imageBatches.close();
       await closed;
       await assets.wait();
       store.close();

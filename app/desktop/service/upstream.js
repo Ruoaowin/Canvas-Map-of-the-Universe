@@ -17,6 +17,7 @@ import { invokeModelScript, scriptMediaResult, scriptOptions, scriptPrompt } fro
 import { generateAudioPreview } from './audio-adapters.js';
 import { generateExtraImage, isExtraImageAdapter } from './extra-image-adapters.js';
 import { desktopError } from './store.js';
+import { taskRequestId } from './tasks.js';
 import { prepareReferences } from './reference-images.js';
 import { isExtraVideoAdapter, runExtraVideo, videoReferences, videoResultAuthScheme, videoTaskId } from './video-adapters.js';
 
@@ -44,7 +45,7 @@ const dataUri = row => `data:${row.mime};base64,${row.bytes.toString('base64')}`
 const platformImage = row => ({ base64: row.bytes.toString('base64'), mime: row.mime, name: row.name || 'reference', type: 'reference' });
 
 export function createUpstream({ assets, credentials, store, referenceHost }) {
-  async function download(value, selection, signal, authorize = false, kind) {
+  async function download(value, selection, signal, authorize = false, kind, assertCurrent) {
     const { baseUrl, protocol } = selection?.connection || {};
     const url = resolveRemoteMediaUrl(value, baseUrl);
     const useKey = authorize && baseUrl && url.origin === new URL(baseUrl).origin;
@@ -52,7 +53,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     const headers = key && (protocol === 'gemini' ? { 'x-goog-api-key': key }
       : protocol === 'anthropic' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
         : { Authorization: `${videoResultAuthScheme(selection.model?.adapter)} ${key}` });
-    return downloadRemoteMedia(url.href, { baseUrl, headers, signal, kind, imageResult: kind === 'image' });
+    return downloadRemoteMedia(url.href, { baseUrl, headers, signal, kind, imageResult: kind === 'image', assertCurrent });
   }
 
   async function readMedia(input, signal, kind) {
@@ -148,7 +149,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
   }
 
   async function generate(task, signal) {
-    const guardedSend = (selection, url, options) => requestFor(selection, url, { ...options, assertAttachmentAccount:task.assertAttachmentAccount });
+    const guardedSend = (selection, url, options) => requestFor(selection, url, { ...options, assertAttachmentAccount:task.assertCurrent || task.assertAttachmentAccount });
     if (task.kind !== 'image') return generateMedia(task, signal, guardedSend);
     const seconds = task.imagePreferences?.timeoutSeconds ?? IMAGE_TIMEOUT_DEFAULT;
     const timeout = seconds * 1000;
@@ -157,7 +158,9 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     let response;
     const send = async (selection, url, options) => {
       response = undefined;
-      response = await guardedSend(selection, url, { ...options, deadline });
+      const headers = task.batchProposalId ? new Headers(options.headers) : options.headers;
+      if (task.batchProposalId) headers.set('Idempotency-Key', taskRequestId(task));
+      response = await guardedSend(selection, url, { ...options, headers, deadline });
       return response;
     };
     try {
@@ -202,7 +205,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     const send = async endpointMode => {
       const request = build(endpointMode);
       const response = await requestFor(selection, request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal, assertAttachmentAccount });
-      return { response, collector: createCustomAgentCollector(config.protocol, endpointMode, onEvent) };
+      return { response, collector: createCustomAgentCollector(config.protocol, endpointMode, onEvent, { completedReply:true }) };
     };
     let attempt = await send(config.agent.endpointMode);
     // 不少中转只实现了 /v1/chat/completions：Responses 端点报错时按同一模型自动降级重试一次。

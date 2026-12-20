@@ -1,7 +1,7 @@
 <template>
   <section
     class="ch-home"
-    :class="[`is-${themeKey}`, { 'is-active': active, 'is-dragging': dragging, 'is-conversation': conversationTitle }]"
+    :class="[`is-${themeKey}`, { 'is-active': active, 'is-dragging': dragging, 'is-conversation': conversationTitle, 'has-agent-context': showAgentContext }]"
     data-ch="home"
     :data-ch-mode="currentMode"
     :data-ch-theme="themeKey"
@@ -36,12 +36,12 @@
         </div>
 
         <form class="ch-composer" data-ch="composer" @submit.prevent="submit" @dragover="allowChatImageDrop" @drop="onMessageImageDrop">
-          <slot v-if="currentMode === 'agent' && activeDraft.params.useHistory" name="agent-image-context" :has-explicit="imageFileCount > 0" />
-          <div class="ch-composer-head">
+          <slot v-if="currentMode === 'agent' && activeDraft.params.useHistory" name="agent-image-context" :has-explicit="imageFileCount > 0" :open-picker="openFilePicker" />
+          <div class="ch-composer-head" :class="{ 'is-attached': hideAttachTrigger || files.length > 0, 'is-quiet': quietHead }">
             <!-- Keep native Space activation ahead of the window-level canvas shortcut on the home page. -->
             <div class="ch-attach-wrap" @keyup.space="!conversationTitle && $event.stopPropagation()">
               <button
-                v-if="attachmentsEnabled"
+                v-if="attachmentsEnabled && !hideAttachTrigger"
                 type="button"
                 ref="attachTrigger"
                 class="ch-attach"
@@ -56,7 +56,7 @@
               >
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
               </button>
-              <span v-else class="ch-attach is-disabled" aria-hidden="true">
+              <span v-else-if="!attachmentsEnabled" class="ch-attach is-disabled" aria-hidden="true">
                 <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" /></svg>
               </span>
               <div v-if="attachmentsEnabled && attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
@@ -70,7 +70,7 @@
                 </button>
               </div>
             </div>
-            <div v-if="files.length" class="ch-files" aria-label="待发送附件">
+            <div v-if="files.length || showSupplementChip" class="ch-files" aria-label="待发送附件">
               <span v-for="(file, index) in files" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
                 <button type="button" class="ch-file-open" :aria-label="`预览 ${file.name}`" :title="file.fromAssetLibrary ? `来自资产库 · ${assetNumberLabel(file.assetNumber)} · ${file.name}` : file.name" @click="openAttachmentPreview(file)">
                   <span class="ch-file-thumb" :class="{ 'is-video': attachmentKind(file) === 'video', 'is-doc': !attachmentKind(file) }">
@@ -86,6 +86,23 @@
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8" /></svg>
                 </button>
               </span>
+              <button
+                v-if="showSupplementChip"
+                ref="supplementTrigger"
+                type="button"
+                class="ch-file-add"
+                data-ch="attach-supplement"
+                aria-label="补图：添加附件"
+                title="补图：添加附件"
+                aria-haspopup="menu"
+                :aria-expanded="attachMenuOpen"
+                @click="toggleAttachMenu"
+                @keydown.down.prevent="openAttachMenu(0)"
+                @keydown.up.prevent="openAttachMenu(-1)"
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
+                <span>补图</span>
+              </button>
             </div>
             <button v-if="!conversationTitle" type="button" class="ch-library" data-ch="open-library" @click="emit('open-cases')">提示词库</button>
           </div>
@@ -422,6 +439,10 @@ const props = defineProps({
   conversationTitle: { type: String, default: '' },
   conversationHistory: { type: Array, default: () => [] },
   conversationBusy: { type: Boolean, default: false },
+  // 上个待澄清任务的原图已在悬浮面板中展示；此时隐藏大 +，保留补图入口。
+  agentOriginals: { type: Boolean, default: false },
+  // 四的澄清快照已提供「补图」动作时，补图入口只保留面板/胶囊中的那一处，输入区不再重复。
+  supplementViaPanel: { type: Boolean, default: false },
 })
 const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image'])
 
@@ -509,7 +530,7 @@ const fileInput = ref(null)
 const previewDialog = ref(null)
 const previewFile = ref(null)
 const attachMenuOpen = ref(false)
-const attachTrigger = ref(null), attachMenu = ref(null)
+const attachTrigger = ref(null), supplementTrigger = ref(null), attachMenu = ref(null)
 const assetPickerOpen = ref(false)
 const thumbFailures = reactive(new Set())
 const localPreviewUrls = new Map()
@@ -571,6 +592,10 @@ const existingAssetIds = computed(() => files.value.map((file) => String(file.as
 const uniqueAttachmentCount = computed(() => uniqueCreationAttachments(files.value).length)
 const submitLabel = computed(() => SUBMIT_LABELS[currentMode.value] || SUBMIT_LABELS.agent)
 const attachmentsEnabled = computed(() => currentMode.value !== 'audio')
+const hideAttachTrigger = computed(() => attachmentsEnabled.value && (files.value.length > 0 || props.agentOriginals === true))
+const showAgentContext = computed(() => props.agentOriginals === true && currentMode.value === 'agent' && activeDraft.value.params.useHistory === true)
+const showSupplementChip = computed(() => attachmentsEnabled.value && hideAttachTrigger.value && props.supplementViaPanel !== true)
+const quietHead = computed(() => Boolean(props.conversationTitle) && hideAttachTrigger.value && files.value.length === 0 && !showSupplementChip.value)
 const characterCount = computed(() => activeDraft.value.text.length)
 const remainingCharacters = computed(() => activeMode.value.limit - characterCount.value)
 const lengthHint = computed(() => characterCount.value >= activeMode.value.limit * 0.8)
@@ -936,7 +961,7 @@ function openFilePicker() {
   fileInput.value?.click()
 }
 function focusAttachTrigger() {
-  nextTick(() => attachTrigger.value?.focus({ preventScroll: true }))
+  nextTick(() => (attachTrigger.value || supplementTrigger.value)?.focus({ preventScroll: true }))
 }
 function openAttachMenu(index) {
   if (busy.value || !attachmentsEnabled.value) return
@@ -1343,7 +1368,7 @@ let themeObserver = null
 let greetingTimer = null
 function onDocumentPointerDown(event) {
   if (modelMenuOpen.value && !event.target?.closest?.('.ch-model')) closeModelMenu()
-  if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap')) attachMenuOpen.value = false
+  if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap, .ch-file-add')) attachMenuOpen.value = false
 }
 onMounted(() => {
   restoreDrafts()
@@ -1480,6 +1505,9 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   transition: border-color .16s ease;
 }
 .ch-composer-head { display: flex; align-items: flex-start; gap: 12px; min-height: 54px; }
+.ch-composer-head.is-attached { align-items: center; }
+.ch-composer-head.is-attached .ch-attach-menu { top: calc(100% + 22px); }
+.ch-home.is-conversation .ch-composer-head.is-quiet { display: none; }
 .ch-attach-wrap { position: relative; flex: none; }
 .ch-attach {
   display: grid;
@@ -1665,6 +1693,26 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file-remove { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ch-muted); cursor: pointer; }
 .ch-file-remove svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-file-remove:hover { background: var(--ch-chip-hover); color: var(--ch-text); }
+.ch-file-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 26px;
+  padding: 2px 10px 2px 7px;
+  border: 1px dashed color-mix(in srgb, var(--ch-text) 30%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ch-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease, border-color .14s ease;
+}
+.ch-file-add svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.ch-file-add:hover { background: var(--ch-chip-hover); color: var(--ch-text); border-color: color-mix(in srgb, var(--ch-text) 45%, transparent); }
+.ch-file-add[aria-expanded="true"] { background: var(--ch-selected); color: var(--ch-text); border-color: var(--ch-accent); }
 .ch-library {
   margin-inline-start: auto;
   padding: 4px 10px;
@@ -2026,8 +2074,13 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-thread-scroll::-webkit-scrollbar { display: none; }
 .ch-thread-scroll:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: -2px; border-radius: 8px; }
 .ch-thread-content { display: flex; flex-direction: column; align-items: stretch; gap: 24px; padding: 24px 0 20px; min-width: 0; }
+/* 悬浮澄清面板不占输入框排版；按面板实测高度给对话末尾留出可视余量，最新一轮澄清消息不被面板盖住。 */
+.ch-home.is-conversation.has-agent-context .ch-thread-content { padding-bottom: calc(var(--agent-ctx-clearance, 200px) + 24px); }
 .is-conversation .ch-composer { width: 100%; align-self: end; padding: 16px; gap: 8px; border-radius: 24px; }
 .is-conversation .ch-composer-head { min-height: 72px; }
+.ch-home.is-conversation .ch-composer-head.is-attached { min-height: 32px; }
+.ch-home.is-conversation .ch-composer-head.is-attached .ch-files { max-height: none; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.ch-home.is-conversation .ch-composer-head.is-attached .ch-file { flex: none; }
 .is-conversation .ch-attach { width: 56px; height: 72px; background: var(--ch-chip); border-style: dashed; }
 .is-conversation .ch-attach:hover:not(.is-disabled) { background: var(--ch-chip-hover); }
 .is-conversation .ch-editor { align-items: flex-start; }

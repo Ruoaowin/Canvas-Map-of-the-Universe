@@ -13,6 +13,7 @@ import { desktopGptImageProfile, STANDARD_IMAGE_QUALITIES } from '../../shared/i
 
 const active = new Set(['submitting', 'processing']);
 const keyPattern = /^[A-Za-z0-9_-]{1,160}$/;
+export const taskRequestId = task => task.batchAttempt > 1 ? `${task.id}-attempt-${task.batchAttempt}` : task.id;
 const array = value => Array.isArray(value) ? value.filter(Boolean) : [];
 
 export function referenceInputs(body) {
@@ -102,7 +103,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   }
   for (const row of store.list('task')) {
     if (row.status === 'submitting' && !row.upstreamTaskId) {
-      if (row.selection.source === 'platform' && row.kind === 'image' && row.entry === 'image' && !['masked-edit', 'image-compose'].includes(row.feature)) update(row, { status: 'processing', upstreamTaskId: row.id });
+      if (row.selection.source === 'platform' && row.kind === 'image' && row.entry === 'image' && !['masked-edit', 'image-compose'].includes(row.feature)) update(row, { status: 'processing', upstreamTaskId: taskRequestId(row) });
       else update(row, { status: 'failed', error: { code: 'DESKTOP_SUBMISSION_UNKNOWN', message: '上一次提交中断，上游状态未知。请先核对上游记录。' } });
     }
     if (row.counted) queueUsage(row.id);
@@ -119,7 +120,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     if (!['image', 'edit', 'video'].includes(kind)) throw desktopError('未知任务类型');
     const keyed = String(body._taskId || body.idempotencyKey || '');
     if (keyed && !keyPattern.test(keyed)) throw desktopError('请求标识无效');
-    if (keyed && get(keyed)) return get(keyed);
+    if (keyed && get(keyed)) { const existing = get(keyed); lockBatchMutation(existing); return existing; }
     const task = await prepare(kind, body, keyed || randomUUID(), canvas);
     return store.once('task', keyed, task.id, () => store.write('task', task.id, task)).value || requireTask(task.id);
   }
@@ -136,8 +137,50 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     if (useAgentOriginals) task.useAgentOriginals = true;
     return task;
   }
+  async function prepareBatchImages(entries, proofs, signal) {
+    return Promise.all(entries.map(async ({ kind, body }, index) => {
+      const proof = proofs[index];
+      const { useAgentOriginals, ...proposal } = body;
+      const task = await prepare(kind, proposal, proof.taskId, false, useAgentOriginals === true);
+      if (task.selection.source === 'platform' && task.platformAccount !== proof.account) throw desktopError('平台账号已切换', 'DESKTOP_AGENT_ACCOUNT_CHANGED', 409);
+      signal.throwIfAborted();
+      return { ...task, batchProposalId: proof.batchProposalId, batchTargetId: proof.targetId, batchAttempt: 1 };
+    }));
+  }
+  async function verifyBatchSources(ids, assertCurrent) {
+    const refs = new Map();
+    for (const id of ids) for (const row of requireTask(id).references) refs.set(row.assetId, row);
+    for (const row of refs.values()) {
+      assertCurrent();
+      await upstream.readMedia(row, undefined, 'image');
+    }
+    assertCurrent();
+  }
+  function guardBatch(task, batchProposalId, assertCurrent) {
+    if (!task.batchProposalId) return;
+    if (task.batchProposalId !== batchProposalId || typeof assertCurrent !== 'function') throw desktopError('请在当前批量任务总卡上操作', 'DESKTOP_BATCH_REQUIRED', 409);
+    assertCurrent();
+  }
+  function lockBatchMutation(task) {
+    if (task.batchProposalId) throw desktopError('请在当前批量任务总卡上操作', 'DESKTOP_BATCH_REQUIRED', 409);
+  }
+  function failBatchAdmission(id, batchProposalId, error) {
+    const task = requireTask(id);
+    if (task.batchProposalId === batchProposalId && ['confirmation_required', 'processing'].includes(task.status)) {
+      return update(task, { status: 'failed', error: errorFields(error) });
+    }
+    return task;
+  }
+  async function retryBatchImage(id, batchProposalId, attempt, assertCurrent) {
+    const task = requireTask(id);
+    guardBatch(task, batchProposalId, assertCurrent);
+    if (task.status !== 'failed' || task.batchAttempt !== attempt) return task;
+    // Keep route, sources and storage identity. Change only the upstream deduplication key.
+    update(task, { status: 'confirmation_required', batchAttempt: attempt + 1, error: undefined, upstreamTaskId: undefined, pollError: undefined, progress: 0 });
+    return confirm(id, true, { waitForImageSlot: true, batchProposalId, assertCurrent });
+  }
   // Resolve the entire proposal before storing any cards. No generation or billing here.
-  async function draftBatch(entries, signal, attachmentAccount) {
+  async function draftBatch(entries, signal, attachmentAccount, assertClarificationCurrent) {
     if (!entries.length || entries.length > 4 || entries.some(e=>!['image','edit','video'].includes(e.kind))) throw desktopError('任务明细无效');
     const drafts = await Promise.all(entries.map(({kind, body}) => {
       const { useAgentOriginals, ...proposal } = body;
@@ -149,6 +192,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       if (task.platformAccount && task.platformAccount !== attachmentAccount.account) throw agentAccountChanged();
       task.attachmentAccount = attachmentAccount.account;
     }
+    assertClarificationCurrent?.();
     return store.transaction(() => drafts.map(task => view(store.write('task', task.id, task))));
   }
   async function verifyAttachmentAccount(task) {
@@ -159,6 +203,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   }
   async function edit(id, body) {
     const row = requireTask(id);
+    lockBatchMutation(row);
     if (row.status !== 'confirmation_required') throw desktopError('任务已确认，无法修改', 'DESKTOP_TASK_ALREADY_STARTED', 409);
     const assertAttachmentAccount = await verifyAttachmentAccount(row);
     let selection=row.selection, platformAccount=row.platformAccount;
@@ -179,7 +224,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   async function platformRequest(task, path, body, signal) {
     if (!platform?.request || task.platformAccount !== await account()) throw desktopError('请连接提交此任务的平台账号', 'PLATFORM_ACCOUNT_CHANGED', 401);
     task.assertAttachmentAccount?.();
-    return cloudJson(await platform.request(path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal, expectedAccountId: task.platformAccount, assertAttachmentAccount:task.assertAttachmentAccount }));
+    task.assertCurrent?.();
+    return cloudJson(await platform.request(path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal, expectedAccountId: task.platformAccount, assertAttachmentAccount:task.assertAttachmentAccount || task.assertCurrent }));
   }
   async function uploadPlatformReferences(task, input, signal, video = false) {
     const urls = [];
@@ -194,7 +240,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return urls;
   }
   async function platformGenerate(task, signal) {
-    const body = { ...task.original, ...task.parameters, n: task.parameters.count, aspectRatio: task.parameters.ratio, prompt: task.prompt, modelId: task.selection.modelId, idempotencyKey: task.id };
+    const requestId = taskRequestId(task);
+    const body = { ...task.original, ...task.parameters, n: task.parameters.count, aspectRatio: task.parameters.ratio, prompt: task.prompt, modelId: task.selection.modelId, idempotencyKey: requestId };
     if (!task.parameters.acceptSvg) delete body.acceptSvg;
     delete body.referenceImages;
     delete body.imageIds;
@@ -219,11 +266,11 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       if (task.selectionInput?.contract) body.editSelection = task.selectionInput;
     }
     const path = task.kind === 'video' ? '/api/generate/video' : task.entry === 'edit' || ['masked-edit', 'image-compose'].includes(task.feature) ? '/api/ai-edit' : '/api/generate/image2';
-    if (path === '/api/generate/image2') body._taskId = task.id;
+    if (path === '/api/generate/image2') body._taskId = requestId;
     const result = await platformRequest(task, path, body, signal);
     if (Array.isArray(result.data) && result.data.length) return { status: 'completed', outputs: result.data };
     if (task.kind === 'video' && result.taskId) return { status: 'processing', upstreamTaskId: result.taskId };
-    if (result.status === 'pending' && path === '/api/generate/image2') return { status: 'processing', upstreamTaskId: task.id };
+    if (result.status === 'pending' && path === '/api/generate/image2') return { status: 'processing', upstreamTaskId: requestId };
     throw desktopError(String(result.error || '平台未返回生成结果'), 'DESKTOP_PLATFORM_GENERATION', 502);
   }
   async function pollPlatform(task, signal) {
@@ -241,21 +288,23 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const assetId = mediaId(url) || mediaId(value?.assetId) || (!/^https?:/i.test(url || '') && mediaId(value?.id));
     if (assetId) {
       if (task.platformAccount !== await account()) throw desktopError('请连接提交此任务的平台账号', 'PLATFORM_ACCOUNT_CHANGED', 401);
-      const response = await platform.request(`/api/canvas/images/${encodeURIComponent(assetId)}`, { signal, expectedAccountId: task.platformAccount, redirect: 'manual' });
+      task.assertCurrent?.();
+      const response = await platform.request(`/api/canvas/images/${encodeURIComponent(assetId)}`, { signal, expectedAccountId: task.platformAccount, redirect: 'manual', assertAttachmentAccount: task.assertCurrent || task.assertAttachmentAccount });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         await response.body?.cancel().catch(() => {});
         if (!location) throw desktopError('平台素材地址不可用', 'DESKTOP_PLATFORM_ASSET', 502);
         // Download the public/signed CDN target without the platform bearer token.
-        return upstream.download(new URL(location, response.url || undefined).href, undefined, signal, false, task.kind);
+        return upstream.download(new URL(location, response.url || undefined).href, undefined, signal, false, task.kind, task.assertCurrent);
       }
       return readRemoteMediaResponse(response, { kind: task.kind, imageResult: task.kind === 'image' });
     }
-    return upstream.download(url, undefined, signal, false, task.kind);
+    return upstream.download(url, undefined, signal, false, task.kind, task.assertCurrent);
   }
   async function applyResult(task, result, signal) {
     const current = requireTask(task.id);
     if (!active.has(current.status) || stopping) return current;
+    task.assertCurrent?.();
     const fields = { status: result.status, progress: result.progress || 0, upstreamTaskId: result.upstreamTaskId || current.upstreamTaskId, pollError: undefined };
     if (result.status !== 'completed') return update(current, fields);
     const inputs = result.outputs || result.urls || [];
@@ -273,7 +322,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
         ? await persistPlatformOutput(task, value, signal)
         : /^data:/i.test(value)
           ? dataMedia(value, undefined, task.kind === 'image')
-          : await upstream.download(value, task.selection, signal, result.authorize, task.kind);
+          : await upstream.download(value, task.selection, signal, result.authorize, task.kind, task.assertCurrent);
       if (!data.mime.startsWith(`${task.kind}/`)) throw desktopError('上游结果类型与任务不匹配');
       if (task.kind === 'image') {
         // b64_json may label every file as PNG regardless of its actual encoding.
@@ -311,12 +360,14 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     }
     async function saveResult(data, index) {
       signal.throwIfAborted();
+      task.assertCurrent?.();
       const asset = await assets.save({ ...data, id: `${task.id.slice(0, 100)}-output-${index + 1}`, source: 'generated' });
       const format = resultFormat(asset.mime);
       if (formats && !formats.includes(format.id)) skipped.add(format.label);
       else outputs.push(asset);
     }
     if (stopping || !active.has(requireTask(task.id).status)) return requireTask(task.id);
+    task.assertCurrent?.();
     if (!outputs.length && skipped.size) {
       const reason = svgError ? 'SVG 未通过文件校验，' : '渠道返回 ';
       throw desktopError(`${reason}${[...skipped].join('、')} 未被设为接收格式，已保存至资产库。`, 'DESKTOP_RESULT_EXCLUDED', 422);
@@ -348,11 +399,13 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   const submissionLimit = 4;
   const backlogLimit = 16;
   const busy = () => desktopError('执行任务过多，请稍后重试', 'DESKTOP_TASK_LIMIT', 429);
-  async function confirm(id, wait = false, { waitForImageSlot = false } = {}) {
+  async function confirm(id, wait = false, { waitForImageSlot = false, batchProposalId, assertCurrent } = {}) {
     const before = requireTask(id);
+    guardBatch(before,batchProposalId,assertCurrent);
     if (before.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : before;
     if (stopping) throw busy();
-    const assertAttachmentAccount = before.attachmentAccount !== undefined || before.useAgentOriginals ? await verifyAttachmentAccount(before) : undefined;
+    const assertAttachmentAccount = before.batchProposalId ? assertCurrent
+      : before.attachmentAccount !== undefined || before.useAgentOriginals ? await verifyAttachmentAccount(before) : undefined;
     assertAttachmentAccount?.();
     const task = requireTask(id);
     if (task.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : task;
@@ -368,7 +421,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
             await Promise.race(submissions.values());
           }
           assertAttachmentAccount?.();
-          return await confirm(id, wait);
+          return await confirm(id, wait, {batchProposalId,assertCurrent});
         } finally { imageAdmission.delete(id); }
       })();
       imageAdmission.set(id, admission);
@@ -377,9 +430,9 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const submitted = { status: 'submitting', counted: true };
     if (task.kind === 'image') {
       const { formats, timeoutSeconds, transport } = resultPreferences();
-      submitted.imagePreferences = { timeoutSeconds, ...(task.canvasResult ? { formats, transport } : {}) };
+      submitted.imagePreferences = task.batchAttempt > 1 && task.imagePreferences ? task.imagePreferences : { timeoutSeconds, ...(task.canvasResult ? { formats, transport } : {}) };
       // Freeze the preference at confirmation. Mask coordinates require the original source pixels.
-      if (task.references.length && task.feature !== 'masked-edit' && !task.mask && !task.selectionInput) {
+      if (!(task.batchAttempt > 1 && task.imagePreferences) && task.references.length && task.feature !== 'masked-edit' && !task.mask && !task.selectionInput) {
         const prefs = referencePreferences();
         // A plan-bound reference is sent as verified bytes, not a transcode or a hosted URL.
         submitted.imagePreferences.referenceImages = task.useAgentOriginals && prefs ? { ...prefs, compress:false, hostEnabled:false } : prefs;
@@ -392,11 +445,12 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     }
     const row = update(task, submitted);
     queueUsage(row.id);
-    const promise = launch({ ...row, assertAttachmentAccount });
+    const promise = launch({ ...row, assertAttachmentAccount, assertCurrent });
     return wait ? promise : row;
   }
   function cancel(id) {
     const task = requireTask(id);
+    lockBatchMutation(task);
     if (task.status === 'confirmation_required' || active.has(task.status)) {
       const result = update(task, { status: 'cancelled', error: { message: '本地任务已停止。已提交的上游任务由服务商处理。' } });
       controllers.get(id)?.abort();
@@ -404,8 +458,10 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     }
     return task;
   }
-  async function status(id) {
-    const row = requireTask(id);
+  async function status(id, { batchProposalId, assertCurrent } = {}) {
+    const task = requireTask(id);
+    guardBatch(task, batchProposalId, assertCurrent);
+    const row = assertCurrent ? { ...task, assertCurrent } : task;
     if (row.status !== 'processing' || !row.upstreamTaskId || stopping) return row;
     if (polls.has(id)) return polls.get(id);
     const controller = new AbortController();
@@ -417,7 +473,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       } catch (error) {
         const current = requireTask(id);
         if (stopping || !active.has(current.status)) return current;
-        const terminal = ['CUSTOM_API_GENERATION_FAILED', 'DESKTOP_VIDEO_FAILED', 'DESKTOP_VIDEO_ID', 'DESKTOP_PLATFORM_GENERATION'].includes(error?.code);
+        const terminal = ['CUSTOM_API_GENERATION_FAILED', 'DESKTOP_VIDEO_FAILED', 'DESKTOP_VIDEO_ID', 'DESKTOP_PLATFORM_GENERATION', 'DESKTOP_AGENT_ACCOUNT_CHANGED', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE'].includes(error?.code);
         return terminal ? update(current, { status: 'failed', error: errorFields(error) }) : update(current, { pollError: errorFields(error).message });
       } finally { polls.delete(id); controllers.delete(id); }
     })();
@@ -429,5 +485,5 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     for (const controller of controllers.values()) controller.abort();
     await Promise.allSettled([...submissions.values(), ...imageAdmission.values(), ...polls.values()]);
   }
-  return { create, draftBatch, edit, confirm, status, get, cancel, view, close, queueUsage };
+  return { create, draftBatch, prepareBatchImages, verifyBatchSources, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, view, close, queueUsage };
 }

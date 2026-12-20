@@ -3,6 +3,8 @@
    Scoped to the active Lalang surface; no Lumina globals or canvas selectors. */
 .global-assistant .ga-panel .chat-msgs { min-height: 0; overflow-anchor: none; overscroll-behavior: contain; outline-offset: -2px; }
 .global-assistant .ga-panel .lalang-thread { display: flex; flex-direction: column; gap: 24px; height: max-content; min-height: 100%; flex: 0 0 auto; padding: 12px 0 24px; contain: layout style; }
+/* 悬浮澄清面板不占输入区排版；按面板实测高度给对话末尾留出可视余量，最新澄清消息不被面板盖住。 */
+.global-assistant .ga-panel .chat-msgs.has-agent-context .lalang-thread { padding-bottom: calc(var(--agent-ctx-clearance, 240px) + 20px); }
 .global-assistant .ga-panel .lalang-thread > .cmsg { flex-shrink: 0; min-width: 0; }
 .global-assistant .ga-panel .lalang-thread > .lc-row.cm--user { flex-direction: row; justify-content: flex-end; }
 .global-assistant .ga-panel .lalang-thread .cm--assistant .cm-b { width: 100%; }
@@ -412,6 +414,16 @@
 .global-assistant .ga-panel .agent-composer-actions-row .deeix-composer-actions__button > svg {
   width:18px;
   height:18px;
+}
+.global-assistant .ga-panel .agent-composer-actions-row .deeix-composer-actions__button.agent-composer-supplement {
+  flex:0 0 auto;
+  width:auto;
+  padding:0 10px 0 8px;
+  gap:4px;
+  border-radius:999px;
+  font-size:12px;
+  line-height:1;
+  white-space:nowrap;
 }
 .global-assistant .ga-panel .agent-composer-actions-row .deeix-composer-actions__tools > .deeix-composer-actions__button {
   border-radius:var(--composer-attach-radius,50%);

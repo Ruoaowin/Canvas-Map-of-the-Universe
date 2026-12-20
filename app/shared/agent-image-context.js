@@ -1,3 +1,5 @@
+import { isBareAgentContinue, requestedProductCount } from './agent-clarification.js'
+
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
@@ -63,12 +65,13 @@ function requestsClarification(reply) {
 export function shortClarification(text) {
   const value = String(text || '').trim().replace(/[。！!]+$/, '')
   return /^(?:比例[：:\s]*|用|改成|选|我选|要)?\d{1,4}\s*[：:×xX/]\s*\d{1,4}(?:\s*(?:的)?比例)?$/u.test(value)
+    || isBareAgentContinue(value) || requestedProductCount(value) !== null
     || /^(?:横版|竖版|横向|纵向|方形|正方形|横图|竖图|[1248]K|\d{1,4}\s*(?:张|个))$/i.test(value)
 }
 
 export function continuesAgentImageTask(text) {
   const value = String(text || '').trim().replace(/[。！!]+$/, '')
-  return shortClarification(value) || /^(?:继续(?:生成)?|先做已确认(?:的)?\s*[1-9一二三四五六七八九十]\s*件)$/u.test(value)
+  return shortClarification(value) || /^(?:先做已确认(?:的)?\s*(?:[1-9]\d*|[一二三四五六七八九十])\s*件)$/u.test(value)
 }
 
 // Only the immediately preceding exchange in this scope may supply an active task.
@@ -98,7 +101,7 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   // Removing every image leaves a binding with no images, not a reason to
   // recreate the old list or silently change the active task ID.
   if (!sourceEntries.length && !(id !== previousUser.id && normalizeImageEntries(byMessage.get(id)?.files, id).length)) return null
-  return { id, entries: sourceEntries }
+  return { id, entries: sourceEntries, ...(reply.agentClarification?.taskId === id ? {clarification:reply.agentClarification} : {}) }
 }
 
 export function selectAgentImageTask({ messages, scope, current, allowLegacy = true, history = true }) {

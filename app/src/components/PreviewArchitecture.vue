@@ -304,14 +304,16 @@
           :conversation-title="studioCreationConversation?.title || ''"
           :conversation-history="studioCreationHistory"
           :conversation-busy="chatBusy || projectBusy"
+          :agent-originals="Boolean(homeImageTask?.entries?.length)"
+          :supplement-via-panel="homeClarificationHasSupplement"
           @new-conversation="selectStudioCreationThread('')"
           @open-conversation="selectStudioCreationThread"
           @reuse-chat-image="reuseChatMessageImage($event, 'home')"
           @open-cases="switchPage('cases')"
           @open-settings="showStudioSettings = true"
         >
-          <template #agent-image-context="{ hasExplicit }">
-            <AgentImageContextBar :task="homeImageTask" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" @mode="homeImageChoice.mode = $event" @omit="toggleAgentImageOmit(homeImageChoice,$event)" />
+          <template #agent-image-context="{ hasExplicit, openPicker }">
+            <AgentImageContextBar :task="homeImageTask" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" :clarification="homeAgentClarification" @mode="homeImageChoice.mode = $event" @omit="toggleAgentImageOmit(homeImageChoice,$event)" @clarification-action="applyAgentClarificationAction('home', $event, openPicker)" />
           </template>
           <template #conversation>
             <template v-for="message in studioCreationConversation?.messages || []" :key="message.id">
@@ -326,9 +328,10 @@
               </article>
               <LalangAssistantMessage v-else-if="visibleChatAccountMessage(message)" class="studio-thread-assistant" :message="message" :can-locate-workflow="hasMessageWorkflow(message)" @locate-workflow="locateMessageWorkflow" :streaming="isLalangReplyActive(message)" :can-retry="canRetryLalangMessage(message)" :copied="chatCopiedId === message.id" @copy="copyLalangMessage" @retry="retryLalangMessage">
                 <ChatMarkdown :text="displayChatContent(message.c)" :streaming="message.status === 'streaming'" />
-                <template v-if="(isLalangReplyActive(message) && message.id === activeChatMessageId) || isChatImageActionCard(message.action) || message.customApiTasks?.length" #cards>
+                <template v-if="(isLalangReplyActive(message) && message.id === activeChatMessageId) || isChatImageActionCard(message.action) || message.customApiTasks?.length || message.agentBatch" #cards>
                 <button v-if="isLalangReplyActive(message) && message.id === activeChatMessageId" type="button" class="studio-thread-stop" @click="stopChatGeneration">停止回复</button>
                 <LalangTaskCard v-if="isChatImageActionCard(message.action)" :title="message.action.title || '参考图生成任务'" :status="message.action.status" :mode="message.action.mode || 'edit'" :instruction="message.action.instruction || ''" :error="message.action.error || ''" :inputs="message.action.inputs || []" :busy="chatBusy || updatingChatImageActions.has(message.action.id)" :meta="chatImageActionMeta(message.action)" :billing="chatActionBillingText(message.action)" @preview-error="markChatAttachmentPreviewFailed" @cancel="doChat('取消', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" @confirm="doChat('确认', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" />
+                  <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" />
                   <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
                     <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
                     <UserCustomApiTaskCard v-else :task="group.task" :api="api" :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
@@ -347,6 +350,7 @@
                   <button type="button" @click="stopChatGeneration">停止回复</button>
                 </div>
                 <p v-if="message.error" role="alert">{{ message.error }}<code v-if="message.errorCode" class="studio-creation-error-code">{{ message.errorCode }}</code></p>
+                <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" />
                 <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
                   <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
                   <UserCustomApiTaskCard v-else :task="group.task" :api="api"
@@ -1721,7 +1725,7 @@
               </div>
             </div>
 <div class="chat-embed">
-            <div class="chat-msgs" ref="chatMsgRef" tabindex="0" aria-label="浪浪对话记录">
+            <div class="chat-msgs" :class="{ 'has-agent-context': Boolean(canvasImageTask?.entries?.length) }" ref="chatMsgRef" tabindex="0" aria-label="浪浪对话记录">
             <div class="lalang-thread" ref="chatThreadRef">
             <div v-if="!workbenchChatMessages.length" class="assistant-session-presets" aria-label="会话任务预设">
               <div class="assistant-session-presets-head">
@@ -1751,6 +1755,7 @@
                   </template>
                   <template #cards>
                     <UserCustomApiCard v-if="m.customApi" :card="m.customApi" :api="api" :is-current="() => customApiMessageIsCurrent(m)" @update="m.customApi=$event;persistChatMessages()" @recharge="doChat('开通自定义 API')" />
+                    <BatchGenerationCard v-if="m.agentBatch" :locator="m.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(m)" @open="openChatGenResult" />
                     <template v-for="group in groupReplyTasks(m.customApiTasks)" :key="group.key">
                       <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
                       <UserCustomApiTaskCard v-else :ref="el=>el ? pendingChatCards.set(group.task.id,el) : pendingChatCards.delete(group.task.id)" :task="group.task" :api="api" :auto-poll="!m.studioCreationMode" :fixed-parameters="!!m.studioCreationMode && m.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(m)" @update="updateCustomApiTask(m,$event)" />
@@ -2013,7 +2018,7 @@
             </div>
           </div>
           <div class="chat-bar agent-workbench-composer" :class="'is-' + assistantComposerMode" @dragover="allowChatImageDrop" @drop="onCanvasChatImageDrop">
-            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasImageTask" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" @mode="canvasImageChoice.mode = $event" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" />
+            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasImageTask" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" :clarification="canvasAgentClarification" @mode="canvasImageChoice.mode = $event" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" @clarification-action="applyAgentClarificationAction('canvas', $event)" />
             <div v-if="false && workbenchPickList.length" class="agent-workbench-refs" aria-label="已选画布参考图">
               <span class="agent-workbench-refs-label">已选参考</span>
               <div class="agent-workbench-ref-list">
@@ -2084,10 +2089,17 @@
                 :busy="chatBusy"
                 :can-send="composerCanSubmit"
                 :can-stop="chatBusy && !!activeChatMessageId"
+                :show-attach="!canvasHasAttachments"
                 @send="submitAssistantComposer"
                 @stop="stopChatGeneration"
                 @attach="openAssistantFilePicker"
               >
+                <template v-if="canvasHasAttachments && !canvasClarificationHasSupplement" #tools>
+                  <button type="button" class="deeix-composer-actions__button agent-composer-supplement" data-theme-control="composer" data-theme-part="补图" aria-label="补图：添加参考图" title="补图：添加参考图" @click="openAssistantFilePicker">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
+                    <span>补图</span>
+                  </button>
+                </template>
                 <template #middle>
                   <div class="agent-composer-footer is-agent" :class="{ 'has-context-controls': showContextControls }">
                     <template v-if="!showContextControls">
@@ -2158,7 +2170,14 @@
                 <div class="agent-composer-footer is-image">
                   <div class="agent-mode-switch" aria-label="浪浪对话"><span class="agent-composer-control">浪浪</span></div>
                 </div>
-                <LalangComposerActions :busy="chatBusy" :can-send="composerCanSubmit" :can-stop="chatBusy && !!activeChatMessageId" @send="submitAssistantComposer" @stop="stopChatGeneration" @attach="openAssistantFilePicker" />
+                <LalangComposerActions :busy="chatBusy" :can-send="composerCanSubmit" :can-stop="chatBusy && !!activeChatMessageId" :show-attach="!canvasHasAttachments" @send="submitAssistantComposer" @stop="stopChatGeneration" @attach="openAssistantFilePicker">
+                  <template v-if="canvasHasAttachments && !canvasClarificationHasSupplement" #tools>
+                    <button type="button" class="deeix-composer-actions__button agent-composer-supplement" data-theme-control="composer" data-theme-part="补图" aria-label="补图：添加参考图" title="补图：添加参考图" @click="openAssistantFilePicker">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
+                      <span>补图</span>
+                    </button>
+                  </template>
+                </LalangComposerActions>
               </template>
               <span v-if="assistantMissingPresetSlots.length" class="agent-slot-warning">还缺：{{ assistantMissingPresetSlots.map(item => `${item.label}${item.role ? `（${item.role}）` : ''}`).join('、') }}</span>
             </LalangComposerShell>
@@ -2925,6 +2944,7 @@ import StudioCreationHome from './StudioCreationHome.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
 import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, continuesAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
+import { matchesClarificationAction } from '../../shared/agent-clarification.js'
 import { createImageOriginalStatus, imageStatusKey } from '../utils/chat-image-original-status.js'
 import { assetToCreationAttachment, creationAttachmentIssue, mergeCreationAttachments } from '../utils/creationAttachments.js'
 import { allowChatImageDrop, hasChatImageDrag, takeChatImageDrop, endChatImageDrag } from '../utils/chat-image-drag.js'
@@ -2938,6 +2958,7 @@ import { aiEditFunctionKey as editFunctionKey, availableAiEditModels, selectAiEd
 import { restoreChatAttachments, buildChatImageMentionBindings } from '../utils/chatAttachments.js'
 import {lastMediaTurn, confirmsMedia, threadPrefix, recentMediaTasks} from '../../shared/chat-continuation.js'
 import UserCustomApiTaskCard from './lalang-cards/UserCustomApiTaskCard.vue'
+import BatchGenerationCard from './lalang-cards/BatchGenerationCard.vue'
 import ReplyImageResults from './lalang-cards/ReplyImageResults.vue'
 import { groupReplyTasks } from '../utils/reply-image-results.js'
 import { accountCardIntent } from '../utils/account-cards.js'
@@ -13063,7 +13084,49 @@ const homeImageTask = computed(() => studioCreationThreadId.value ? priorAgentIm
 const canvasImageTask = computed(() => priorAgentImageTask(chatMsgs.value,imageScope('canvas'),'',{
   allowLegacy:!(branchCurrent.value?.parent || branchCurrent.value?.at),
 }))
-function resetAgentImageChoice(choice) { choice.mode = ''; choice.omit = [] }
+const homeAgentClarification = computed(() => homeImageChoice.mode === 'new' ? null : homeImageTask.value?.clarification || null)
+const canvasAgentClarification = computed(() => canvasImageChoice.mode === 'new' ? null : canvasImageTask.value?.clarification || null)
+const stagedClarificationSupplement = reactive({home:null,canvas:null})
+function resetAgentImageChoice(choice) {
+  choice.mode = ''
+  choice.omit = []
+  stagedClarificationSupplement[choice === homeImageChoice ? 'home' : 'canvas'] = null
+}
+function getClarificationSupplement(surface,files) {
+  const action = stagedClarificationSupplement[surface]
+  const snapshot = surface === 'home' ? homeAgentClarification.value : canvasAgentClarification.value
+  return files.some(isAgentImage) && matchesClarificationAction(snapshot,action) ? action : undefined
+}
+async function applyAgentClarificationAction(surface,event,openPicker) {
+  const home = surface === 'home'
+  const current = home ? homeAgentClarification.value : canvasAgentClarification.value
+  if (chatBusy.value || queuedChatSubmissions.value.length || !matchesClarificationAction(current,event)) return false
+  const action = {taskId:event.taskId,proposalId:event.proposalId,action:event.action,
+    ...(event.action === 'change-count' ? {value:event.value} : {})}
+  if (action.action === 'add-images') {
+    stagedClarificationSupplement[surface] = action
+    if (home) openPicker?.()
+    else fileInp.value?.click()
+    return true
+  }
+  let attachmentAccount
+  try { attachmentAccount = await refreshDesktopAttachmentAccount() } catch (error) {
+    window.$toast?.(error.message,'error',4000)
+    return false
+  }
+  if (chatBusy.value || !matchesClarificationAction(home ? homeAgentClarification.value : canvasAgentClarification.value,action)) return false
+  const text = current.actions.find(item=>item.id===action.action).label + (action.action === 'change-count' ? `：${action.value} 件` : '')
+  const threadId = home ? studioCreationThreadId.value : ''
+  const original = home ? studioCreationConversation.value?.messages.findLast(row=>row.role==='user') : null
+  return doChat(text,{submission:{projectId:activeProjectId.value, attachmentAccount, imageSession:home ? undefined : customApiChatSessionId,
+    files:[], mentions:[], skillId:'', editSelection:null, context:{mode:'agent'},
+    workflowSelection:home ? null : agentCanvasSnapshot(), clarificationAction:action, preserveDraft:true,
+    imageChoice:{taskId:action.taskId,mode:'continue',omit:[...(home ? homeImageChoice : canvasImageChoice).omit]},
+    ...(home ? {creation:{mode:'agent',threadId,modelId:original?.studioCreationModelId,useHistory:true,
+      contextWindow:original?.studioCreationContextWindow,autoCompact:original?.studioCreationAutoCompact,
+      compactThreshold:original?.studioCreationCompactThreshold}} : {}),
+  }})
+}
 function toggleAgentImageOmit(choice, key) {
   choice.omit = choice.omit.includes(key) ? choice.omit.filter(item => item !== key) : [...choice.omit,key]
   choice.mode = 'continue'
@@ -13756,6 +13819,11 @@ function visibleChatRecharge(message) {
 function customApiMessageIsCurrent(message) {
   return !chatDisposed && chatMsgs.value.includes(message) && message.ownerUserId === String(user.value?.id || user.value?.userId || '');
 }
+function batchMessageIsCurrent(message) {
+  const scope = message.agentBatch?.scope
+  return isDesktopStudio && customApiMessageIsCurrent(message) && scope?.project === activeProjectId.value &&
+    (scope.thread ? scope.thread === studioCreationThreadId.value : scope.session === customApiChatSessionId)
+}
 function updateCustomApiTask(message, task) {
   if (!task || !customApiMessageIsCurrent(message) || task.ownerUserId !== message.ownerUserId) return;
   const index = (message.customApiTasks || []).findIndex(row => row.id === task.id);
@@ -14061,6 +14129,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
       }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
       projectId, attachmentAccount, imageChoice:collectAgentImageChoice(homeImageChoice,homeImageTask.value),
+      clarificationAction:params.useHistory === false ? undefined : getClarificationSupplement('home',files),
       creation: { mode, modelId, threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
     let accepted = false
@@ -14178,6 +14247,7 @@ async function submitAssistantComposer() {
     context: currentAssistantContext(),
     editSelection: assistantEditSelection.value,
     projectId:activeProjectId.value, attachmentAccount, imageChoice:collectAgentImageChoice(canvasImageChoice,canvasImageTask.value), imageSession:customApiChatSessionId,
+    clarificationAction:getClarificationSupplement('canvas',attachFiles.value),
   }
   resetAgentImageChoice(canvasImageChoice)
   chatTxt.value = ''
@@ -14691,6 +14761,9 @@ const fileInp = ref(null)
 const videoTrimDialog = ref(null)
 const videoUploadMetadata = new WeakMap()
 const attachFiles = ref([])
+const canvasHasAttachments = computed(() => attachFiles.value.length > 0 || Boolean(canvasImageTask.value?.entries?.length))
+const homeClarificationHasSupplement = computed(() => homeAgentClarification.value?.actions?.some(item => item.id === 'add-images') === true)
+const canvasClarificationHasSupplement = computed(() => canvasAgentClarification.value?.actions?.some(item => item.id === 'add-images') === true)
 const assistantDragOver = ref(false)
 let assistantDragDepth = 0
 const canvasAgentAction = ref(null)
@@ -18133,6 +18206,10 @@ function applyLalangStreamEvent(p, message) {
     if (isDesktopStudio) message.agentTasks=true
     updateCustomApiTask(message, p._customApiTask)
   }
+  if (isDesktopStudio && p._agentBatch?.scope?.project === activeProjectId.value && p._agentBatch.batchProposalId) {
+    const { batchProposalId, scope } = p._agentBatch
+    message.agentBatch = { batchProposalId, scope }
+  }
   if (p._customApiRoute) message.customApiRoute = p._customApiRoute
   if (p._recharge || p.recharge) chatRechargeController.live(message, p._recharge || p.recharge)
   if (p._cost) {
@@ -18143,6 +18220,7 @@ function applyLalangStreamEvent(p, message) {
   if (isDesktopStudio && message.agentImageScope) {
     if (p._agentImageState === 'clarification') message.agentImageClarification = true
     if (p._agentImageState === 'terminal') message.agentImageTerminal = true
+    if (p._agentClarification && p._agentClarification.taskId === message.clarificationTaskId) message.agentClarification = p._agentClarification
   }
   const execution = p._execution
   if (isDesktopStudio && ['input','model','textModel','imageModel','videoModel','plan','draft','analyze','inspect','purpose','audit','reply'].includes(execution?.id)) {
@@ -18255,10 +18333,12 @@ async function doChat(msg, options = {}) {
   if (scopedTurn) {
     // Preserve the original account on retries; never re-stamp a stored message after a switch.
     imageTurnScope.account = options.retryUserMessage ? userChatMessage.agentImageScope?.account : submission?.attachmentAccount
+    const supplement = submission?.clarificationAction?.action === 'add-images' ? submission.clarificationAction : null
     Object.assign(userChatMessage, { ownerUserId, agentImageScope:imageTurnScope,
-      agentImageChoice:submission?.imageChoice || userChatMessage.agentImageChoice || {mode:'',omit:[]} })
+      agentImageChoice:supplement ? {taskId:supplement.taskId,mode:'continue',omit:[...(submission?.imageChoice?.omit || [])]}
+        : submission?.imageChoice || userChatMessage.agentImageChoice || {mode:'',omit:[]} })
     assistantChatMessage.agentImageScope = imageTurnScope
-    if (studioThreadId) resetAgentImageChoice(homeImageChoice)
+    if (studioThreadId && !submission?.preserveDraft) resetAgentImageChoice(homeImageChoice)
   }
   prepareChatImageSubmission(assistantChatMessage, text, currentFiles, requestedActionId)
   activeChatMessageId.value = responseId
@@ -18375,12 +18455,14 @@ async function doChat(msg, options = {}) {
       if (desktopChatProjectId !== imageTurnScope.project || imageTurnScope.project !== activeProjectId.value) throw Error('项目已切换，请在原对话中重试。')
       const task = selectAgentImageTask({ messages:chatMsgs.value, scope:imageTurnScope, current:userChatMessage,
         history:creation?.useHistory !== false, allowLegacy:Boolean(studioThreadId) || !(branchCurrent.value?.parent || branchCurrent.value?.at) })
+      assistantChatMessage.clarificationTaskId = task.id
       userChatMessage.agentImageTask = { id:task.id, keys:task.entries.map(entry => entry.key) }
       if (!await run.waitFor(() => persistChatMessages())) throw Error('无法保存附件引用，请重试。')
     }
     const turnContext = desktopTurn ? {
       history:creation?.useHistory !== false, projectId:imageTurnScope?.project || workflowProjectId, organize:submission?.organize === true,
       ...(scopedTurn ? {taskAttachments:{projectId:imageTurnScope.project,thread:studioThreadId,messageId:userChatMessage.id}} : {}),
+      ...(scopedTurn && submission?.clarificationAction ? {clarificationAction:submission.clarificationAction} : {}),
       tasks:recentMediaTasks(history,ownerUserId,workflowProjectId),
       uploadTurns:scopedTurn || studioThreadId ? [] : history.slice(0,-1).filter(m=>m.role==='user' && m.files?.length).slice(-4).reverse().map(m=>m.id),
       earlier:history.slice(0,-7).filter(m=>visibleChatAccountMessage(m) && !m.accountCard && !m.balance && !m.recharge && !m.customApi)
