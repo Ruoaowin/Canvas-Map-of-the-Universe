@@ -131,19 +131,28 @@ export function useLocalGallery() {
     if (!response.ok) throw Error('读取本机图库失败，请重试。')
     return response.json()
   }
-  // Explicit bulk selection reads only matching metadata. Keep it out of the viewport and thumbnail caches.
-  async function selectAll(signal) {
+  // Read all needed metadata, including rows outside the virtual window, without loading thumbnails.
+  async function selectRange(start, end, signal, includes = () => true) {
     const epoch = generation, count = total.value, result = new Map()
-    for (let offset = 0; offset < count; offset += GALLERY_PAGE) {
+    const first = Math.max(0, start), last = Math.min(end, count - 1)
+    for (let p = pageFor(first); p <= pageFor(last) && last >= first; p++) {
       signal.throwIfAborted()
-      const data = await readPage(offset, signal)
-      if (disposed || epoch !== generation || data.total !== count || data.offset !== offset) break
-      for (const item of data.items) result.set(item.id, item)
+      const offset = p * GALLERY_PAGE
+      const items = pages.get(p)
+      const data = items ? { items, offset, total: count } : await readPage(offset, signal)
+      if (disposed || epoch !== generation || data.total !== count || data.offset !== offset || data.items.length !== Math.min(GALLERY_PAGE, count - offset)) {
+        throw Error('图库已变化，请刷新后重新选择。')
+      }
+      const limit = Math.min(last + 1 - offset, data.items.length)
+      for (let i = Math.max(0, first - offset); i < limit; i++) {
+        const item = data.items[i]
+        if (includes(offset + i)) result.set(item.id, item)
+      }
     }
     signal.throwIfAborted()
-    if (result.size !== count) throw Error('图库已变化，请刷新后重新选择。')
     return result
   }
+  const selectAll = signal => selectRange(0, total.value - 1, signal)
   async function getPage(p) {
     if(p<0 || disposed) return
     if(pages.has(p)) return pages.get(p)
@@ -174,7 +183,8 @@ export function useLocalGallery() {
     if(index.value>=0 || paused.value || document.hidden || loading.value || error.value) return
     const {start,end,visibleStart,visibleEnd}=layout.value
     const wanted=new Set()
-    if(policy.value.parallel) for(let i=pageFor(start);i<=pageFor(end-1);i++) wanted.add(i)
+    // Keep tile metadata live while edge scrolling; the budget still pauses thumbnail decoding.
+    for(let i=pageFor(start);i<=pageFor(end-1);i++) wanted.add(i)
     for(const [p,job] of requests) if(!wanted.has(p)) {job.ctrl.abort();requests.delete(p)}
     for(const p of wanted) void getPage(p)
     if(active.value<visibleStart || active.value>=visibleEnd) active.value=visibleStart
@@ -276,5 +286,5 @@ export function useLocalGallery() {
     cancelAnimationFrame(frame);cancelAnimationFrame(monitor);clearTimeout(settle);clearTimeout(searchTimer)
     for(const id of lru.keys()) release(id)
   })
-  return {viewport,total,loading,error,kind,order,text,query,compact,paused,layout,tiles,images,index,active,current,policy,refresh,scroll,gridKey,navigate,close,selectAll,updateItem}
+  return {viewport,total,loading,error,kind,order,text,query,compact,paused,layout,tiles,images,index,active,current,policy,refresh,scroll,gridKey,navigate,close,selectAll,selectRange,updateItem}
 }

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
   },
   openUpdatePage: url => invoke('open-update-page', url),
   imageAction: (action, bytes, name) => invoke('image-action', action, bytes, name),
+  exportAssets: ids => invoke('export-assets', ids),
   copyText: text => invoke('copy-text', text),
   exit: () => invoke('exit'),
   restart: () => invoke('restart'),

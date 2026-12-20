@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive } from 'vue'
 import DesktopStorageSettings from './DesktopStorageSettings.vue'
 import Icon from './DesktopSettingsIcon.vue'
-import { galleryAsset, mediaBytes } from '../utils/galleryBudget.js'
+import { assetUrl, galleryAsset, mediaBytes } from '../utils/galleryBudget.js'
+import { galleryContextItems, isGallerySelectAll, marqueeContains, mergeGallerySelection, tileSelectionAction, toggleGalleryItem } from '../utils/gallerySelection.js'
+import { assetExportCandidate, assetExportName, summarizeAssetExport } from '../../shared/asset-export.js'
 import { assetNumberLabel, assetRenameName, splitAssetName } from '../../shared/asset-library.js'
 
 const props = defineProps({
@@ -12,14 +14,16 @@ const props = defineProps({
   useAssets:{ type:Function, required:true },
   removeAssets:{ type:Function, required:true },
 })
-const gallery = ref(null), confirm = ref(null), selectButton = ref(null)
+const page = ref(null), gallery = ref(null), confirm = ref(null), selectButton = ref(null)
 const menuEl = ref(null), renameDialog = ref(null), renameInput = ref(null), deleteButton = ref(null)
-const selecting = ref(false), collecting = ref(false), removing = ref(false), error = ref('')
-const selected = shallowReactive(new Map())
+const exportDialog = ref(null)
+const selecting = ref(false), collecting = ref(''), removing = ref(false), exporting = ref(false), error = ref(''), exportNotice = ref('')
+const selected = shallowReactive(new Map()), exportReport = ref(null)
 const menu = ref(null), rename = ref(null)
-const deleteTarget = ref(null), deleteError = ref('')
-let controller, infoToken = 0, deleteTrigger
-const pending = computed(() => collecting.value || removing.value)
+const deleteItems = ref([]), deleteError = ref('')
+let anchor = null, controller, infoToken = 0, deleteTrigger, exportTrigger, mounted = false
+const pending = computed(() => !!collecting.value || removing.value || exporting.value)
+const deleteTarget = computed(() => deleteItems.value.length === 1 ? deleteItems.value[0] : null)
 const chatHint = computed(() => {
   if (!selected.size) return ''
   const additions = [...selected.values()].filter(item => !props.usedIds.includes(item.id))
@@ -30,7 +34,7 @@ const chatHint = computed(() => {
 })
 const confirmTitle = computed(() => deleteTarget.value
   ? `删除素材 ${assetNumberLabel(deleteTarget.value.number)} · ${deleteTarget.value.name}？`
-  : `删除所选的 ${selected.size} 项素材？`)
+  : `删除所选的 ${deleteItems.value.length} 项素材？`)
 const deleteDescription = computed(() => deleteTarget.value
   ? `将从本地图库删除「${deleteTarget.value.name}」且无法恢复。引用这些素材的画布和对话可能无法再打开原文件。`
   : '将从本地图库一并删除，且无法恢复。引用这些素材的画布和对话可能无法再打开原文件。')
@@ -38,35 +42,74 @@ const menuStyle = computed(() => menu.value ? { left: menu.value.left + 'px', to
 
 function clear() {
   controller?.abort()
+  controller = null
+  collecting.value = ''
+  gallery.value?.cancelMarquee()
+  anchor = null
   selected.clear()
   error.value = ''
 }
 function toggleMode() {
+  if (removing.value || exporting.value) return
   closeContextMenu()
   clear()
   selecting.value = !selecting.value
 }
-function toggleItem(item) {
-  if (pending.value) return
-  error.value = ''
-  if (selected.has(item.id)) selected.delete(item.id)
-  else selected.set(item.id,item)
+function replaceSelection(items) {
+  selected.clear()
+  for (const [id, item] of items) selected.set(id, item)
 }
-async function selectMatches(selectAll) {
-  if (pending.value) return
+function clickAsset({ event, item, index }) {
+  if (pending.value || !gallery.value) return
+  const action = tileSelectionAction(event, selecting.value, anchor, index)
+  if (action.type === 'preview') {
+    anchor = action.anchor
+    void gallery.value.navigate(index)
+  } else if (gallery.value.ready) {
+    anchor = action.anchor
+    if (action.type === 'toggle') {
+      selecting.value = true
+      error.value = ''
+      toggleGalleryItem(selected, item)
+    } else {
+      void collectSelection(signal => gallery.value.selectRange(action.start, action.end, signal), '正在选择范围…', action.append)
+    }
+  }
+}
+async function collectSelection(load, label, append = false, marquee = false) {
+  if (pending.value || !gallery.value?.ready) {
+    if (marquee) gallery.value?.cancelMarquee()
+    return
+  }
   const request = new AbortController()
   controller = request
-  collecting.value = true
+  selecting.value = true
+  collecting.value = label
   error.value = ''
   try {
-    const matches = await selectAll(request.signal)
-    if (!request.signal.aborted) for (const [id,row] of matches) selected.set(id,row)
-  } catch (e) {
-    if (!request.signal.aborted) error.value = e.message || '全选失败，请重试。'
+    const matches = await load(request.signal)
+    if (!request.signal.aborted) replaceSelection(mergeGallerySelection(selected, matches, append))
+  } catch (cause) {
+    if (!request.signal.aborted) error.value = cause.message || '选择失败，请重试。'
   } finally {
-    controller = null
-    collecting.value = false
+    if (controller === request) {
+      controller = null
+      collecting.value = ''
+      if (marquee) gallery.value?.cancelMarquee()
+    }
   }
+}
+function selectMatches() {
+  if (!gallery.value?.ready || pending.value) return
+  gallery.value.cancelMarquee()
+  void collectSelection(gallery.value.selectAll, '正在全选…')
+}
+function selectMarquee({ span, columns, append }) {
+  anchor = null
+  void collectSelection(signal => span ? gallery.value.selectRange(
+    span.firstRow * columns + span.firstCol, span.lastRow * columns + span.lastCol, signal,
+    index => marqueeContains(span, index, columns),
+  ) : new Map(), '正在完成框选…', append, true)
 }
 function use(target) {
   if (pending.value || !selected.size) return
@@ -134,22 +177,23 @@ async function loadAssetInfo(item, token) {
 }
 function openContextMenu({ item, x, y }) {
   if (!item || pending.value) return
+  gallery.value?.cancelMarquee()
   const token = ++infoToken
   const left = Number(x) || 8, top = Number(y) || 8
   menu.value = {
-    item: { ...item }, left, top,
+    item, items: galleryContextItems(selected, item), left, top,
     sizeText: sizeTextFor(item),
     resolutionText: '正在读取…', resolutionState: 'loading',
   }
   nextTick(() => {
     const el = menuEl.value
-    if (!el || !menu.value) return
+    if (!el || !menu.value || token !== infoToken) return
     const rect = el.getBoundingClientRect()
     menu.value.left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - rect.width - 8))
     menu.value.top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - rect.height - 8))
     el.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
   })
-  void loadAssetInfo(menu.value.item, token)
+  if (menu.value.items.length === 1) void loadAssetInfo(item, token)
 }
 function closeContextMenu({ restoreFocus = false } = {}) {
   const id = menu.value?.item?.id
@@ -160,7 +204,7 @@ function closeContextMenu({ restoreFocus = false } = {}) {
 function focusAsset(id, fallback = selectButton.value) {
   const tile = id && document.querySelector(`.desktop-asset-page .gallery-tile[data-id="${CSS.escape(String(id))}"]`)
   const trigger = tile || (fallback?.isConnected && !fallback.disabled ? fallback : selectButton.value)
-  const focusable = trigger?.disabled ? document.querySelector('.desktop-asset-page .manage-storage') : trigger
+  const focusable = trigger?.disabled ? page.value?.querySelector('.manage-storage, .gallery-viewport') : trigger
   focusable?.focus({ preventScroll: true })
 }
 function menuKeydown(event) {
@@ -177,19 +221,36 @@ function onOutsidePointer(event) {
   closeContextMenu()
 }
 function onGlobalKey(event) {
-  if (event.key !== 'Escape' || !menu.value) return
-  event.preventDefault()
-  event.stopPropagation()
-  closeContextMenu({ restoreFocus: true })
+  if (props.suspended || event.target.closest?.('dialog,input,select,textarea,[contenteditable]') ||
+      document.querySelector('dialog[open]') || (!page.value?.contains(event.target) && event.target !== document.body)) return
+  if (event.key === 'Escape' && (menu.value || selecting.value || gallery.value?.marqueeActive())) {
+    if (removing.value || exporting.value) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (menu.value) closeContextMenu({ restoreFocus: true })
+    else {
+      clear()
+      selecting.value = false
+      selectButton.value?.focus()
+    }
+  } else if (isGallerySelectAll(event)) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat && !pending.value) {
+      closeContextMenu({ restoreFocus: true })
+      selectMatches()
+    }
+  }
 }
-function onViewportChange() {
-  if (menu.value) closeContextMenu()
+function onViewportChange(event) {
+  // Closing another dialog can deliver a delayed scroll event from inside that dialog.
+  if (menu.value && !event.target?.closest?.('dialog')) closeContextMenu()
 }
 
 // ── 重命名：扩展名与已有引用保持不变，允许同名素材 ──────────
 function menuRename() {
   const item = menu.value?.item
-  if (!item) return
+  if (!item || menu.value.items.length !== 1) return
   closeContextMenu()
   const { base, extension } = splitAssetName(item.name || '')
   rename.value = { item, originalName: item.name || '', base, extension, value: base, error: '', busy: false }
@@ -243,24 +304,20 @@ async function submitRename() {
   }
 }
 
-// ── 删除确认：选择模式批量删除与右键单项目标共用同一确认框 ──
-function askDelete(item) {
-  if (pending.value || !item) return
+// ── 右键与工具栏均在打开确认框时固定目标，单项与集合共用确认框 ──
+function askDelete(items, trigger) {
+  if (pending.value || !items.length) return
   closeContextMenu()
-  deleteTrigger = { id: item.id }
-  deleteTarget.value = { ...item }
+  deleteTrigger = trigger
+  deleteItems.value = items
   deleteError.value = ''
   nextTick(() => confirm.value?.showModal())
 }
 function menuDelete() {
-  if (menu.value?.item) askDelete(menu.value.item)
+  if (menu.value) askDelete(menu.value.items, { id: menu.value.item.id })
 }
 function askDeleteSelected(event) {
-  if (pending.value || !selected.size) return
-  deleteTrigger = { button: event.currentTarget }
-  deleteTarget.value = null
-  deleteError.value = ''
-  confirm.value?.showModal()
+  askDelete([...selected.values()], { button: event.currentTarget })
 }
 function dismissDelete() {
   if (removing.value) return
@@ -269,37 +326,32 @@ function dismissDelete() {
 function onConfirmClose() {
   const trigger = deleteTrigger
   deleteTrigger = null
-  deleteTarget.value = null
+  deleteItems.value = []
   deleteError.value = ''
   nextTick(() => focusAsset(trigger?.id, trigger?.button))
 }
 async function confirmDelete() {
-  if (pending.value) return
+  if (pending.value || !deleteItems.value.length) return
+  const items = deleteItems.value
   const target = deleteTarget.value
-  const items = target ? [target] : [...selected.values()]
-  if (!items.length) return
   removing.value = true
   error.value = ''
   deleteError.value = ''
   try {
     const removed = await props.removeAssets(items)
-    if (target) {
-      if (!removed?.has?.(String(target.id))) throw new Error('该素材未能删除，请检查后重试。')
-      if (selected.has(String(target.id))) selected.delete(String(target.id))
-      deleteTrigger = null
-      confirm.value?.close()
+    const remaining = items.filter(item => !removed?.has?.(String(item.id)))
+    for (const id of removed || []) selected.delete(String(id))
+    if (removed?.size) {
+      anchor = null
       gallery.value?.refreshAfterDelete()
-      window.$toast?.(`已删除素材 ${assetNumberLabel(target.number)} · ${target.name}`, 'info', 2200)
+    }
+    if (remaining.length) {
+      deleteItems.value = remaining
+      deleteError.value = target ? '该素材未能删除，请检查后重试。' : `${remaining.length} 项未删除，可以重试。`
     } else {
-      for (const id of removed || []) selected.delete(String(id))
-      if (selected.size) {
-        deleteError.value = `${selected.size} 项未删除，已保留选择，请重试。`
-        if (removed?.size) gallery.value?.refreshAfterDelete()
-      } else {
-        selecting.value = false
-        confirm.value?.close()
-        gallery.value?.refreshAfterDelete()
-      }
+      if (!selected.size && items.length > 1) selecting.value = false
+      confirm.value?.close()
+      if (target) window.$toast?.(`已删除素材 ${assetNumberLabel(target.number)} · ${target.name}`, 'info', 2200)
     }
   } catch (e) {
     deleteError.value = e?.message || '删除失败，请重试。'
@@ -312,19 +364,93 @@ async function confirmDelete() {
   }
 }
 
-function escape(event) {
-  if (event.key !== 'Escape' || !selecting.value || event.target.closest('dialog') || event.target.matches('input,select')) return
-  event.preventDefault()
-  toggleMode()
-  selectButton.value?.focus()
+async function downloadOriginal(item) {
+  const response = await fetch(assetUrl(item), { cache: 'no-store' })
+  if (!response.ok) throw new Error(response.status === 404 ? '原文件不存在。' : `读取原文件失败（HTTP ${response.status}）。`)
+  const blob = await response.blob()
+  const filename = assetExportCandidate(assetExportName(item.name, item.mime || blob.type, item.kind))
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  try { link.click() } finally {
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
+}
+function menuExport() {
+  const state = menu.value
+  if (!state) return
+  closeContextMenu()
+  void saveAssets(state.items, { id: state.item.id })
+}
+function exportSelected(event) {
+  void saveAssets([...selected.values()], { button: event.currentTarget })
+}
+function onExportReportClose() {
+  const trigger = exportTrigger
+  exportTrigger = null
+  exportReport.value = null
+  nextTick(() => focusAsset(trigger?.id, trigger?.button))
+}
+function announceExport(message) {
+  if (window.$toast) window.$toast(message, 'info', 3600)
+  else exportNotice.value = message
+}
+async function saveAssets(items, trigger) {
+  if (pending.value || !items.length) return
+  exportNotice.value = ''
+  const bridge = window.walangxDesktop
+  const desktop = typeof bridge?.exportAssets === 'function'
+  if (!desktop && items.length > 1) {
+    error.value = '网页端不支持批量另存到指定目录，请逐个下载或在桌面端操作。'
+    focusAsset(trigger.id, trigger.button)
+    return
+  }
+  exporting.value = true
+  error.value = ''
+  let result, failure
+  try {
+    if (desktop) result = await bridge.exportAssets(items.map(item => item.id))
+    else await downloadOriginal(items[0])
+  } catch (cause) {
+    failure = desktop ? '无法完成本机另存，请检查工作台和磁盘后重试。' : cause.message || '下载失败，请重试。'
+  } finally {
+    exporting.value = false
+  }
+  if (!mounted) return
+  if (result?.canceled || (!desktop && !failure)) {
+    if (!desktop) announceExport('已请求下载原文件，请查看浏览器下载列表。')
+    await nextTick()
+    focusAsset(trigger.id, trigger.button)
+    return
+  }
+  const report = summarizeAssetExport(items, result?.results || [], failure || result?.error)
+  if (!report.failed.length) {
+    announceExport(`已另存 ${report.saved.length} 项到 ${result.directory}`)
+    await nextTick()
+    focusAsset(trigger.id, trigger.button)
+    return
+  }
+  // Leave only failed targets from this operation selected; keep unrelated selections untouched.
+  for (const { item } of report.saved) selected.delete(item.id)
+  for (const { item } of report.failed) selected.set(item.id, item)
+  selecting.value = true
+  exportTrigger = trigger
+  exportReport.value = { ...report, directory: result?.directory }
+  await nextTick()
+  exportDialog.value?.showModal()
 }
 onMounted(() => {
+  mounted = true
   window.addEventListener('pointerdown', onOutsidePointer, true)
   window.addEventListener('keydown', onGlobalKey, true)
   window.addEventListener('scroll', onViewportChange, true)
   window.addEventListener('resize', onViewportChange)
 })
 onBeforeUnmount(() => {
+  mounted = false
   controller?.abort()
   infoToken += 1
   window.removeEventListener('pointerdown', onOutsidePointer, true)
@@ -335,20 +461,29 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="page active desktop-asset-page" data-page="assets" aria-label="资产库" @keydown.capture="escape">
+  <section ref="page" class="page active desktop-asset-page" data-page="assets" aria-label="资产库"
+    @pointerdown="gallery?.beginMarquee($event)">
     <DesktopStorageSettings ref="gallery" title="资产库" :suspended="suspended" :selection="selecting ? selected : undefined"
-      @toggle-item="toggleItem" @reset-selection="clear" @item-contextmenu="openContextMenu">
-      <template #actions="{ ready }">
-        <button ref="selectButton" type="button" class="select-mode" :aria-pressed="selecting" :disabled="!selecting && !ready" @click="toggleMode">
-          <Icon :name="selecting ? 'close' : 'check'" />{{ selecting ? '取消选择' : '选择' }}
-        </button>
+      asset-selection :selection-pending="pending" @asset-click="clickAsset" @marquee-select="selectMarquee" @clear-selection="clear"
+      @reset-selection="clear" @item-contextmenu="openContextMenu">
+      <template #feedback>
+        <p v-if="!selecting && error" class="asset-feedback" role="alert">{{ error }}</p>
+        <p v-if="exportNotice" role="status">{{ exportNotice }}</p>
       </template>
-      <template #selection="{ ready, total, selectAll }">
+      <template #actions="{ ready }">
+        <div class="asset-top-actions" role="group" aria-label="资产库选择操作">
+          <button ref="selectButton" type="button" class="select-mode" :aria-pressed="selecting" :disabled="removing || exporting || (!selecting && !ready)" @click="toggleMode">
+            <Icon :name="selecting ? 'close' : 'check'" />{{ selecting ? '取消选择' : '选择' }}
+          </button>
+          <button v-if="selected.size || exporting" type="button" aria-label="另存为所选素材" :disabled="!ready || pending" @click="exportSelected">{{ exporting ? '正在另存…' : '另存为' }}</button>
+        </div>
+      </template>
+      <template #selection="{ ready, total }">
         <footer class="asset-actions" aria-label="已选素材操作">
           <div class="action-group">
-            <strong role="status">{{ collecting ? '正在全选…' : `已选 ${selected.size} 项` }}</strong>
-            <button type="button" :disabled="pending || !ready || selected.size===total" :title="`选择当前筛选的 ${total} 项素材`" @click="selectMatches(selectAll)">全选</button>
-            <button type="button" :disabled="removing || (!selected.size && !collecting)" @click="clear">清空选择</button>
+            <strong role="status">{{ collecting || `已选 ${selected.size} 项` }}</strong>
+            <button type="button" :disabled="pending || !ready || selected.size===total" :title="`选择当前筛选的 ${total} 项素材`" @click="selectMatches">全选</button>
+            <button type="button" :disabled="removing || exporting || (!selected.size && !collecting)" @click="clear">清空选择</button>
           </div>
           <div class="action-group">
             <button type="button" class="delete" title="删除所选" aria-label="删除所选" :disabled="!ready || !selected.size || pending" @click="askDeleteSelected"><Icon name="bin"/></button>
@@ -362,14 +497,16 @@ onBeforeUnmount(() => {
     <div v-if="menu" ref="menuEl" class="asset-context-menu" role="menu" aria-label="素材操作菜单" :style="menuStyle"
       @contextmenu.prevent @keydown="menuKeydown">
       <header class="asset-context-head">
-        <strong :title="menu.item.name"><span class="asset-context-number">{{ assetNumberLabel(menu.item.number) }}</span>{{ menu.item.name }}</strong>
-        <dl>
+        <strong v-if="menu.items.length > 1">已选 {{ menu.items.length }} 项</strong>
+        <strong v-else :title="menu.item.name"><span class="asset-context-number">{{ assetNumberLabel(menu.item.number) }}</span>{{ menu.item.name }}</strong>
+        <dl v-if="menu.items.length === 1">
           <div><dt>文件大小</dt><dd data-asset-info="size">{{ menu.sizeText }}</dd></div>
           <div><dt>原图分辨率</dt><dd data-asset-info="resolution" :class="`is-${menu.resolutionState}`">{{ menu.resolutionText }}</dd></div>
         </dl>
       </header>
       <div class="asset-context-actions">
-        <button type="button" role="menuitem" data-asset-action="rename" @click="menuRename">重命名</button>
+        <button v-if="menu.items.length === 1" type="button" role="menuitem" data-asset-action="rename" @click="menuRename">重命名</button>
+        <button type="button" role="menuitem" data-asset-action="export" @click="menuExport">另存为</button>
         <button type="button" role="menuitem" data-asset-action="delete" class="danger" @click="menuDelete">删除</button>
       </div>
     </div>
@@ -401,6 +538,20 @@ onBeforeUnmount(() => {
         <button ref="deleteButton" type="button" class="delete" :aria-describedby="deleteError ? 'delete-asset-error' : undefined" :disabled="removing" @click="confirmDelete">{{ removing ? '正在删除…' : '确认删除' }}</button>
       </div>
     </dialog>
+    <dialog ref="exportDialog" class="export-report" aria-labelledby="asset-export-title" @keydown.stop @close="onExportReportClose">
+      <template v-if="exportReport">
+        <h3 id="asset-export-title">另存为结果</h3>
+        <p role="alert">成功 {{ exportReport.saved.length }} 项，失败 {{ exportReport.failed.length }} 项。失败项仍在选择中，可重试。</p>
+        <p v-if="exportReport.directory" class="export-directory">目标目录：{{ exportReport.directory }}</p>
+        <h4>未保存</h4>
+        <ul><li v-for="{ item, error: reason } in exportReport.failed" :key="item.id">{{ assetNumberLabel(item.number) }} · {{ item.name }}：{{ reason }}</li></ul>
+        <template v-if="exportReport.saved.length">
+          <h4>已保存</h4>
+          <ul><li v-for="{ item, filename } in exportReport.saved" :key="item.id">{{ assetNumberLabel(item.number) }} · {{ filename }}</li></ul>
+        </template>
+        <div class="action-group"><button type="button" autofocus @click="exportDialog.close()">关闭</button></div>
+      </template>
+    </dialog>
   </section>
 </template>
 
@@ -409,11 +560,15 @@ onBeforeUnmount(() => {
 .desktop-asset-page .desktop-storage{width:100%;max-width:1850px;align-self:center;gap:20px}
 .desktop-asset-page :deep(.storage-title h3){font-size:23px;letter-spacing:.02em}
 .desktop-asset-page .select-mode[aria-pressed=true]{background:var(--active);color:var(--active-ink)}
-.asset-actions,.action-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.asset-top-actions,.asset-actions,.action-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.export-report{position:fixed;inset:0;margin:auto;width:min(540px,calc(100vw - 36px));max-height:80dvh;overflow:auto;padding:22px 24px;background:var(--panel);border:1px solid var(--line-soft);border-radius:20px;color:var(--ink);font:inherit;box-shadow:var(--wb-float-shadow,0 18px 58px #0004)}
+.export-report::backdrop{background:var(--wb-scrim,#090e177d)}
+.export-report h3,.export-report h4{margin:0}.export-report p,.export-report ul{margin:8px 0 14px;overflow-wrap:anywhere}.export-report ul{padding-inline-start:22px}.export-report [role=alert]{color:var(--danger)}.export-directory{color:var(--muted)}
+.export-report .action-group{justify-content:flex-end}.export-report button{font:inherit;color:var(--ink);min-height:36px;cursor:pointer;padding:0 14px;border:0;border-radius:var(--r-sm);background:var(--field-hover)}.export-report button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .asset-actions{flex:none;justify-content:space-between;border-top:1px solid var(--line-soft);padding-top:14px}
 .asset-actions strong{font-weight:600;font-variant-numeric:tabular-nums;margin-right:6px}
 .asset-actions p{flex-basis:100%;text-align:right;margin:0;overflow-wrap:anywhere}
-.asset-actions p[role=alert],.desktop-asset-page .delete{color:var(--danger)}
+.asset-actions p[role=alert],.desktop-asset-page p.asset-feedback,.desktop-asset-page .delete{color:var(--danger)}
 .asset-actions .action-group:first-child button,.asset-actions button.delete{background:none;border-color:transparent;padding-inline:8px}
 .asset-actions button.to-canvas{color:var(--on-primary);background:var(--primary);border-color:transparent}
 .desktop-asset-page .asset-actions .to-canvas:hover:enabled{background:var(--wb-action-hover,var(--primary))}

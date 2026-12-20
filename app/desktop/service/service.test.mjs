@@ -981,6 +981,41 @@ test('an opted-in project moves chat and assets in both directions, retries offl
   }
 });
 
+test('asset library export copies image and video originals without changing gallery records', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'studio-asset-export-'));
+  let service;
+  try {
+    service = await openService(dataDir, new Set());
+    const api = '/api/canvas/images';
+    const headers = { 'x-walangx-desktop-session': token };
+    const { items: [image] } = await service.request(api, { images: [{ name: '海报.png', mime: 'image/png', base64: png.toString('base64') }] });
+    const { upload } = await service.request(api + '/direct-upload/init', { name: '短片', mime: 'video/mp4', size: mp4.length });
+    const uploadResponse = await fetch(service.origin + upload.original.signedUrl, {
+      method: 'PUT', headers: { ...headers, 'Content-Type': 'video/mp4' }, body: mp4,
+    });
+    assert.equal(uploadResponse.ok, true);
+    const { item: video } = await service.request(api + '/direct-upload/complete', { id: upload.id });
+    await service.request(`${api}/${image.id}/name`, { name: '改名海报' }, 'PATCH');
+    const target = join(dataDir, 'export-fixture');
+    await mkdir(target);
+    await writeFile(join(target, '改名海报.png'), 'leave intact');
+    const before = await service.request(api + '/gallery');
+    assert.deepEqual(await service.storage.exportOriginals(target, [image.id, 'missing-id', video.id]), [
+      { id: image.id, ok: true, filename: '改名海报 (1).png' },
+      { id: 'missing-id', ok: false, error: '本机缺少该素材。' },
+      { id: video.id, ok: true, filename: '短片.mp4' },
+    ]);
+    assert.deepEqual(await readFile(join(target, '改名海报 (1).png')), png);
+    assert.deepEqual(await readFile(join(target, '短片.mp4')), mp4);
+    assert.equal(await readFile(join(target, '改名海报.png'), 'utf8'), 'leave intact');
+    assert.deepEqual(await service.request(api + '/gallery'), before);
+    for (const item of [image, video]) assert.equal((await fetch(service.origin + item.url, { method: 'HEAD', headers })).ok, true);
+  } finally {
+    await service?.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('asset numbers backfill for legacy records and stay stable across sort, filter, rename, delete and restart', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'studio-asset-numbers-'));
   let service = await openService(dataDir, new Set());

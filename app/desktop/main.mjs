@@ -649,6 +649,18 @@ function registerIpc() {
   const readProgramSpace = createProgramSpaceReader(process.execPath)
   register('get-program-space', () => readProgramSpace(), WORKBENCH_URL)
   register('get-storage', storageCommand(storageSnapshot), WORKBENCH_URL)
+  register('export-assets', storageCommand(async (storage, _studioSession, ids) => {
+    if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) {
+      return { ok: false, error: '请选择有效的素材。' }
+    }
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+      title: '选择素材另存为目录', properties: ['openDirectory', 'createDirectory'],
+      defaultPath: app.getPath('downloads'), buttonLabel: '另存到此文件夹',
+    })
+    if (canceled || !filePaths[0] || quitInProgress || restartRequested) return { canceled: true }
+    const directory = filePaths[0]
+    return { directory, results: await storage.exportOriginals(directory, [...new Set(ids)]) }
+  }), WORKBENCH_URL)
   register('choose-storage-folder', storageCommand(async (storage, studioSession, kind) => {
     if (kind !== 'image' && kind !== 'video') return { ok: false, error: '未知的媒体储存类别。' }
     const { canceled, filePaths } = await dialog.showOpenDialog(window, {

@@ -16,6 +16,7 @@ import { createPromptLibrary } from './prompts.js';
 import { createPromptCovers } from './prompt-covers.js';
 import { downloadRemoteMedia } from './media-proxy.js';
 import { saveVisibleOriginal } from './image-original-file.js';
+import { exportAssetOriginals } from './asset-export.mjs';
 import { desktopError, openAssets, openStore } from './store.js';
 import { createTaskService } from './tasks.js';
 import { createUpstream } from './upstream.js';
@@ -47,13 +48,20 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const projects = createCanvasProjectService({ dataDir, ownsAsset: (_userId, id) => Boolean(assets.get(id)) });
   const prompts = createPromptLibrary({ file: promptLibraryFile });
   const covers = createPromptCovers({ dir: join(dataDir, 'prompt-covers'), allowedHosts: prompts.coverHosts });
+  function originalRecord(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw error('素材标识无效。', 'DESKTOP_ASSET_INVALID', 400);
+    const record = assets.get(id);
+    if (!record) throw error('本机缺少该素材。', 'DESKTOP_ASSET_MISSING', 404);
+    return record;
+  }
   const storage = {
     async summary() { return { ...assets.folders.summary(store.gallery.totals()), coverCache: await covers.usage() }; },
-    locateOriginal(id) {
-      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw error('素材标识无效。', 'DESKTOP_ASSET_INVALID', 400);
-      const record=assets.get(id);
-      if(!record) throw error('本机缺少该素材。','DESKTOP_ASSET_MISSING',404);
-      return assets.locate(record).path;
+    locateOriginal(id) { return assets.locate(originalRecord(id)).path; },
+    exportOriginals(directory, ids) {
+      return exportAssetOriginals(directory, ids, id => {
+        const record = originalRecord(id);
+        return { ...assets.locate(record), name: record.name, kind: record.kind };
+      });
     },
     choose: assets.folders.choose,
     reveal: assets.folders.reveal,

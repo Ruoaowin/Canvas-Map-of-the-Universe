@@ -3,22 +3,43 @@ import { nextTick, onMounted, ref, computed, useId, watch } from 'vue'
 import Icon from './DesktopSettingsIcon.vue'
 import DesktopGalleryViewer from './DesktopGalleryViewer.vue'
 import { useLocalGallery } from '../composables/useLocalGallery.js'
+import { useGalleryMarquee } from '../composables/useGalleryMarquee.js'
 import { mediaBytes as bytes, mediaFormat } from '../utils/galleryBudget.js'
+import { marqueeContains } from '../utils/gallerySelection.js'
 import { assetNumberLabel, hasAssetNumber } from '../../shared/asset-library.js'
 
-const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean, embedded:Boolean, originalChecks:Map, existingIds:Set })
-const emit = defineEmits(['toggle-item','reset-selection','item-contextmenu','usage'])
+const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean, embedded:Boolean, originalChecks:Map, existingIds:Set, assetSelection:Boolean, selectionPending:Boolean })
+const emit = defineEmits(['toggle-item','reset-selection','item-contextmenu','usage','asset-click','marquee-select','clear-selection'])
 const titleId = useId(), managerId = useId()
 const bridge = window.walangxDesktop
 const state=ref(null), busy=ref(''), error=ref(''), notice=ref('')
 const settings=ref(null), settingsTrigger=ref(null), confirmCache=ref(false),clearTrigger=ref(null),cancelClear=ref(null)
 const {viewport,total,loading,error:pageError,kind,order,text,query,compact,paused,layout,tiles,images,index,active,current,policy,
-  refresh:reload,scroll,gridKey,navigate,close,selectAll,updateItem}=useLocalGallery()
+  refresh:reload,scroll,gridKey,navigate,close,selectAll,selectRange,updateItem}=useLocalGallery()
 const ready = computed(() => total.value > 0 && !loading.value && !pageError.value && query.value === text.value.trim())
+const marquee = useGalleryMarquee({
+  viewport, layout, total,
+  canClear: () => props.assetSelection && !props.selectionPending && !paused.value && index.value < 0,
+  canStart: () => ready.value,
+  onCommit: hit => emit('marquee-select', hit),
+  onBlank: () => emit('clear-selection'),
+})
+const { box: marqueeBox, preview: marqueePreview } = marquee
+function tilePressed(tile) {
+  const hit = marqueePreview.value
+  const existing = props.selection?.has(tile.item.id)
+  return hit ? marqueeContains(hit.span, tile.i, hit.columns) || Boolean(hit.append && existing) : existing
+}
+function clickTile(event, tile) {
+  if (props.assetSelection) emit('asset-click', { event, item: tile.item, index: tile.i })
+  else if (props.selection) emit('toggle-item', tile.item)
+  else navigate(tile.i)
+}
 watch([kind, text, order], () => emit('reset-selection'))
+watch([paused, compact], () => marquee.cancel())
 watch(() => props.suspended, async value => {
   paused.value = value
-  if (value) return
+  if (value || !bridge?.getStorage) return
   // Closing settings must not lose the user's selection or scroll position on an unchanged page.
   const previous = state.value?.local
   await readUsage()
@@ -57,11 +78,12 @@ async function run(method,label,options={}) {
   } catch (reason) {error.value=reason.message}
   finally {busy.value=''}
 }
-function readUsage(){return run('getStorage','正在读取占用…')}
+function readUsage(){if (bridge?.getStorage) return run('getStorage','正在读取占用…')}
 function refresh(){emit('reset-selection');readUsage();reload(true)}
 function refreshAfterDelete(){readUsage();reload(true)}
 function applyItemUpdate(id,patch){return updateItem(id,patch)}
-defineExpose({ refreshAfterDelete, applyItemUpdate })
+defineExpose({ refreshAfterDelete, applyItemUpdate, ready, selectAll, selectRange, navigate,
+  beginMarquee: marquee.begin, cancelMarquee: marquee.cancel, marqueeActive: marquee.isActive })
 function open(type){return run('openStorageFolder','正在打开目录…',{kind:type})}
 function choose(type){return run('chooseStorageFolder','等待选择文件夹…',{kind:type,notice:'新文件将写入所选目录，旧素材保留在原位置。'})}
 function reset(type){return run('resetStorageFolder','正在恢复默认目录…',{kind:type,notice:'新文件将写入默认目录，旧素材保留在原位置。'})}
@@ -83,13 +105,14 @@ onMounted(readUsage)
 </script>
 
 <template>
-  <section class="desktop-storage" :class="{ embedded }" :aria-labelledby="embedded ? undefined : titleId" :aria-label="embedded ? title : undefined" @keydown.stop @keyup.stop @paste.stop>
+  <section class="desktop-storage" :class="{ embedded, 'asset-selection-enabled': assetSelection }" :aria-labelledby="embedded ? undefined : titleId" :aria-label="embedded ? title : undefined" @keydown.stop @keyup.stop @paste.stop
+    @pointermove="marquee.move" @pointerup="marquee.end" @pointercancel="marquee.lost" @lostpointercapture="marquee.lost">
     <header v-if="!embedded" class="storage-heading">
       <div class="storage-title"><h3 :id="titleId">{{ title }}</h3><span v-if="state">{{state.local.count}} 项 · {{bytes(state.local.bytes)}}</span></div>
       <div class="storage-actions">
         <slot name="actions" :ready="ready" />
         <button type="button" :disabled="!!busy || loading" class="storage-icon" title="刷新图库和占用" aria-label="刷新图库和占用" @click="refresh"><Icon name="refresh"/></button>
-        <button type="button" ref="settingsTrigger" class="manage-storage" aria-haspopup="dialog" @click="showSettings"><Icon name="sliders"/>存储管理</button>
+        <button v-if="bridge?.getStorage" type="button" ref="settingsTrigger" class="manage-storage" aria-haspopup="dialog" @click="showSettings"><Icon name="sliders"/>存储管理</button>
       </div>
     </header>
     <p v-if="directoryIssue || (error&&!paused)" class="storage-error" role="alert">{{error || '部分目录不可用，请到工作台的存储管理检查磁盘。'}}</p>
@@ -105,7 +128,7 @@ onMounted(readUsage)
         </button>
       </div>
     </div>
-    <div ref="viewport" class="gallery-viewport" :data-parallel="policy.parallel" :data-cache-size="images.size" :aria-busy="loading" aria-label="本机素材列表" role="region" @scroll.passive="scroll">
+    <div ref="viewport" class="gallery-viewport" :tabindex="assetSelection ? -1 : undefined" :data-parallel="policy.parallel" :data-cache-size="images.size" :aria-busy="loading" aria-label="本机素材列表" role="region" @scroll.passive="scroll">
       <div v-if="loading || pageError || !total" class="gallery-state" role="status">
         <Icon :name="pageError?'refresh':query?'search':'image'"/>
         <strong>{{loading?'正在读取图库…':pageError||(query?'没有匹配的素材':kind==='video'?'还没有本地视频':kind==='image'?'还没有本地图片':'本地图库还没有素材')}}</strong>
@@ -117,13 +140,13 @@ onMounted(readUsage)
         <div class="gallery-grid" :style="{gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,gridAutoRows:(layout.pitch-12)+'px',transform:`translateY(${Math.floor(layout.start/layout.columns)*layout.pitch}px)`}">
           <template v-for="tile in tiles" :key="tile.i">
             <button v-if="tile.item" type="button" class="gallery-tile" :data-tile="tile.i" :data-id="tile.item.id" :data-number="hasAssetNumber(tile.item.number) ? tile.item.number : undefined" :tabindex="active===tile.i?0:-1" :title="summary(tile.item)"
-              :aria-label="`${selection?'选择':'查看'} ${assetNumberLabel(tile.item.number)} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项${originalNote(tile.item) ? `，${originalNote(tile.item)}` : ''}`"
-              :aria-pressed="selection?.has(tile.item.id)" :aria-haspopup="selection ? undefined : 'dialog'"
+              :aria-label="`${selection || marqueePreview?'选择':'查看'} ${assetNumberLabel(tile.item.number)} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项${originalNote(tile.item) ? `，${originalNote(tile.item)}` : ''}`"
+              :aria-pressed="tilePressed(tile)" :aria-haspopup="selection || marqueePreview ? undefined : 'dialog'"
               @contextmenu.prevent.stop="openContextMenu($event,tile.item)"
-              @focus="active=tile.i" @keydown="gridKey($event,tile.i)" @click="selection ? emit('toggle-item',tile.item) : navigate(tile.i)">
+              @focus="active=tile.i" @keydown="gridKey($event,tile.i)" @click="clickTile($event,tile)">
               <span class="gallery-cover">
                 <span class="gallery-number" :class="{ missing: !hasAssetNumber(tile.item.number) }" :title="hasAssetNumber(tile.item.number) ? `素材编号 ${assetNumberLabel(tile.item.number)}` : '素材编号缺失'">{{ assetNumberLabel(tile.item.number) }}</span>
-                <span v-if="selection" class="gallery-check" aria-hidden="true"><Icon v-if="selection.has(tile.item.id)" name="check"/></span>
+                <span v-if="selection || marqueePreview" class="gallery-check" aria-hidden="true"><Icon v-if="tilePressed(tile)" name="check"/></span>
                 <img v-if="images.get(tile.item.id)" :src="images.get(tile.item.id)" alt="" draggable="false" decoding="async"/>
                 <span v-else-if="images.has(tile.item.id) && tile.item.kind!=='video'" class="gallery-missing"><Icon name="image"/>{{ embedded && originalChecks?.get(String(tile.item.id)) === 'ready' ? '暂不支持预览' : '预览不可用' }}</span>
                 <Icon v-else-if="tile.item.kind==='video'" name="play"/>
@@ -137,7 +160,9 @@ onMounted(readUsage)
           </template>
         </div>
       </div>
+      <div v-if="marqueeBox" class="gallery-marquee" :style="marqueeBox" aria-hidden="true"></div>
     </div>
+    <slot name="feedback" />
     <slot v-if="selection" name="selection" :ready="ready" :total="total" :select-all="selectAll" />
     <footer v-else-if="total&&!pageError" class="gallery-footer"><span>{{layout.visibleStart+1}}–{{layout.visibleEnd}} / {{total}} 项</span><span>点击查看大图　← → 切换素材</span></footer>
     <DesktopGalleryViewer v-if="current" :item="current" :index="index" :total="total" :page-error="pageError" @navigate="navigate" @close="close"/>
@@ -194,6 +219,11 @@ html[data-theme="light"] .gallery-cover::before{position:absolute;content:"";ins
 .gallery-footer{font-size:12px;gap:5px;flex-wrap:wrap}.gallery-state{min-height:100%;display:flex;gap:10px;align-items:center;justify-content:center;flex-direction:column;color:var(--quiet);text-align:center}.gallery-state strong{font-size:15px;color:var(--ink)}.gallery-state svg{width:42px;height:42px;stroke-width:1.25}
 .gallery-check{position:absolute;z-index:1;top:10px;right:10px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#0b101877;border:1.5px solid white;box-shadow:0 1px 4px #0003;color:white}
 .gallery-tile[aria-pressed=true] .gallery-check{background:var(--primary)}
+.asset-selection-enabled{user-select:none}
+.asset-selection-enabled .gallery-viewport:focus{outline:2px solid var(--focus);outline-offset:1px}
+.asset-selection-enabled .gallery-tile[aria-pressed=true] .gallery-cover::after{position:absolute;content:'';inset:0;box-shadow:inset 0 0 0 2px var(--accent);border-radius:inherit;pointer-events:none}
+.gallery-marquee{position:absolute;z-index:4;border:1px solid var(--accent);background:color-mix(in srgb,var(--accent) 18%,transparent);pointer-events:none}
+@media(forced-colors:active){.gallery-marquee{border-color:Highlight}.asset-selection-enabled .gallery-tile[aria-pressed=true] .gallery-cover::after{border:2px solid Highlight}}
 .gallery-check svg{width:16px;height:16px;stroke-width:2.4}
 .storage-manager{margin:auto;inset:0;position:fixed;width:min(740px,94vw);max-height:90dvh;overflow:auto;padding:22px 24px;background:var(--panel);border:1px solid var(--line-soft);border-radius:20px;color:var(--ink);font:inherit;box-shadow:var(--wb-float-shadow,0 24px 80px #0004)}.storage-manager::backdrop{background:var(--wb-scrim,#090e177d)}.storage-manager>p{margin:8px 0 10px;line-height:1.65}.storage-list{margin-top:14px}.storage-row{gap:18px;padding:18px 0;border-top:1px solid var(--line-soft)}.storage-row:last-child{padding-bottom:2px}.storage-row>div:first-child{flex:1;min-width:0}.storage-row h4{font-size:14px;font-weight:600;flex-wrap:wrap;gap:7px}.storage-row h4 span{font-size:12px;font-weight:400;margin-left:3px}.storage-row code,.storage-row p{margin-top:7px;display:block;user-select:text;overflow-wrap:anywhere;font:inherit;font-size:12px;color:var(--quiet)}.desktop-storage .storage-error,.desktop-storage .storage-danger{color:var(--storage-error)}
 @container(max-width:675px){.gallery-controls{width:100%}.gallery-controls .gallery-search{flex:1}.desktop-storage .storage-title{gap:4px 10px}.gallery-kinds button{padding-inline:10px}}
