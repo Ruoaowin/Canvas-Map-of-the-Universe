@@ -4,15 +4,16 @@ import Icon from './DesktopSettingsIcon.vue'
 import DesktopGalleryViewer from './DesktopGalleryViewer.vue'
 import { useLocalGallery } from '../composables/useLocalGallery.js'
 import { mediaBytes as bytes, mediaFormat } from '../utils/galleryBudget.js'
+import { assetNumberLabel, hasAssetNumber } from '../../shared/asset-library.js'
 
 const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean })
-const emit = defineEmits(['toggle-item','reset-selection'])
+const emit = defineEmits(['toggle-item','reset-selection','item-contextmenu'])
 const titleId = useId(), managerId = useId()
 const bridge = window.walangxDesktop
 const state=ref(null), busy=ref(''), error=ref(''), notice=ref('')
 const settings=ref(null), settingsTrigger=ref(null), confirmCache=ref(false),clearTrigger=ref(null),cancelClear=ref(null)
 const {viewport,total,loading,error:pageError,kind,order,text,query,compact,paused,layout,tiles,images,index,active,current,policy,
-  refresh:reload,scroll,gridKey,navigate,close,selectAll}=useLocalGallery()
+  refresh:reload,scroll,gridKey,navigate,close,selectAll,updateItem}=useLocalGallery()
 const ready = computed(() => total.value > 0 && !loading.value && !pageError.value && query.value === text.value.trim())
 watch([kind, text, order], () => emit('reset-selection'))
 watch(() => props.suspended, async value => {
@@ -30,8 +31,9 @@ const media=[{kind:'image',title:'图片'},{kind:'video',title:'视频'}]
 const filters=[{kind:'all',title:'全部'},...media]
 const directoryIssue=computed(()=>state.value && media.some(row=>!state.value[row.kind].available))
 const date=new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric'})
-function summary(m){return `${m.name} · ${mediaFormat(m)} · ${bytes(m.size)} · ${date.format(m.createdAt)}`}
+function summary(m){return `${assetNumberLabel(m.number)} · ${m.name} · ${mediaFormat(m)} · ${bytes(m.size)} · ${date.format(m.createdAt)}`}
 function duration(n){return n>0 ? `${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,'0')}`:'视频'}
+function openContextMenu(event,item){emit('item-contextmenu',{item,x:event.clientX,y:event.clientY})}
 async function run(method,label,options={}) {
   if(busy.value) return
   busy.value=label;error.value='';notice.value=''
@@ -47,7 +49,8 @@ async function run(method,label,options={}) {
 function readUsage(){return run('getStorage','正在读取占用…')}
 function refresh(){emit('reset-selection');readUsage();reload(true)}
 function refreshAfterDelete(){readUsage();reload(true)}
-defineExpose({ refreshAfterDelete })
+function applyItemUpdate(id,patch){return updateItem(id,patch)}
+defineExpose({ refreshAfterDelete, applyItemUpdate })
 function open(type){return run('openStorageFolder','正在打开目录…',{kind:type})}
 function choose(type){return run('chooseStorageFolder','等待选择文件夹…',{kind:type,notice:'新文件将写入所选目录，旧素材保留在原位置。'})}
 function reset(type){return run('resetStorageFolder','正在恢复默认目录…',{kind:type,notice:'新文件将写入默认目录，旧素材保留在原位置。'})}
@@ -102,11 +105,13 @@ onMounted(readUsage)
       <div v-else class="gallery-track" :style="{height:layout.height+'px'}">
         <div class="gallery-grid" :style="{gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,gridAutoRows:(layout.pitch-12)+'px',transform:`translateY(${Math.floor(layout.start/layout.columns)*layout.pitch}px)`}">
           <template v-for="tile in tiles" :key="tile.i">
-            <button v-if="tile.item" type="button" class="gallery-tile" :data-tile="tile.i" :data-id="tile.item.id" :tabindex="active===tile.i?0:-1" :title="summary(tile.item)"
-              :aria-label="`${selection?'选择':'查看'} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项`"
+            <button v-if="tile.item" type="button" class="gallery-tile" :data-tile="tile.i" :data-id="tile.item.id" :data-number="hasAssetNumber(tile.item.number) ? tile.item.number : undefined" :tabindex="active===tile.i?0:-1" :title="summary(tile.item)"
+              :aria-label="`${selection?'选择':'查看'} ${assetNumberLabel(tile.item.number)} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项`"
               :aria-pressed="selection?.has(tile.item.id)" :aria-haspopup="selection ? undefined : 'dialog'"
+              @contextmenu.prevent.stop="openContextMenu($event,tile.item)"
               @focus="active=tile.i" @keydown="gridKey($event,tile.i)" @click="selection ? emit('toggle-item',tile.item) : navigate(tile.i)">
               <span class="gallery-cover">
+                <span class="gallery-number" :class="{ missing: !hasAssetNumber(tile.item.number) }" :title="hasAssetNumber(tile.item.number) ? `素材编号 ${assetNumberLabel(tile.item.number)}` : '素材编号缺失'">{{ assetNumberLabel(tile.item.number) }}</span>
                 <span v-if="selection" class="gallery-check" aria-hidden="true"><Icon v-if="selection.has(tile.item.id)" name="check"/></span>
                 <img v-if="images.get(tile.item.id)" :src="images.get(tile.item.id)" alt="" draggable="false" decoding="async"/>
                 <span v-else-if="images.has(tile.item.id) && tile.item.kind!=='video'" class="gallery-missing"><Icon name="image"/>预览不可用</span>
@@ -171,6 +176,7 @@ onMounted(readUsage)
 .gallery-cover,.gallery-placeholder{border-radius:12px;display:grid;place-items:center;background:var(--soft);height:100%;width:100%;overflow:hidden;position:relative;color:var(--quiet)}.gallery-placeholder{height:calc(100% - 30px)}
 .gallery-cover img{width:100%;height:100%;object-fit:cover;display:block;min-width:0;min-height:0;pointer-events:none}.gallery-tile:hover .gallery-cover::after,.gallery-tile:focus-visible .gallery-cover::after{position:absolute;content:'';inset:0;box-shadow:inset 0 0 0 2px var(--focus);border-radius:inherit;pointer-events:none}
 .gallery-name{display:block;text-overflow:ellipsis;overflow:hidden;font-size:12px;line-height:18px;min-width:0;align-self:start;padding:0 3px;color:var(--ink)}.gallery-missing{display:grid;justify-items:center;gap:6px;font-size:12px}.gallery-badge{position:absolute;bottom:8px;left:8px;padding:3px 7px;border-radius:6px;display:flex;gap:4px;align-items:center;color:white;background:#0c101acc;font-size:11px;font-weight:600}.gallery-badge svg{width:13px;height:13px;fill:currentColor}
+.gallery-number{position:absolute;z-index:2;top:8px;left:8px;padding:3px 7px;border-radius:6px;background:#0c101acc;color:#fff;font-size:11px;line-height:15px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.02em;pointer-events:none;box-shadow:0 1px 4px #0003}.gallery-number.missing{background:#8a4b12dd}
 .gallery-footer{font-size:12px;gap:5px;flex-wrap:wrap}.gallery-state{min-height:100%;display:flex;gap:10px;align-items:center;justify-content:center;flex-direction:column;color:var(--quiet);text-align:center}.gallery-state strong{font-size:15px;color:var(--ink)}.gallery-state svg{width:42px;height:42px;stroke-width:1.25}
 .gallery-check{position:absolute;z-index:1;top:10px;right:10px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#0b101877;border:1.5px solid white;box-shadow:0 1px 4px #0003;color:white}
 .gallery-tile[aria-pressed=true] .gallery-check{background:var(--primary)}

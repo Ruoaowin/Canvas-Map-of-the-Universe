@@ -5,7 +5,7 @@
     data-ch="home"
     :data-ch-mode="currentMode"
     :data-ch-theme="themeKey"
-    @keydown.esc.stop="closeModelMenu"
+    @keydown.esc.stop="closeComposerMenus"
     @dragenter.prevent="onDragEnter"
     @dragover.prevent
     @dragleave="onDragLeave"
@@ -34,24 +34,45 @@
 
         <form class="ch-composer" data-ch="composer" @submit.prevent="submit">
           <div class="ch-composer-head">
-            <button
-              v-if="attachmentsEnabled"
-              type="button"
-              class="ch-attach"
-              data-ch="attach"
-              :aria-label="`添加附件 · 支持 ${acceptLabel}`"
-              :title="`添加附件 · 支持 ${acceptLabel}`"
-
-              @click="openFilePicker"
-            >
-              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
-            </button>
+            <div v-if="attachmentsEnabled" class="ch-attach-wrap">
+              <button
+                type="button"
+                class="ch-attach"
+                data-ch="attach"
+                :aria-label="`添加附件 · 支持 ${acceptLabel}`"
+                :title="`添加附件 · 支持 ${acceptLabel}`"
+                aria-haspopup="menu"
+                :aria-expanded="attachMenuOpen"
+                @click="toggleAttachMenu"
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
+              </button>
+              <div v-if="attachMenuOpen" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件">
+                <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
+                  <span><strong>本地上传</strong><small>支持 {{ acceptLabel }}，最多 5 个</small></span>
+                </button>
+                <button type="button" role="menuitem" data-ch="attach-library" @click="chooseLibraryAssets">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4" width="13" height="12" rx="2" /><path d="m4.5 13 3.2-3.4 2.4 2.3 1.9-1.8 3.5 3.1M7.8 7.6h.01" /></svg>
+                  <span><strong>从资产库选择</strong><small>复用已有素材，免重复上传</small></span>
+                </button>
+              </div>
+            </div>
             <span v-else class="ch-attach is-disabled" aria-hidden="true">
               <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" /></svg>
             </span>
             <div v-if="files.length" class="ch-files" aria-label="待发送附件">
-              <span v-for="(file, index) in files" :key="`${file.name}-${file.size}-${index}`" class="ch-file" data-ch="file-chip">
-                <span class="ch-file-name" :title="file.name">{{ file.name }}</span>
+              <span v-for="(file, index) in files" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
+                <button type="button" class="ch-file-open" :aria-label="`预览 ${file.name}`" :title="file.fromAssetLibrary ? `来自资产库 · ${assetNumberLabel(file.assetNumber)} · ${file.name}` : file.name" @click="openAttachmentPreview(file)">
+                  <span class="ch-file-thumb" :class="{ 'is-video': attachmentKind(file) === 'video', 'is-doc': !attachmentKind(file) }">
+                    <img v-if="attachmentKind(file) === 'image' && attachmentThumb(file)" :src="attachmentThumb(file)" alt="" @error="markThumbFailed(file)" />
+                    <svg v-else-if="attachmentKind(file) === 'video'" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5.5v9l7-4.5z" /></svg>
+                    <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h6l4 4v9H5zM11 3.5v4h4M7.5 11h5m-5 2.5h5" /></svg>
+                  </span>
+                  <span class="ch-file-name">{{ file.name }}</span>
+                  <span v-if="file.fromAssetLibrary && file.assetNumber" class="ch-file-number">{{ assetNumberLabel(file.assetNumber) }}</span>
+                  <span v-if="file.fromAssetLibrary" class="ch-file-tag">库</span>
+                </button>
                 <button type="button" class="ch-file-remove" :aria-label="`移除 ${file.name}`" @click="removeFile(index)">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8" /></svg>
                 </button>
@@ -73,7 +94,7 @@
               rows="3"
               @input="onPromptInput"
               @keydown.enter="onPromptEnter"
-              @keydown.esc.stop="closeModelMenu"
+              @keydown.esc.stop="closeComposerMenus"
             ></textarea>
             <button v-if="conversationTitle" type="button" class="ch-icon ch-editor-expand" :aria-label="editorExpanded ? '收起输入框' : '展开输入框'" :title="editorExpanded ? '收起输入框' : '展开输入框'" :aria-expanded="editorExpanded" :aria-controls="promptInputId" @click="editorExpanded = !editorExpanded">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="editorExpanded ? 'M4 20l6-6m-5 0h5v5m10-15l-6 6m0-5v5h5' : 'M14 5h5v5m0-5-6 6m-3 8H5v-5m0 5 6-6'" /></svg>
@@ -307,6 +328,29 @@
       aria-hidden="true"
       @change="onFilePicked"
     />
+    <CreationAssetPicker
+      :open="assetPickerOpen"
+      :mode="currentMode"
+      :video-references-allowed="videoReferencesAllowed"
+      :public-video-required="publicVideoRequired"
+      :existing-ids="existingAssetIds"
+      :existing-count="files.length"
+      @close="assetPickerOpen = false"
+      @confirm="addLibraryAssets"
+    />
+    <dialog v-if="previewFile" ref="previewDialog" class="ch-preview" :aria-label="`附件预览：${previewFile.name}`" @cancel.prevent="closeAttachmentPreview" @click="onPreviewBackdrop">
+      <section class="ch-preview-panel" @click.stop>
+        <header class="ch-preview-head">
+          <strong :title="previewFile.name">{{ previewFile.name }}</strong>
+          <button type="button" aria-label="关闭预览" title="关闭" @click="closeAttachmentPreview">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </header>
+        <img v-if="previewFile.kind === 'image'" :src="previewFile.url" alt="" />
+        <video v-else-if="previewFile.kind === 'video'" :src="previewFile.url" controls autoplay muted playsinline></video>
+        <pre v-else>{{ previewFile.text }}</pre>
+      </section>
+    </dialog>
     <datalist v-if="currentMode === 'audio'" id="ch-voice-options">
       <option v-for="voice in VOICE_PRESETS" :key="voice" :value="voice"></option>
     </datalist>
@@ -339,6 +383,16 @@ import {
   COMPACT_THRESHOLD_MIN,
 } from '../../shared/context-budget.js'
 import StudioHomeCases from './StudioHomeCases.vue'
+import CreationAssetPicker from './CreationAssetPicker.vue'
+import { assetNumberLabel } from '../../shared/asset-library.js'
+import {
+  assetToCreationAttachment,
+  attachmentKey,
+  creationAttachmentIssue,
+  creationAttachmentKind,
+  isCreationDocument,
+  mergeCreationAttachments,
+} from '../utils/creationAttachments.js'
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -414,6 +468,12 @@ const audioUrl = ref('')
 const caseFill = ref(null)
 const promptEl = ref(null)
 const fileInput = ref(null)
+const previewDialog = ref(null)
+const previewFile = ref(null)
+const attachMenuOpen = ref(false)
+const assetPickerOpen = ref(false)
+const thumbFailures = reactive(new Set())
+const localPreviewUrls = new Map()
 const documentTheme = ref('')
 
 const drafts = reactive(createDrafts())
@@ -434,8 +494,8 @@ function createDrafts() {
 const activeDraft = computed(() => drafts[currentMode.value])
 const activeParams = computed(() => drafts[currentMode.value].params)
 const activeMode = computed(() => MODES.find((item) => item.id === currentMode.value) || MODES[0])
-const imageFileCount = computed(() => files.value.filter((file) => String(file.type || '').startsWith('image/')).length)
-const videoFileCount = computed(() => files.value.filter((file) => String(file.type || '').startsWith('video/')).length)
+const imageFileCount = computed(() => files.value.filter((file) => creationAttachmentKind(file) === 'image').length)
+const videoFileCount = computed(() => files.value.filter((file) => creationAttachmentKind(file) === 'video').length)
 /** 当前输入实际走的功能：带图/带视频会切到对应操作，后端也用同一套规则复核。 */
 const currentFeature = computed(() => {
   const mode = currentMode.value
@@ -466,6 +526,9 @@ const acceptAttribute = computed(() => {
 })
 const acceptLabel = computed(() => (localVideoBlocked.value && currentMode.value === 'video' ? '图片' : activeMode.value.acceptLabel))
 const files = computed(() => activeDraft.value.files)
+const videoReferencesAllowed = computed(() => videoCapabilitiesForModel(currentModel.value || {}).maxReferenceVideos > 0)
+const publicVideoRequired = computed(() => requiresPublicVideo(currentModel.value))
+const existingAssetIds = computed(() => files.value.map((file) => String(file.assetId || '')).filter(Boolean))
 const submitLabel = computed(() => SUBMIT_LABELS[currentMode.value] || SUBMIT_LABELS.agent)
 const attachmentsEnabled = computed(() => currentMode.value !== 'audio')
 const characterCount = computed(() => activeDraft.value.text.length)
@@ -640,14 +703,20 @@ watch(currentModel, (model) => {
   if (model) normalizeParams(currentMode.value, activeParams.value, model)
 })
 watch(currentMode, () => {
-  closeModelMenu()
+  closeComposerMenus()
+  assetPickerOpen.value = false
+  closeAttachmentPreview()
   error.value = ''
   notice.value = ''
 })
 watch(() => [drafts.agent.text, drafts.image.text, drafts.video.text, drafts.audio.text, ...MODE_IDS.map((id) => drafts[id].params)], persistDrafts, { deep: true })
 watch(() => props.active, (isActive) => {
   if (isActive) greetingHour.value = new Date().getHours()
-  else closeModelMenu()
+  else {
+    closeComposerMenus()
+    assetPickerOpen.value = false
+    closeAttachmentPreview()
+  }
 })
 
 const paramGroups = computed(() => {
@@ -826,51 +895,174 @@ function openFilePicker() {
   if (busy.value || !attachmentsEnabled.value) return
   fileInput.value?.click()
 }
+function toggleAttachMenu() {
+  if (busy.value || !attachmentsEnabled.value) return
+  closeModelMenu()
+  attachMenuOpen.value = !attachMenuOpen.value
+}
+function chooseLocalUpload() {
+  attachMenuOpen.value = false
+  openFilePicker()
+}
+function chooseLibraryAssets() {
+  attachMenuOpen.value = false
+  if (busy.value || !attachmentsEnabled.value) return
+  error.value = ''
+  notice.value = ''
+  assetPickerOpen.value = true
+}
+function closeComposerMenus() {
+  closeModelMenu()
+  attachMenuOpen.value = false
+}
+function attachmentKind(file) {
+  return creationAttachmentKind(file)
+}
+function localObjectUrl(file) {
+  if (!file || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return ''
+  if (!localPreviewUrls.has(file)) {
+    try { localPreviewUrls.set(file, URL.createObjectURL(file)) } catch { return '' }
+  }
+  return localPreviewUrls.get(file) || ''
+}
+function attachmentThumb(file) {
+  if (!file || attachmentKind(file) !== 'image') return ''
+  if (thumbFailures.has(attachmentKey(file))) return ''
+  if (file.fromAssetLibrary || file.assetId) return file.previewUrl || file.url || ''
+  return localObjectUrl(file)
+}
+function markThumbFailed(file) {
+  if (file) thumbFailures.add(attachmentKey(file))
+}
+function attachmentOpeningUrl(file) {
+  if (!file) return ''
+  if (file.fromAssetLibrary || file.assetId) return file.url || file.previewUrl || ''
+  return localObjectUrl(file)
+}
+function releaseFilePreview(file) {
+  if (!file) return
+  thumbFailures.delete(attachmentKey(file))
+  const url = localPreviewUrls.get(file)
+  if (!url) return
+  try { URL.revokeObjectURL(url) } catch {}
+  localPreviewUrls.delete(file)
+}
+async function openAttachmentPreview(file) {
+  if (!file) return
+  const kind = attachmentKind(file)
+  let payload = null
+  if (kind === 'image' || kind === 'video') {
+    const url = attachmentOpeningUrl(file)
+    if (url) payload = { key: attachmentKey(file), name: file.name, kind, url }
+  } else if (typeof file.text === 'function') {
+    let text = ''
+    try { text = (await file.text()).slice(0, 4000) } catch {}
+    payload = { key: attachmentKey(file), name: file.name, kind: 'text', text }
+  }
+  if (!payload) return
+  previewFile.value = payload
+  await nextTick()
+  if (previewDialog.value && !previewDialog.value.open) previewDialog.value.showModal()
+}
+function closeAttachmentPreview() {
+  if (previewDialog.value?.open) previewDialog.value.close()
+  previewFile.value = null
+}
+function onPreviewBackdrop(event) {
+  if (event.target === previewDialog.value) closeAttachmentPreview()
+}
 function allowedFiles(list) {
   const mode = currentMode.value
   const incoming = [...(list || [])].filter(Boolean)
-  if (mode === 'audio') return { accepted: [], rejected: incoming.length, rejectedVideo: 0, blockedByPublicLink: false }
-  const videoReferences = mode === 'video' && videoCapabilitiesForModel(currentModel.value || {}).maxReferenceVideos > 0
-  const blockedByPublicLink = mode === 'video' && requiresPublicVideo(currentModel.value)
+  if (mode === 'audio') return { accepted: [], rejected: incoming.length, rejectedVideo: 0, blockedByPublicLink: false, message: '' }
+  const videoReferences = videoReferencesAllowed.value
+  const blockedByPublicLink = publicVideoRequired.value
   const accepted = []
   let rejected = 0
   let rejectedVideo = 0
+  let message = ''
   for (const file of incoming) {
-    const type = String(file.type || '')
-    const isImage = type.startsWith('image/')
-    const isVideo = type.startsWith('video/')
-    const isDocument = /\.(?:txt|md|csv|json)$/i.test(file.name || '')
-    const ok = mode === 'agent' ? isImage || isDocument
+    const kind = creationAttachmentKind(file)
+    const isImage = kind === 'image'
+    const isVideo = kind === 'video'
+    if (mode === 'agent' && !isImage && !isVideo && isCreationDocument(file)) {
+      accepted.push(file)
+      continue
+    }
+    const kindOk = mode === 'agent' ? isImage
       : mode === 'image' ? isImage
-        : isImage || (isVideo && videoReferences && !blockedByPublicLink)
-    if (ok) accepted.push(file)
-    else {
+        : isImage || isVideo
+    let issue = ''
+    if (!kindOk) {
+      issue = isVideo && mode !== 'video'
+        ? (blockedByPublicLink ? '这个模型的参考视频需要公开链接，首页只能添加本机图片。' : '当前模式不接受视频附件，请选择图片。')
+        : '当前模式不接受这类附件。'
+    } else {
+      issue = creationAttachmentIssue(file, {
+        mode,
+        videoReferencesAllowed: videoReferences,
+        publicVideoRequired: blockedByPublicLink,
+        library: false,
+      })
+      if (issue && isVideo && blockedByPublicLink) issue = '这个模型的参考视频需要公开链接，首页只能添加本机图片。'
+    }
+    if (!issue) {
+      accepted.push(file)
+    } else {
       rejected++
       if (isVideo) rejectedVideo++
+      message = issue
     }
   }
-  return { accepted, rejected, rejectedVideo, blockedByPublicLink }
+  return { accepted, rejected, rejectedVideo, blockedByPublicLink, message }
+}
+function appendAttachments(incoming) {
+  const result = mergeCreationAttachments(activeDraft.value.files, incoming)
+  activeDraft.value.files = result.files
+  return result
 }
 function addFiles(list) {
-  const { accepted, rejected, rejectedVideo, blockedByPublicLink } = allowedFiles(list)
+  const { accepted, rejected, rejectedVideo, blockedByPublicLink, message } = allowedFiles(list)
   if (rejected) {
     notice.value = ''
-    if (blockedByPublicLink && rejectedVideo) error.value = '这个模型的参考视频需要公开链接，首页只能添加本机图片。'
+    if (message) error.value = message
+    else if (blockedByPublicLink && rejectedVideo) error.value = '这个模型的参考视频需要公开链接，首页只能添加本机图片。'
     else if (rejectedVideo) error.value = '当前模型不接受本机视频参考，可以改用图片。'
     else error.value = '当前模式不接受这类附件。'
   }
   if (!accepted.length) return
+  if (!rejected) error.value = ''
   notice.value = ''
-  const seen = new Set(activeDraft.value.files.map((file) => `${file.name}:${file.size}:${file.type}`))
-  for (const file of accepted) {
-    if (activeDraft.value.files.length >= 5) {
-      error.value = '一次最多添加 5 个附件。'
-      break
+  const result = appendAttachments(accepted)
+  if (result.limitReached) error.value = '一次最多添加 5 个附件。'
+}
+function addLibraryAssets(items) {
+  assetPickerOpen.value = false
+  if (busy.value || !attachmentsEnabled.value || !Array.isArray(items) || !items.length) return
+  const mode = currentMode.value
+  const attachments = []
+  let issueMessage = ''
+  for (const item of items) {
+    const issue = creationAttachmentIssue(item, {
+      mode,
+      videoReferencesAllowed: videoReferencesAllowed.value,
+      publicVideoRequired: publicVideoRequired.value,
+      library: true,
+    })
+    if (issue) {
+      issueMessage = `「${item.name || '素材'}」${issue}`
+      continue
     }
-    const key = `${file.name}:${file.size}:${file.type}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    activeDraft.value.files.push(file)
+    attachments.push(assetToCreationAttachment(item))
+  }
+  const result = appendAttachments(attachments)
+  notice.value = ''
+  if (issueMessage) error.value = issueMessage
+  else if (result.limitReached) error.value = '一次最多添加 5 个附件。'
+  else if (!result.added.length && result.skipped) error.value = '所选素材已在附件中。'
+  else {
+    error.value = ''
+    if (result.added.length) notice.value = `已从资产库添加 ${result.added.length} 个附件`
   }
 }
 function onFilePicked(event) {
@@ -878,7 +1070,9 @@ function onFilePicked(event) {
   if (event.target) event.target.value = ''
 }
 function removeFile(index) {
-  activeDraft.value.files.splice(index, 1)
+  const [removed] = activeDraft.value.files.splice(index, 1)
+  if (previewFile.value && previewFile.value.key === attachmentKey(removed)) closeAttachmentPreview()
+  releaseFilePreview(removed)
   error.value = ''
   notice.value = ''
 }
@@ -981,7 +1175,11 @@ async function submit() {
   let accepted = false
   function clearSubmittedDraft() {
     if (draft.text === submittedText) draft.text = ''
-    if (draft.files.length === submittedFiles.length && draft.files.every((file, index) => file === submittedFiles[index])) draft.files.splice(0)
+    if (draft.files.length === submittedFiles.length && draft.files.every((file, index) => file === submittedFiles[index])) {
+      if (previewFile.value && submittedFiles.some((file) => previewFile.value.key === attachmentKey(file))) closeAttachmentPreview()
+      for (const file of submittedFiles) releaseFilePreview(file)
+      draft.files.splice(0)
+    }
     if (!draft.text.trim() && caseFill.value?.mode === mode) caseFill.value = null
   }
   busy.value = true
@@ -1044,9 +1242,8 @@ function restoreDrafts() {
 let themeObserver = null
 let greetingTimer = null
 function onDocumentPointerDown(event) {
-  if (!modelMenuOpen.value) return
-  if (event.target?.closest?.('.ch-model')) return
-  closeModelMenu()
+  if (modelMenuOpen.value && !event.target?.closest?.('.ch-model')) closeModelMenu()
+  if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap')) attachMenuOpen.value = false
 }
 onMounted(() => {
   restoreDrafts()
@@ -1067,6 +1264,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   themeObserver?.disconnect()
   if (audioUrl.value.startsWith('blob:')) URL.revokeObjectURL(audioUrl.value)
+  for (const url of localPreviewUrls.values()) {
+    try { URL.revokeObjectURL(url) } catch {}
+  }
+  localPreviewUrls.clear()
 })
 
 defineExpose({ draftModes, busy, focusPrompt: () => promptEl.value?.focus({ preventScroll: true }) })
@@ -1179,6 +1380,7 @@ defineExpose({ draftModes, busy, focusPrompt: () => promptEl.value?.focus({ prev
   transition: border-color .16s ease;
 }
 .ch-composer-head { display: flex; align-items: flex-start; gap: 12px; min-height: 54px; }
+.ch-attach-wrap { position: relative; flex: none; }
 .ch-attach {
   display: grid;
   place-items: center;
@@ -1195,16 +1397,105 @@ defineExpose({ draftModes, busy, focusPrompt: () => promptEl.value?.focus({ prev
 .ch-attach svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 .ch-attach:not(.is-disabled):hover { background: var(--ch-chip-hover); color: var(--ch-text); }
 .ch-attach.is-disabled { opacity: .38; cursor: default; }
+.ch-attach-menu {
+  position: absolute;
+  z-index: 12;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(248px, calc(100vw - 36px));
+  display: grid;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--ch-card-border);
+  border-radius: 12px;
+  background: var(--ch-card);
+  box-shadow: var(--ch-shadow);
+  color: var(--ch-text);
+}
+.ch-attach-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ch-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ch-attach-menu > button:hover { background: var(--ch-chip-hover); }
+.ch-attach-menu > button:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: -2px; }
+.ch-attach-menu svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: var(--ch-muted);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ch-attach-menu > button > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ch-attach-menu strong { font-size: 12.5px; font-weight: 600; }
+.ch-attach-menu small { font-size: 11px; color: var(--ch-muted); }
 .ch-files { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-height: 66px; overflow: auto; }
 .ch-file {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 190px;
-  padding: 2px 4px 2px 9px;
+  padding: 2px 4px 2px 3px;
   border-radius: 999px;
   background: var(--ch-chip);
   font-size: 12px;
+}
+.ch-file-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 1px 2px 1px 1px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ch-file-open:hover .ch-file-name { text-decoration: underline; }
+.ch-file-open:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: 1px; }
+.ch-file-thumb {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--ch-chip-hover);
+  color: var(--ch-muted);
+}
+.ch-file-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ch-file-thumb svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ch-file-thumb.is-video svg { fill: currentColor; stroke: none; }
+.ch-file-tag {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--ch-selected);
+  color: var(--ch-accent);
+  font-size: 9.5px;
+  line-height: 15px;
+}
+.ch-file-number {
+  flex: none;
+  color: var(--ch-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
 }
 .ch-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-file-remove { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ch-muted); cursor: pointer; }
@@ -1679,4 +1970,29 @@ html.theme-glass .is-conversation .ch-composer {
 }
 html.theme-glass .is-conversation .ch-composer::before,
 html.theme-glass .is-conversation .ch-composer::after { content: none; }
+
+.ch-preview {
+  width: min(900px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--ch-card-border);
+  border-radius: 18px;
+  background: var(--ch-card);
+  color: var(--ch-text);
+  overflow: hidden;
+  box-shadow: var(--ch-shadow);
+}
+.ch-preview::backdrop { background: rgba(4, 8, 18, .56); }
+.ch-preview-panel { display: flex; flex-direction: column; max-height: calc(100dvh - 30px); }
+.ch-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--ch-card-border); }
+.ch-preview-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.ch-preview-head button { display: grid; place-items: center; width: 30px; height: 30px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ch-muted); cursor: pointer; }
+.ch-preview-head button:hover { background: var(--ch-chip-hover); color: var(--ch-text); }
+.ch-preview-head button:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: 1px; }
+.ch-preview-panel > img,
+.ch-preview-panel > video { display: block; max-width: 100%; max-height: calc(100dvh - 112px); margin: 0 auto; background: #0b0d12; object-fit: contain; }
+.ch-preview-panel > video { width: 100%; }
+.ch-preview-panel > pre { margin: 0; padding: 16px; max-height: 60dvh; overflow: auto; color: var(--ch-text); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

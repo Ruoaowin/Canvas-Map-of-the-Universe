@@ -266,6 +266,13 @@ export async function createAssetsRouter({ assets, dataDir, readRemote }) {
     const item = get(req.params.id);
     res.json({ ok: true, item: assets.updateLayout(item.id, req.body) });
   });
+  router.patch('/:id/name', async (req, res) => {
+    if (typeof req.body?.name !== 'string') throw desktopError('素材名称无效', 'DESKTOP_ASSET_NAME', 400);
+    const item = get(req.params.id);
+    const updated = await assets.rename(item.id, req.body.name);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, item: updated });
+  });
   router.delete('/:id', async (req, res) => {
     const item = get(req.params.id);
     await assets.remove(item.id);

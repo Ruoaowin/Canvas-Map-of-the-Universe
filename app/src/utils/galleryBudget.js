@@ -51,6 +51,7 @@ export function galleryAsset(item) {
   const url = assetUrl(item)
   return {
     id:item.id, assetId:item.id, name:item.name, kind:item.kind, mime:item.mime, size:item.size, source:item.source,
+    number:item.number,
     url, originalUrl:url, previewUrl:item.hasPreview || item.mime==='image/svg+xml' ? `${url}/preview` : url,
     previewMime:item.previewMime, svgInfo:item.layerCount ? {layerCount:item.layerCount} : undefined,
     layout:{r:item.ratio, _duration:item.duration, _originalDuration:item.originalDuration,

@@ -1,10 +1,11 @@
-import { lstat, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, rename as renameFile, unlink, writeFile } from 'node:fs/promises';
 import { lstatSync, mkdirSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openMediaFolders, unavailableFolder } from './storage-paths.js';
 import { openGalleryIndex } from './local-gallery.js';
+import { assetRenameName } from '../../shared/asset-library.js';
 
 export const MAX_ASSET_BYTES = 256 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 48 * 1024 * 1024;
@@ -37,7 +38,14 @@ export function openStore(dataDir) {
       category TEXT NOT NULL, request_key TEXT NOT NULL, resource_id TEXT NOT NULL,
       PRIMARY KEY (category, request_key)
     );
+    CREATE TABLE IF NOT EXISTS asset_numbers (
+      id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS asset_sequence (
+      name TEXT PRIMARY KEY, value INTEGER NOT NULL
+    );
   `);
+  const assetNumbers = openAssetNumbers(db);
   const get = db.prepare('SELECT data FROM records WHERE category = ? AND id = ?');
   const all = db.prepare('SELECT data FROM records WHERE category = ? ORDER BY updated_at DESC');
   const activeGeneration = db.prepare("SELECT 1 FROM records WHERE category = 'task' AND json_extract(data, '$.status') IN ('submitting', 'processing') LIMIT 1");
@@ -82,12 +90,64 @@ export function openStore(dataDir) {
     }
   }
   return {
-    read, list, write, once, transaction, gallery: openGalleryIndex(db),
+    read, list, write, once, transaction, gallery: openGalleryIndex(db), assetNumbers,
     hasActiveGeneration: () => Boolean(activeGeneration.get()),
     remove: (category, id) => remove.run(category, id),
     chat: id => read('chat', id) || { messages: [], summary: '' },
     saveChat: (id, data) => write('chat', id, data),
     close: () => db.close(),
+  };
+}
+
+function openAssetNumbers(db) {
+  const getNumber = db.prepare('SELECT number FROM asset_numbers WHERE id = ?');
+  const bindNumber = db.prepare('INSERT OR IGNORE INTO asset_numbers (id, number) VALUES (?, ?)');
+  const readSequence = db.prepare("SELECT value FROM asset_sequence WHERE name = 'asset'");
+  const writeSequence = db.prepare("INSERT INTO asset_sequence (name, value) VALUES ('asset', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value");
+  const readRecords = db.prepare(`SELECT id, json_extract(data,'$.number') AS number,
+    coalesce(json_extract(data,'$.createdAt'), updated_at) AS created
+    FROM records WHERE category = 'asset'`);
+  const writeNumber = db.prepare(`UPDATE records SET data = json_set(data, '$.number', ?)
+    WHERE category = 'asset' AND id = ?`);
+  let sequence = Number(readSequence.get()?.value || 0);
+  const rows = readRecords.all();
+  let maxNumber = 0;
+  for (const row of rows) {
+    const number = Number(row.number);
+    if (Number.isSafeInteger(number) && number > 0) {
+      maxNumber = Math.max(maxNumber, number);
+      bindNumber.run(row.id, number);
+    }
+  }
+  if (sequence < maxNumber) sequence = maxNumber;
+  const missing = rows
+    .filter(row => !(Number.isSafeInteger(Number(row.number)) && Number(row.number) > 0))
+    .sort((a, b) => (Number(a.created) - Number(b.created)) || String(a.id).localeCompare(String(b.id)));
+  if (missing.length) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of missing) {
+        sequence += 1;
+        writeNumber.run(sequence, row.id);
+        bindNumber.run(row.id, sequence);
+      }
+      writeSequence.run(sequence);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } else if (!readSequence.get()) {
+    writeSequence.run(sequence);
+  }
+  return {
+    get: id => getNumber.get(String(id))?.number || null,
+    allocate() {
+      sequence += 1;
+      writeSequence.run(sequence);
+      return sequence;
+    },
+    bind(id, number) { bindNumber.run(String(id), number); },
   };
 }
 
@@ -127,7 +187,7 @@ export function openAssets(dataDir, store) {
       const temporary = `${target}.${randomUUID()}.tmp`;
       try {
         await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
-        await rename(temporary, target);
+        await renameFile(temporary, target);
       } finally {
         await unlink(temporary).catch(() => {});
       }
@@ -150,14 +210,17 @@ export function openAssets(dataDir, store) {
       const sha256 = await storeBytes(root, bytes);
       const previewSha256 = previewBytes?.length ? await storeBytes(root, previewBytes) : undefined;
       const url = assetLink(id);
-      return store.write('asset', id, {
+      const number = store.assetNumbers.allocate();
+      const saved = store.write('asset', id, {
         id, assetId: id, url, originalUrl: url, publicUrl: url, previewUrl: previewSha256 ? `${url}/preview` : url,
         name: String(name || (kind === 'video' ? 'video.mp4' : 'image.png')).slice(0, 255),
         mime, size: bytes.length, sha256, previewSha256, ...(previewSha256 && previewMime === 'image/png' ? { previewMime } : {}),
         ...(mime === 'image/svg+xml' && svgInfo ? { svgInfo } : {}),
         ...(storageKey ? { storageKey } : {}), kind, type: kind, mediaType: kind, source, layout,
-        expiresAt: null, persistent: true, createdAt: Date.now(),
+        number, expiresAt: null, persistent: true, createdAt: Date.now(),
       });
+      store.assetNumbers.bind(id, number);
+      return saved;
     });
   }
   function remove(id) {
@@ -181,5 +244,15 @@ export function openAssets(dataDir, store) {
     if (!item) throw desktopError('素材不存在', 'DESKTOP_ASSET_MISSING', 404);
     return store.write('asset', id, { ...item, layout: { ...item.layout, ...update } });
   }
-  return { get, list, locate, folders, gallery: store.gallery, save, remove, updateLayout, wait: () => operations };
+  function rename(id, name) {
+    return serialize(async () => {
+      const item = get(id);
+      if (!item) throw desktopError('素材不存在', 'DESKTOP_ASSET_MISSING', 404);
+      const renamed = assetRenameName(name, item.name);
+      if (!renamed.ok) throw desktopError(renamed.error, 'DESKTOP_ASSET_NAME', 400);
+      if (renamed.name === item.name) return item;
+      return store.write('asset', id, { ...item, name: renamed.name });
+    });
+  }
+  return { get, list, locate, folders, gallery: store.gallery, save, remove, updateLayout, rename, wait: () => operations };
 }

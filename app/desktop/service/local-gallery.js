@@ -27,6 +27,7 @@ export function openGalleryIndex(db) {
     if (!statements.has(key)) statements.set(key, {
       count: db.prepare(`SELECT count(*) AS total ${where}`),
       rows: db.prepare(`SELECT id, ${kind} AS kind, ${created} AS createdAt, ${size} AS size,
+        json_extract(data,'$.number') AS number,
         json_extract(data,'$.name') AS name, json_extract(data,'$.mime') AS mime,
         json_extract(data,'$.source') AS source, json_extract(data,'$.layout._duration') AS duration,
         json_extract(data,'$.layout._originalDuration') AS originalDuration,

@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CREATION_ATTACHMENT_LIMIT,
+  CREATION_IMAGE_MAX_BYTES,
+  CREATION_VIDEO_MAX_BYTES,
+  CREATION_VIDEO_MAX_SECONDS,
+  assetSelectionHint,
+  assetToCreationAttachment,
+  attachmentKey,
+  creationAttachmentIssue,
+  creationAttachmentKind,
+  mergeCreationAttachments,
+} from '../creationAttachments.js'
+
+const imageAsset = (overrides = {}) => ({
+  id: 'asset-img-1', name: '参考图.png', kind: 'image', mime: 'image/png', size: 1024, hasPreview: 1, ...overrides,
+})
+const videoAsset = (overrides = {}) => ({
+  id: 'asset-vid-1', name: '片段.mp4', kind: 'video', mime: 'video/mp4', size: 2048, duration: 8, originalDuration: 12, sourceStart: 0, sourceEnd: 8, ...overrides,
+})
+
+describe('创作附件类型与限制', () => {
+  it('识别图片、视频与文本附件，并以资产 id 去重', () => {
+    expect(creationAttachmentKind(imageAsset())).toBe('image')
+    expect(creationAttachmentKind(videoAsset())).toBe('video')
+    expect(creationAttachmentKind({ name: 'notes.txt', type: 'text/plain' })).toBe('')
+    expect(attachmentKey(assetToCreationAttachment(imageAsset()))).toBe('asset:asset-img-1')
+    expect(attachmentKey({ name: 'a.png', size: 10, type: 'image/png' })).toBe('a.png:10:image/png')
+  })
+
+  it('图片仅支持常见格式且不超过 48 MB', () => {
+    expect(creationAttachmentIssue(imageAsset(), { mode: 'agent' })).toBe('')
+    expect(creationAttachmentIssue(imageAsset({ mime: 'image/svg+xml', name: 'a.svg' }), { mode: 'agent' })).toMatch(/PNG、JPG、WebP、GIF/)
+    expect(creationAttachmentIssue(imageAsset({ size: CREATION_IMAGE_MAX_BYTES + 1 }), { mode: 'image' })).toMatch(/48 MB/)
+  })
+
+  it('视频模式受模型能力、格式、大小与 15 秒时长约束', () => {
+    const ok = { mode: 'video', videoReferencesAllowed: true, publicVideoRequired: false }
+    expect(creationAttachmentIssue(videoAsset(), ok)).toBe('')
+    expect(creationAttachmentIssue(videoAsset(), { ...ok, mode: 'agent' })).toMatch(/当前模式不接受视频/)
+    expect(creationAttachmentIssue(videoAsset(), { ...ok, videoReferencesAllowed: false })).toMatch(/不接受本机视频参考/)
+    expect(creationAttachmentIssue(videoAsset(), { ...ok, publicVideoRequired: true })).toMatch(/需要公开链接/)
+    expect(creationAttachmentIssue(videoAsset({ mime: 'video/quicktime', name: 'a.mov' }), ok)).toMatch(/MP4、WebM、OGG/)
+    expect(creationAttachmentIssue(videoAsset({ size: CREATION_VIDEO_MAX_BYTES + 1 }), ok)).toMatch(/24 MB/)
+    expect(creationAttachmentIssue(videoAsset({ duration: CREATION_VIDEO_MAX_SECONDS + 2 }), ok)).toMatch(/15 秒/)
+    expect(creationAttachmentIssue(videoAsset({ duration: 0 }), ok)).toMatch(/缺少已确认的时长/)
+    expect(creationAttachmentIssue({ name: 'local.mp4', type: 'video/mp4', size: 2048 }, ok)).toBe('')
+  })
+
+  it('音频模式不接受附件；agent 模式接受文本文件', () => {
+    expect(creationAttachmentIssue(imageAsset(), { mode: 'audio' })).toMatch(/音频创作不接受附件/)
+    expect(creationAttachmentIssue({ name: 'notes.md', type: 'text/markdown', size: 12 }, { mode: 'agent' })).toBe('')
+    expect(creationAttachmentIssue({ name: 'notes.md', type: 'text/markdown', size: 12 }, { mode: 'image' })).toMatch(/不接受/)
+  })
+})
+
+describe('资产库素材转成输入框附件', () => {
+  it('图片复用资产地址与预览，不重复上传', () => {
+    const attachment = assetToCreationAttachment(imageAsset())
+    expect(attachment).toMatchObject({
+      assetId: 'asset-img-1', name: '参考图.png', kind: 'image', type: 'image/png', mimeType: 'image/png',
+      url: '/api/canvas/images/asset-img-1', previewUrl: '/api/canvas/images/asset-img-1/preview',
+      file: null, fromAssetLibrary: true,
+    })
+  })
+
+  it('视频保留时长与片段范围', () => {
+    const attachment = assetToCreationAttachment(videoAsset())
+    expect(attachment).toMatchObject({
+      assetId: 'asset-vid-1', kind: 'video', type: 'video/mp4',
+      url: '/api/canvas/images/asset-vid-1', previewUrl: '/api/canvas/images/asset-vid-1',
+      duration: 8, originalDuration: 12, sourceStart: 0, sourceEnd: 8,
+    })
+  })
+
+  it('追加时按资产 id 去重并限制最多 5 个', () => {
+    const first = assetToCreationAttachment(imageAsset({ id: 'a' }))
+    const second = assetToCreationAttachment(imageAsset({ id: 'b' }))
+    const result = mergeCreationAttachments([first], [first, second, assetToCreationAttachment(imageAsset({ id: 'c' })), assetToCreationAttachment(imageAsset({ id: 'd' })), assetToCreationAttachment(imageAsset({ id: 'e' })), assetToCreationAttachment(imageAsset({ id: 'f' }))])
+    expect(result.added.map(item => item.assetId)).toEqual(['b', 'c', 'd', 'e'])
+    expect(result.skipped).toBe(1)
+    expect(result.limitReached).toBe(true)
+    expect(result.files).toHaveLength(CREATION_ATTACHMENT_LIMIT)
+  })
+})
+
+describe('资产库选择提示', () => {
+  const base = { mode: 'image', existingIds: [], existingCount: 0 }
+  it('空选择不提示，已有附件跳过且不重复', () => {
+    expect(assetSelectionHint({ ...base, items: [] })).toBe('')
+    expect(assetSelectionHint({ ...base, items: [imageAsset()], existingIds: ['asset-img-1'], existingCount: 1 })).toBe('所选素材已在附件中。')
+  })
+
+  it('超过剩余数量、类型不支持、重复与大小限制给出明确提示', () => {
+    expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, items: [videoAsset()], existingCount: 2 })).toBe('')
+    expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, items: [imageAsset({ id: '1' }), imageAsset({ id: '2' }), imageAsset({ id: '3' }), imageAsset({ id: '4' })], existingCount: 2 })).toMatch(/还可添加 3 项/)
+    expect(assetSelectionHint({ ...base, items: [imageAsset({ id: '1' }), imageAsset({ id: '2' }), imageAsset({ id: '3' }), imageAsset({ id: '4' }), imageAsset({ id: '5' }), imageAsset({ id: '6' })] })).toMatch(/最多添加 5 个/)
+    expect(assetSelectionHint({ ...base, mode: 'agent', items: [videoAsset()] })).toMatch(/当前模式不接受视频/)
+    expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, publicVideoRequired: true, items: [videoAsset()] })).toMatch(/需要公开链接/)
+    expect(assetSelectionHint({ ...base, items: [imageAsset({ mime: 'image/svg+xml', name: 'a.svg' })] })).toMatch(/PNG、JPG、WebP、GIF/)
+    expect(assetSelectionHint({ ...base, items: [imageAsset({ size: CREATION_IMAGE_MAX_BYTES + 1 })] })).toMatch(/48 MB/)
+  })
+})

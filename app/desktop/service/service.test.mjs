@@ -14,6 +14,7 @@ import { promptToReadableText } from '../../server/utils/prompt-text.js';
 import { openStore } from './store.js';
 import { createThumbnailQueue } from './local-gallery.js';
 import { EventEmitter } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 
 const token = 'desktop-integration-token-is-private';
 const png = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'red' } }).png().toBuffer();
@@ -977,5 +978,93 @@ test('an opted-in project moves chat and assets in both directions, retries offl
     await service?.close();
     await rm(dataDir, { recursive: true, force: true });
     await rm(cloudDir, { recursive: true, force: true });
+  }
+});
+
+test('asset numbers backfill for legacy records and stay stable across sort, filter, rename, delete and restart', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'studio-asset-numbers-'));
+  let service = await openService(dataDir, new Set());
+  const path = '/api/canvas/images';
+  const headers = { 'x-walangx-desktop-session': token };
+  try {
+    const orange = await sharp({ create: { width: 24, height: 16, channels: 3, background: 'orange' } }).png().toBuffer();
+    const blue = await sharp({ create: { width: 32, height: 20, channels: 3, background: 'blue' } }).png().toBuffer();
+    const green = await sharp({ create: { width: 40, height: 24, channels: 3, background: 'green' } }).png().toBuffer();
+    const upload = async (name, bytes) => {
+      const result = await service.request(path, { images: [{ name, mime: 'image/png', base64: bytes.toString('base64') }] });
+      await new Promise(resolve => setTimeout(resolve, 4));
+      return result.items[0];
+    };
+    const first = await upload('同名素材.png', orange);
+    const second = await upload('同名素材.png', blue);
+    const third = await upload('第三张.png', green);
+    assert.deepEqual([first.number, second.number, third.number], [1, 2, 3]);
+    await service.close();
+
+    // Simulate records created before asset numbering existed.
+    const db = new DatabaseSync(join(dataDir, 'studio.sqlite'));
+    db.exec("UPDATE records SET data = json_remove(data, '$.number') WHERE category = 'asset'; DROP TABLE asset_numbers; DROP TABLE asset_sequence;");
+    db.close();
+
+    service = await openService(dataDir, new Set());
+    const ordered = async query => (await service.request(`${path}/gallery?limit=96${query}`)).items;
+    let items = await ordered('&order=oldest');
+    assert.deepEqual(items.map(item => [item.id, item.name, item.number]), [
+      [first.id, '同名素材.png', 1],
+      [second.id, '同名素材.png', 2],
+      [third.id, '第三张.png', 3],
+    ]);
+    const byId = new Map(items.map(item => [item.id, item.number]));
+    for (const query of ['&order=newest', '&order=size', '&kind=image', '&q=' + encodeURIComponent('同名')]) {
+      for (const item of await ordered(query)) assert.equal(item.number, byId.get(item.id), query);
+    }
+
+    const renameResponse = await fetch(service.origin + `${path}/${second.id}/name`, {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '改名素材.jpg' }),
+    });
+    assert.equal(renameResponse.status, 200);
+    const renamed = (await renameResponse.json()).item;
+    assert.equal(renamed.name, '改名素材.png');
+    assert.equal(renamed.id, second.id);
+    assert.equal(renamed.url, second.url);
+    assert.equal(renamed.number, 2);
+    const duplicateResponse = await fetch(service.origin + `${path}/${second.id}/name`, {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '同名素材' }),
+    });
+    assert.equal((await duplicateResponse.json()).item.name, '同名素材.png');
+    assert.equal((await (await fetch(service.origin + `${path}/gallery?q=${encodeURIComponent('同名')}`, { headers })).json()).items
+      .filter(item => item.name === '同名素材.png').length, 2);
+    const original = await fetch(service.origin + renamed.url, { headers });
+    assert.equal(original.status, 200);
+    assert.deepEqual(Buffer.from(await original.arrayBuffer()), blue);
+    const emptyName = await fetch(service.origin + `${path}/${second.id}/name`, {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ' /:*? ' }),
+    });
+    assert.equal(emptyName.status, 400);
+    assert.equal((await emptyName.json()).code, 'DESKTOP_ASSET_NAME');
+    const missingName = await fetch(service.origin + `${path}/missing-id/name`, {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '新名字' }),
+    });
+    assert.equal(missingName.status, 404);
+
+    const deleted = await service.request(`${path}/delete-batch`, { ids: [first.id] });
+    assert.equal(deleted.results[0].ok, true);
+    const fourth = await upload('第四张.png', orange);
+    assert.equal(fourth.number, 4, '删除后的空号不复用，继续递增');
+    const fourthRenamed = await service.request(`${path}/${fourth.id}/name`, { name: '第四张.v2' }, 'PATCH');
+    assert.equal(fourthRenamed.item.name, '第四张.v2.png');
+    assert.equal(fourthRenamed.item.number, 4);
+
+    await service.close();
+    service = await openService(dataDir, new Set());
+    items = await ordered('&order=oldest');
+    assert.deepEqual(items.map(item => [item.id, item.name, item.number]), [
+      [second.id, '同名素材.png', 2],
+      [third.id, '第三张.png', 3],
+      [fourth.id, '第四张.v2.png', 4],
+    ]);
+  } finally {
+    await service?.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
 });

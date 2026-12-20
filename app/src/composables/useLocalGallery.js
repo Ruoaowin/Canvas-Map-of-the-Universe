@@ -238,6 +238,18 @@ export function useLocalGallery() {
     index.value=-1
     if(i>=0) position(i,true)
   }
+  function updateItem(id, patch) {
+    const key=String(id)
+    for(const [p,items] of pages) {
+      const at=items.findIndex(item=>String(item.id)===key)
+      if(at<0) continue
+      const next=items.slice()
+      next[at]={...next[at],...patch}
+      pages.set(p,next)
+      return next[at]
+    }
+    return null
+  }
   function gridKey(e,i) {
     const {columns}=layout.value
     const target={ArrowLeft:i-1,ArrowRight:i+1,ArrowDown:i+columns,ArrowUp:i-columns,Home:0,End:total.value-1}[e.key]
@@ -264,5 +276,5 @@ export function useLocalGallery() {
     cancelAnimationFrame(frame);cancelAnimationFrame(monitor);clearTimeout(settle);clearTimeout(searchTimer)
     for(const id of lru.keys()) release(id)
   })
-  return {viewport,total,loading,error,kind,order,text,query,compact,paused,layout,tiles,images,index,active,current,policy,refresh,scroll,gridKey,navigate,close,selectAll}
+  return {viewport,total,loading,error,kind,order,text,query,compact,paused,layout,tiles,images,index,active,current,policy,refresh,scroll,gridKey,navigate,close,selectAll,updateItem}
 }

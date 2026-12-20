@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import Icon from './DesktopSettingsIcon.vue'
 import { assetUrl, mediaBytes, mediaFormat } from '../utils/galleryBudget.js'
+import { assetNumberLabel } from '../../shared/asset-library.js'
 const props=defineProps({item:{type:Object,required:true},index:Number,total:Number,pageError:String})
 const emit=defineEmits(['close','navigate'])
 const dialog=ref(null), stage=ref(null), image=ref(null), video=ref(null)
@@ -76,7 +77,7 @@ onBeforeUnmount(()=>{video.value?.pause();observer?.disconnect();dialog.value?.c
 <template>
   <dialog ref="dialog" class="local-viewer" aria-label="本地素材查看器" @keydown.stop="key" @keyup.stop @cancel.stop.prevent="close" @click.self="close">
     <header>
-      <div class="title"><strong :title="item.name">{{item.name}}</strong><span>{{index+1}} / {{total}}</span></div>
+      <div class="title"><em class="number">{{assetNumberLabel(item.number)}}</em><strong :title="item.name">{{item.name}}</strong><span>{{index+1}} / {{total}}</span></div>
       <button type="button" class="gallery-locate" :aria-disabled="revealing" @click="reveal" title="在文件夹中选中原始素材"><Icon name="folder"/>定位文件</button>
       <button type="button" title="关闭 · Esc" aria-label="关闭查看器" autofocus @click="close"><Icon name="close"/></button>
     </header>
@@ -110,6 +111,7 @@ onBeforeUnmount(()=>{video.value?.pause();observer?.disconnect();dialog.value?.c
 .local-viewer[open]{display:flex;flex-direction:column}.local-viewer::backdrop{background:#06090fc7}
 header,footer,.title,.zoom-tools,.meta,button{display:flex;align-items:center;gap:10px}
 header,footer{flex-wrap:wrap;padding:12px 18px;background:var(--panel)}.title{flex:1;min-width:0}.title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}.title span,.meta{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.title em.number{font-style:normal;font-size:12px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
 .local-viewer[open] button{min-height:36px;padding:0 9px;justify-content:center;color:var(--ink);background:transparent;border:none;border-radius:10px;font:inherit;cursor:pointer;gap:7px}.local-viewer button:hover:enabled{background:var(--field-hover)}.local-viewer button:disabled,.local-viewer button[aria-disabled=true]{opacity:.4;cursor:default}.local-viewer button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .viewer-body{flex:1;min-height:0;display:grid;grid-template-columns:58px minmax(0,1fr) 58px;align-items:center;grid-template-rows:minmax(0,1fr)}.viewer-body button{justify-self:center;min-height:48px}.viewer-body svg{width:24px;height:24px}
 .stage{position:relative;width:100%;height:100%;overflow:hidden;display:flex;justify-content:center;align-items:center;touch-action:none}.stage.magnified{cursor:grab}.stage.magnified:active{cursor:grabbing}

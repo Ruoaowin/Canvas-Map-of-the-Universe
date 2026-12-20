@@ -13795,7 +13795,18 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
     const threadId = studioCreationThreadId.value || crypto.randomUUID()
     const submission = {
       text, accountOperationText: text,
-      files: files.map(file => ({ file, attachmentId: crypto.randomUUID(), name: file.name, type: canvasMediaMime(file) || file.type })),
+      files: files.map(file => {
+        const fromLibrary = Boolean(file?.fromAssetLibrary || (!file?.file && file?.assetId && file?.url))
+        if (fromLibrary) {
+          return {
+            ...file,
+            attachmentId: crypto.randomUUID(),
+            name: file.name || file.originalName,
+            type: canvasMediaMime(file) || file.type,
+          }
+        }
+        return { file, attachmentId: crypto.randomUUID(), name: file.name, type: canvasMediaMime(file) || file.type }
+      }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
       creation: { mode, modelId, threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
@@ -13819,7 +13830,29 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
       if (video && (mode !== 'video' || model.publicVideoReferences?.includes('video'))) {
         throw new Error('当前协议不支持将本机视频用作参考。')
       }
-      const reference = video ? await uploadChatAttachmentVideo(file) : await uploadChatAttachmentImage(file)
+      const fromLibrary = Boolean(file?.fromAssetLibrary || (!file?.file && file?.assetId && file?.url))
+      const reference = fromLibrary
+        ? (() => {
+            const assetId = String(file.assetId)
+            const url = file.url || `/api/canvas/images/${encodeURIComponent(assetId)}`
+            const mimeType = file.mimeType || canvasMediaMime(file, video) || file.type || (video ? 'video/mp4' : 'image/png')
+            const base = {
+              assetId, url, previewUrl: file.previewUrl || url,
+              name: file.name || file.originalName || (video ? '视频素材' : '图片素材'),
+              type: video ? 'video' : 'image', mimeType,
+            }
+            if (!video) return base
+            const duration = normalizeMediaDuration(file.duration)
+            const sourceStart = Number(file.sourceStart) || 0
+            return {
+              ...base,
+              duration,
+              originalDuration: normalizeMediaDuration(file.originalDuration, duration),
+              sourceStart,
+              sourceEnd: Number(file.sourceEnd) || (sourceStart + duration),
+            }
+          })()
+        : video ? await uploadChatAttachmentVideo(file) : await uploadChatAttachmentImage(file)
       references.push({ ...reference, attachmentId: crypto.randomUUID(), kind: video ? 'video' : 'image', type: reference.mimeType || file.type })
     }
     if (projectId !== activeProjectId.value || !chatMsgs.value.includes(message)) throw new Error('项目已切换，请在目标项目重新提交。')
