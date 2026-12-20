@@ -35,8 +35,10 @@
         <form class="ch-composer" data-ch="composer" @submit.prevent="submit" @dragover="allowChatImageDrop" @drop="onMessageImageDrop">
           <slot v-if="currentMode === 'agent' && activeDraft.params.useHistory" name="agent-image-context" :has-explicit="imageFileCount > 0" />
           <div class="ch-composer-head">
-            <div v-if="attachmentsEnabled" class="ch-attach-wrap">
+            <!-- Keep native Space activation ahead of the window-level canvas shortcut on the home page. -->
+            <div class="ch-attach-wrap" @keyup.space="!conversationTitle && $event.stopPropagation()">
               <button
+                v-if="attachmentsEnabled"
                 type="button"
                 ref="attachTrigger"
                 class="ch-attach"
@@ -51,7 +53,10 @@
               >
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
               </button>
-              <div v-if="attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
+              <span v-else class="ch-attach is-disabled" aria-hidden="true">
+                <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" /></svg>
+              </span>
+              <div v-if="attachmentsEnabled && attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
                 <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
                   <span><strong>本地上传</strong><small>支持 {{ acceptLabel }}，最多 5 个</small></span>
@@ -62,9 +67,6 @@
                 </button>
               </div>
             </div>
-            <span v-else class="ch-attach is-disabled" aria-hidden="true">
-              <svg viewBox="0 0 20 20"><path d="M10 4.5v11M4.5 10h11" /></svg>
-            </span>
             <div v-if="files.length" class="ch-files" aria-label="待发送附件">
               <span v-for="(file, index) in files" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
                 <button type="button" class="ch-file-open" :aria-label="`预览 ${file.name}`" :title="file.fromAssetLibrary ? `来自资产库 · ${assetNumberLabel(file.assetNumber)} · ${file.name}` : file.name" @click="openAttachmentPreview(file)">
@@ -1412,7 +1414,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-home.is-dark .ch-mark { filter: brightness(0) invert(1); opacity: .94; }
 
 .ch-greeting {
-  margin: clamp(10px, 1.8vh, 18px) 0 clamp(20px, 3vh, 34px);
+  margin: clamp(10px, 1.8vh, 18px) 0 clamp(42px, 5.5vh, 50px);
   text-align: center;
   font-size: clamp(24px, 2.6vw, 34px);
   font-weight: 700;
@@ -1496,6 +1498,62 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-attach-menu > button > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .ch-attach-menu strong { font-size: 12.5px; font-weight: 600; }
 .ch-attach-menu small { font-size: 11px; color: var(--ch-muted); }
+
+.ch-home:not(.is-conversation) .ch-composer-head { min-height: 0; }
+/* Keep the menu outside the button's clipping boundary and in the foreground. */
+.ch-home:not(.is-conversation) .ch-attach-wrap {
+  position: absolute;
+  inset-block-start: -37px;
+  inset-inline-start: max(24px, calc(10% - 27px));
+  inset-inline-end: 12px;
+  height: 36px;
+  pointer-events: none;
+}
+.ch-home:not(.is-conversation) .ch-attach {
+  --ch-attach-tint: color-mix(in srgb, var(--ch-card) 86%, var(--ch-text));
+  --ch-attach-mask: 100%;
+  position: relative;
+  place-items: start center;
+  width: 54px;
+  height: 36px;
+  padding-block-start: 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ch-text);
+  pointer-events: auto;
+  isolation: isolate;
+  /* The angled card extends downwards, but paint and pointer hits stop at the composer rim. */
+  clip-path: inset(-10px -9px 0 -9px);
+}
+.ch-home:not(.is-conversation) .ch-attach::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 1px 1px auto;
+  height: 65px;
+  border: 1px solid color-mix(in srgb, var(--ch-text) 28%, transparent);
+  border-radius: 13px;
+  background-color: color-mix(in srgb, var(--ch-attach-tint) var(--ch-attach-mask), transparent);
+  background-image: linear-gradient(150deg, var(--ch-chip-hover), transparent 60%);
+  box-shadow: inset 0 1px 0 var(--ch-chip-hover), 0 4px 12px rgb(0 0 0 / .16);
+  transform: rotate(-9deg);
+  pointer-events: none;
+}
+.ch-home:not(.is-conversation) .ch-attach:hover:not(.is-disabled),
+.ch-home:not(.is-conversation) .ch-attach[aria-expanded='true'] {
+  --ch-attach-tint: color-mix(in srgb, var(--ch-card) 77%, var(--ch-text));
+  background: none;
+}
+.ch-home:not(.is-conversation) .ch-attach svg { width: 20px; height: 20px; stroke-width: 2; }
+.ch-home:not(.is-conversation) .ch-attach:focus-visible { outline-offset: -4px; border-radius: 12px; }
+.ch-home:not(.is-conversation) .ch-attach.is-disabled { pointer-events: none; }
+.ch-home:not(.is-conversation) .ch-attach-menu {
+  left: auto;
+  inset-inline-start: 0;
+  width: min(248px, 100%);
+  pointer-events: auto;
+}
 .ch-files { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-height: 66px; overflow: auto; }
 .ch-file {
   display: inline-flex;
@@ -2003,6 +2061,12 @@ html.theme-glass .ch-home.is-light:not(.is-conversation) .ch-composer {
     html.theme-glass[data-studio-glass-level="通透"] .ch-home:not(.is-conversation) .ch-composer {
       --ch-glass-mask: 42%;
       --ch-glass-radius: 18px;
+    }
+    html.theme-glass:not([data-studio-glass-level="实色"]) .ch-home:not(.is-conversation) .ch-attach {
+      --ch-attach-mask: max(74%, var(--ch-glass-mask));
+    }
+    html.theme-glass:not([data-studio-glass-level="实色"]) .ch-home:not(.is-conversation) .ch-attach::before {
+      backdrop-filter: blur(12px) saturate(1.3);
     }
   }
 }
