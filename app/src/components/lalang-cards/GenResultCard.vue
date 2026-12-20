@@ -1,5 +1,5 @@
 <template>
-  <article class="lc-gen" :class="{ 'is-loading': isLoading }" :aria-busy="isLoading">
+  <article class="lc-gen" :class="{ 'is-loading': isLoading, 'has-reply-images': images.length > 1 }" :aria-busy="isLoading">
     <div v-if="isLoading" class="lc-gen-loading" role="status" aria-live="polite" aria-atomic="true">
       <div class="lc-gen-spinner" aria-hidden="true">
         <i v-for="dot in 12" :key="dot" :style="{ '--dot-index': dot - 1 }"></i>
@@ -18,7 +18,8 @@
       </header>
     </template>
     <p v-if="error" class="lc-gen-error">{{ error }}</p>
-    <div v-if="thumbs.length" class="lc-gen-grid">
+    <ReplyImageResults v-if="images.length" :items="images" :desktop="isDesktopStudio" @open="(item, trigger) => $emit('open', item, trigger)" />
+    <div v-else-if="thumbs.length" class="lc-gen-grid">
       <span v-for="(item, i) in thumbs" :key="item.id || item.url || i" role="button" tabindex="0" @click="$emit('open', item)" @keydown.enter.prevent="$emit('open', item)">
         <img v-if="item.previewUrl || item.url || typeof item === 'string'" :src="item.previewUrl || item.url || item" alt="" />
       </span>
@@ -26,10 +27,16 @@
   </article>
 </template>
 <script>
+import ReplyImageResults from './ReplyImageResults.vue'
+import { replyImageEntry } from '../../utils/reply-image-results.js'
+import { isDesktopStudio } from '../../utils/desktopStudio.js'
+
 const LABELS = { running: '生成中', submitting: '提交中', completed: '已完成', failed: '失败', partial: '部分成功' }
 export default {
   name: 'LalangGenResultCard',
+  components: { ReplyImageResults },
   props: {
+    replyResults: Boolean,
     status: { type: String, default: 'running' },
     error: { type: String, default: '' },
     progress: { type: [Number, String], default: null },
@@ -38,6 +45,11 @@ export default {
   emits: ['open'],
   computed: {
     statusLabel() { return LABELS[this.status] || this.status },
+    isDesktopStudio() { return isDesktopStudio },
+    images() {
+      if (!this.replyResults || !['completed', 'partial'].includes(this.status)) return []
+      return this.thumbs.map((item, index) => replyImageEntry(item, index, [this.statusLabel, '已存入素材库'])).filter(Boolean)
+    },
     isLoading() { return this.status === 'submitting' || this.status === 'running' },
     normalizedProgress() {
       if (this.progress == null || (typeof this.progress === 'string' && !this.progress.trim())) return null
@@ -55,6 +67,7 @@ export default {
   color: var(--ui-text, #172033);
   font-size: var(--ui-font-small, 12px);
 }
+.lc-gen.has-reply-images { max-width: 100%; }
 .lc-gen.is-loading {
   box-sizing: border-box;
   width: min(420px, 100%);

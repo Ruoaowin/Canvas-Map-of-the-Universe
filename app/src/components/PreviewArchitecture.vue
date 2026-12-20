@@ -329,7 +329,10 @@
                 <template v-if="(isLalangReplyActive(message) && message.id === activeChatMessageId) || isChatImageActionCard(message.action) || message.customApiTasks?.length" #cards>
                 <button v-if="isLalangReplyActive(message) && message.id === activeChatMessageId" type="button" class="studio-thread-stop" @click="stopChatGeneration">停止回复</button>
                 <LalangTaskCard v-if="isChatImageActionCard(message.action)" :title="message.action.title || '参考图生成任务'" :status="message.action.status" :mode="message.action.mode || 'edit'" :instruction="message.action.instruction || ''" :error="message.action.error || ''" :inputs="message.action.inputs || []" :busy="chatBusy || updatingChatImageActions.has(message.action.id)" :meta="chatImageActionMeta(message.action)" :billing="chatActionBillingText(message.action)" @preview-error="markChatAttachmentPreviewFailed" @cancel="doChat('取消', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" @confirm="doChat('确认', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" />
-                  <UserCustomApiTaskCard v-for="task in message.customApiTasks || []" :key="task.id" :task="task" :api="api" :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
+                  <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
+                    <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
+                    <UserCustomApiTaskCard v-else :task="group.task" :api="api" :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
+                  </template>
                 </template>
               </LalangAssistantMessage>
             </template>
@@ -337,17 +340,18 @@
           <template #results>
             <section v-if="studioCreationReplies.length" class="studio-creation-results" aria-label="创作结果">
               <article v-for="message in studioCreationReplies" :key="message.id" class="studio-creation-result">
-                 <ExecutionSteps :message="message" :can-locate="hasMessageWorkflow(message)" @locate="locateMessageWorkflow(message)" />
+                <ExecutionSteps :message="message" :streaming="isLalangReplyActive(message)" :can-locate="hasMessageWorkflow(message)" @locate="locateMessageWorkflow(message)" />
                 <ChatMarkdown v-if="message.c" :text="displayChatContent(message.c)" :streaming="message.status === 'streaming'" />
                 <div v-if="isLalangReplyActive(message) && message.id === activeChatMessageId" class="studio-creation-stream">
                   <span v-if="!message.c" role="status">Agent 正在回复…</span>
                   <button type="button" @click="stopChatGeneration">停止回复</button>
                 </div>
                 <p v-if="message.error" role="alert">{{ message.error }}<code v-if="message.errorCode" class="studio-creation-error-code">{{ message.errorCode }}</code></p>
-                <UserCustomApiTaskCard
-                  v-for="task in message.customApiTasks || []" :key="task.id" :task="task" :api="api"
-                  :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)"
-                />
+                <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
+                  <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
+                  <UserCustomApiTaskCard v-else :task="group.task" :api="api"
+                    :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
+                </template>
               </article>
             </section>
           </template>
@@ -1812,7 +1816,10 @@
                   </template>
                   <template #cards>
                     <UserCustomApiCard v-if="m.customApi" :card="m.customApi" :api="api" :is-current="() => customApiMessageIsCurrent(m)" @update="m.customApi=$event;persistChatMessages()" @recharge="doChat('开通自定义 API')" />
-                    <UserCustomApiTaskCard v-for="task in m.customApiTasks||[]" :key="task.id" :ref="el=>el ? pendingChatCards.set(task.id,el) : pendingChatCards.delete(task.id)" :task="task" :api="api" :auto-poll="!m.studioCreationMode" :fixed-parameters="!!m.studioCreationMode && m.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(m)" @update="updateCustomApiTask(m,$event)" />
+                    <template v-for="group in groupReplyTasks(m.customApiTasks)" :key="group.key">
+                      <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
+                      <UserCustomApiTaskCard v-else :ref="el=>el ? pendingChatCards.set(group.task.id,el) : pendingChatCards.delete(group.task.id)" :task="group.task" :api="api" :auto-poll="!m.studioCreationMode" :fixed-parameters="!!m.studioCreationMode && m.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(m)" @update="updateCustomApiTask(m,$event)" />
+                    </template>
                     <AccountActionCard v-if="m.accountCard && visibleChatAccountMessage(m)" :card="m.accountCard" :api="api" :is-current="() => accountCardIsCurrent(m)" @update="updateAccountCard(m, $event)" @changed="refreshAccountCardBalances" />
                     <section v-if="m.balance && visibleChatAccountMessage(m)" class="lc-account-balance" aria-label="账户积分摘要">
                       <div class="account-balance-total"><span>可用总积分</span><strong>{{ m.balance.availableCredits.toLocaleString() }}</strong><button type="button" @click="showChatRecharge">充值</button></div>
@@ -2024,6 +2031,7 @@
                   :error="generationErrorText(m.generation)"
                   :progress="m.generation.progress"
                   :thumbs="m.generation.results || []"
+                  reply-results
                   @open="openChatGenResult"
                 />
                 <section v-if="m.syncedCard" class="studio-synced-history">
@@ -2995,6 +3003,8 @@ import { aiEditFunctionKey as editFunctionKey, availableAiEditModels, selectAiEd
 import { restoreChatAttachments, buildChatImageMentionBindings } from '../utils/chatAttachments.js'
 import {lastMediaTurn, confirmsMedia, threadPrefix, recentMediaTasks} from '../../shared/chat-continuation.js'
 import UserCustomApiTaskCard from './lalang-cards/UserCustomApiTaskCard.vue'
+import ReplyImageResults from './lalang-cards/ReplyImageResults.vue'
+import { groupReplyTasks } from '../utils/reply-image-results.js'
 import { accountCardIntent } from '../utils/account-cards.js'
 import LalangGenResultCard from './lalang-cards/GenResultCard.vue'
 import LalangVideoAnalysisCard from './lalang-cards/VideoAnalysisCard.vue'
@@ -19968,17 +19978,19 @@ function setViewerLayer(index) {
   if (svg && Number.isInteger(index) && index >= -1 && index < svg.labels.length) svg.index = index
 }
 /** 打开聊天生成结果大图（复用 viewer 缩放/拖拽/下载 + 局部编辑框选） */
-function openChatGenResult(result) {
-  const url = String(result?.previewUrl || result?.url || '')
+function openChatGenResult(result, trigger) {
+  const url = String(result?.previewUrl || result?.url || result?.originalUrl || '')
   if (!url) return
   resetViewerState()
   viewerChatSource.value = {
     assetId: String(result?.assetId || extractStoredImageId(url) || extractStoredImageId(result) || ''),
-    url: String(result?.url || url),
+    url: String(result?.originalUrl || result?.url || url),
     previewUrl: url,
     name: String(result?.name || result?._filename || '生成结果'),
   }
+  viewerLibraryReturnFocus = trigger || null
   viewerImg.value = url; viewerZoom.value = 100; viewerX.value = 0; viewerY.value = 0; showViewer.value = true
+  if (trigger) nextTick(() => viewerOverlayRef.value?.focus({ preventScroll: true }))
 }
 let chatViewerRequest = 0
 const messageViewer = ref(null)

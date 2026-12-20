@@ -1,9 +1,21 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { taskExecutionRows } from '../../utils/chat-workflow.js'
-const props = defineProps({ message: { type: Object, required: true }, canLocate: Boolean })
+import { replyToolsDefaultCollapsed, setReplyToolsDefaultCollapsed, shouldShowReplyTools } from '../../utils/reply-tool-disclosure.js'
+const props = defineProps({ message: { type: Object, required: true }, streaming: Boolean, canLocate: Boolean })
 defineEmits(['locate'])
 const steps = computed(() => taskExecutionRows(props.message))
+const active = computed(() => props.streaming || steps.value.some(step => ['running', 'queued', 'confirmation_required'].includes(step.status)))
+const manualOpen = ref(null)
+const groupId = `reply-tools-${useId()}`
+const trigger = ref(null)
+const panel = ref(null)
+const open = computed(() => shouldShowReplyTools(active.value, manualOpen.value, replyToolsDefaultCollapsed.value))
+const issues = computed(() => steps.value.filter(step => ['failed', 'partial', 'cancelled', 'interrupted'].includes(step.status)))
+watch(() => props.message.id, () => { manualOpen.value = null })
+watch(open, shown => {
+  if (!shown && panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
+}, { flush: 'pre' })
 function toggleStep(event) {
   const detail = event.currentTarget.parentElement
   detail.open = !detail.open
@@ -13,6 +25,21 @@ const labels = { queued: '排队中', running: '进行中', confirmation_require
 
 <template>
   <section v-if="steps.length" class="execution-steps" aria-label="任务编排">
+    <div v-show="!active" class="tools-header">
+      <button :id="`${groupId}-trigger`" ref="trigger" class="tools-trigger" type="button" :aria-expanded="open" :aria-controls="groupId" @click="manualOpen = !open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>
+        <span>工具调用</span><span class="tools-count">{{ steps.length }} 项</span>
+        <svg class="tools-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <label class="tools-preference" title="默认折叠已完成回复的工具调用，不更改手动展开或收起的回复">
+        <input type="checkbox" :checked="replyToolsDefaultCollapsed" aria-label="默认折叠工具调用" @change="setReplyToolsDefaultCollapsed($event.target.checked)" />
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 8 2.5 2.5L12 5"/></svg>
+      </label>
+    </div>
+    <ul v-if="!open && issues.length" class="tools-issues" aria-label="工具调用异常">
+      <li v-for="step in issues" :key="step.id"><strong>{{ step.title }} · {{ labels[step.status] }}</strong><span v-if="step.detail">：{{ step.detail }}</span></li>
+    </ul>
+    <div v-show="open" :id="groupId" ref="panel" class="tools-panel" role="group" :aria-labelledby="active ? undefined : `${groupId}-trigger`" :aria-label="active ? '进行中的工具调用' : undefined">
     <details v-for="step in steps" :key="step.id" class="execution-step">
       <summary @keydown.enter.stop.prevent="toggleStep" @keydown.space.stop.prevent="toggleStep">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>
@@ -27,6 +54,7 @@ const labels = { queued: '排队中', running: '进行中', confirmation_require
         <button v-if="(step.id === 'plan' || step.id.endsWith(':draft')) && canLocate" type="button" @click="$emit('locate')">查看画布节点</button>
       </div>
     </details>
+    </div>
   </section>
 </template>
 
@@ -46,4 +74,20 @@ svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:
 .step-detail{display:grid;justify-items:start;gap:8px;padding:0 12px 12px;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 button{font:inherit;min-height:28px;padding:0 8px;color:inherit;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:6px;background:transparent;cursor:pointer}
 button:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.tools-header,.tools-panel{min-width:0}
+.tools-header{display:flex;align-items:center;gap:5px}
+.tools-panel{display:grid;gap:8px}
+.tools-trigger{display:inline-flex;align-items:center;gap:6px;min-height:36px;min-width:0;padding:5px 9px;font-size:13px;font-weight:650}
+.tools-count{font-size:11px;font-weight:400;color:var(--ui-muted,currentColor);white-space:nowrap}
+.tools-chevron{width:13px;height:13px}
+.tools-trigger[aria-expanded='true'] .tools-chevron{transform:rotate(180deg)}
+.tools-preference{display:grid;place-items:center;position:relative;flex:none;width:36px;height:36px;cursor:pointer}
+.tools-preference input{appearance:none;position:absolute;inset:0;width:100%;height:100%;margin:0;border-radius:6px;cursor:pointer}
+.tools-preference input:focus-visible{outline:2px solid var(--ui-action,#568df4);outline-offset:1px}
+.tools-preference svg{width:19px;height:19px;border:1px solid var(--ui-muted,currentColor);border-radius:50%;pointer-events:none}
+.tools-preference svg path{visibility:hidden}
+.tools-preference input:checked + svg{border-color:var(--ui-action,currentColor);color:var(--ui-action,currentColor);background:color-mix(in srgb,currentColor 9%,transparent)}
+.tools-preference input:checked + svg path{visibility:visible}
+.tools-preference:hover svg{border-color:var(--ui-action,currentColor)}
+.tools-issues{margin:0;padding-inline-start:23px;color:var(--ui-danger,currentColor);font-size:12px;overflow-wrap:anywhere}
 </style>
