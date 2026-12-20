@@ -45,6 +45,31 @@ describe('shared node control chrome', () => {
   })
 })
 
+describe('historical image capsules', () => {
+  const viewportRect = { width: 1120, height: 700 }
+  const capsuleInsets = { left: 72, right: 40, top: 64 }
+
+  it('centers independent top and bottom rows even when the node is narrower than either', () => {
+    const anchorRect = { left: 530, top: 240, right: 570, bottom: 270 }
+    const place = (toolbarWidth, preferTop) => resolveCanvasToolbarPosition({
+      viewportRect, anchorRect, capsuleInsets, toolbarWidth, toolbarHeight: 120, preferTop,
+    })
+    expect(place(905, true)).toEqual({ left: 550, top: 108, placement: 'top' })
+    expect(place(725, false)).toEqual({ left: 550, top: 282, placement: 'bottom' })
+  })
+
+  it('slides full-width rows into reach at the edges without changing their size', () => {
+    const place = (anchorRect, preferTop = true, toolbarWidth = 905) => resolveCanvasToolbarPosition({
+      viewportRect, anchorRect, capsuleInsets, toolbarWidth, toolbarHeight: 120, preferTop,
+    })
+    expect(place({ left: -18, right: 42, top: 270, bottom: 320 }).left - 452.5).toBe(72)
+    expect(place({ left: 1080, right: 1140, top: 270, bottom: 320 }).left + 452.5).toBe(1080)
+    expect(place({ left: 470, right: 530, top: -40, bottom: 25 }).top).toBe(64)
+    expect(place({ left: 470, right: 530, top: 640, bottom: 710 }, false)).toMatchObject({ top: 480, placement: 'viewport' })
+    expect(place({ left: 1080, right: 1140, top: 270, bottom: 320 }, true, 1040).left + 520).toBe(1120)
+  })
+})
+
 describe('canvas image tool panel placement', () => {
   const rect = (left, top, right, bottom) => ({ left, top, right, bottom })
   const desktop = { viewportWidth: 1120, viewportHeight: 715, formHeight: 416 }

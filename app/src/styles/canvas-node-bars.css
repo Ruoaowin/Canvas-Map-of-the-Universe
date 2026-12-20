@@ -191,8 +191,18 @@
 .wc-toolbar-float.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
 .wc-toolbar-float.show > .canvas-node-bar { pointer-events: auto; }
 
-/* Screen-space avoidance adds a reversible offset, never a scale. */
-.infinite-cv[data-control-scale-custom] :is(.canvas-frame-ui, .canvas-tool-panel, .wc-toolbar-float, .canvas-multi-bar-anchor, .canvas-world .canvas-node-bar--embedded, .workflow-prompt-actions) {
+/* The historical image strips are separate, intrinsic-width rows. The
+   viewport anchor is positioned independently of the row's layout zoom. */
+.wc-toolbar-float.node-capsule-anchor { max-width: none; }
+.node-capsule-anchor > .canvas-node-bar {
+  max-inline-size: none;
+  flex-wrap: nowrap;
+}
+.node-capsule-anchor > .canvas-node-bar > * { flex-shrink: 0; }
+
+/* Screen-space avoidance adds a reversible offset, never a scale. Image
+   capsules use their own viewport positioning and stay with their node. */
+.infinite-cv[data-control-scale-custom] :is(.canvas-frame-ui, .canvas-tool-panel:not(.node-capsule-anchor), .wc-toolbar-float:not(.node-capsule-anchor), .canvas-multi-bar-anchor, .canvas-world .canvas-node-bar--embedded, .workflow-prompt-actions) {
   translate: var(--canvas-control-shift, none);
 }
 /* If no nearby lane exists, retain size and expose an occluded inline strip
@@ -204,6 +214,11 @@
    The viewport-space wrappers are already at their original 1× baseline. */
 :where(.desktop-canvas-shell .infinite-cv) :is(.wc-toolbar-float > .canvas-node-bar, .canvas-tool-panel > .canvas-node-bar) {
   zoom: var(--canvas-control-minimum, 1);
+}
+/* The historical minimum and normal size are both the 1× viewport row,
+   independent of canvas zoom. The preference raises only the minimum. */
+.desktop-canvas-shell .node-capsule-anchor > .canvas-node-bar {
+  zoom: max(1, var(--canvas-control-minimum, 1));
 }
 /* Embedded bars inherit the world transform. Their original 1× geometry is
    the reference for a larger floor; 1× preference leaves legacy sizing intact. */

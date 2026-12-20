@@ -7,42 +7,54 @@ export function resolveCanvasToolbarPosition({
   edgePadding = 16,
   bottomInset = 100,
   preferTop = false,
+  // Natural-width capsules can slide away from fixed canvas chrome, but never shrink.
+  capsuleInsets,
 } = {}) {
   const viewportWidth = Math.max(1, Number(viewportRect?.width) || 1)
   const viewportHeight = Math.max(1, Number(viewportRect?.height) || 1)
   const viewportLeft = Number(viewportRect?.left) || 0
   const viewportTop = Number(viewportRect?.top) || 0
-  const width = Math.min(Math.max(1, Number(toolbarWidth) || 360), Math.max(1, viewportWidth - edgePadding * 2))
+  const naturalWidth = Math.max(1, Number(toolbarWidth) || 360)
+  const width = capsuleInsets ? naturalWidth : Math.min(naturalWidth, Math.max(1, viewportWidth - edgePadding * 2))
   const height = Math.max(1, Number(toolbarHeight) || 46)
-  const safeBottom = Math.max(edgePadding, viewportHeight - Math.max(0, Number(bottomInset) || 0))
+  const safeTop = capsuleInsets?.top ?? edgePadding
+  const safeBottom = Math.max(safeTop, viewportHeight - Math.max(0, Number(bottomInset) || 0))
 
-  const anchorLeft = Number(anchorRect?.left) || viewportLeft
-  const anchorTop = Number(anchorRect?.top) || viewportTop
-  const anchorRight = Number(anchorRect?.right) || anchorLeft
-  const anchorBottom = Number(anchorRect?.bottom) || anchorTop
+  const anchorLeft = Number(anchorRect?.left ?? viewportLeft)
+  const anchorTop = Number(anchorRect?.top ?? viewportTop)
+  const anchorRight = Number(anchorRect?.right ?? anchorLeft)
+  const anchorBottom = Number(anchorRect?.bottom ?? anchorTop)
 
-  const minLeft = edgePadding + width / 2
-  const maxLeft = Math.max(minLeft, viewportWidth - edgePadding - width / 2)
   const centeredLeft = (anchorLeft + anchorRight) / 2 - viewportLeft
-  const left = Math.min(Math.max(centeredLeft, minLeft), maxLeft)
+  const leftPad = capsuleInsets?.left ?? edgePadding
+  const rightPad = capsuleInsets?.right ?? edgePadding
+  const minLeft = leftPad + width / 2
+  const maxLeft = viewportWidth - rightPad - width / 2
+  const left = capsuleInsets && maxLeft < minLeft
+    ? Math.min(Math.max(centeredLeft, width / 2), Math.max(width / 2, viewportWidth - width / 2))
+    : Math.min(Math.max(centeredLeft, minLeft), Math.max(minLeft, maxLeft))
 
   const belowTop = anchorBottom - viewportTop + gap
   const aboveTop = anchorTop - viewportTop - gap - height
-  const clampedPreferredTop = Math.max(edgePadding, aboveTop)
+  const clampedPreferredTop = Math.max(safeTop, aboveTop)
   const preferredTopFits = clampedPreferredTop + height <= anchorTop - viewportTop
   let top
   let placement
-  if (preferTop && preferredTopFits) {
+  if (capsuleInsets) {
+    const preferred = preferTop ? aboveTop : belowTop
+    top = Math.min(Math.max(preferred, safeTop), Math.max(safeTop, safeBottom - height))
+    placement = top === preferred ? (preferTop ? 'top' : 'bottom') : 'viewport'
+  } else if (preferTop && preferredTopFits) {
     top = clampedPreferredTop
     placement = 'top'
   } else if (belowTop + height <= safeBottom) {
     top = belowTop
     placement = 'bottom'
-  } else if (aboveTop >= edgePadding) {
+  } else if (aboveTop >= safeTop) {
     top = aboveTop
     placement = 'top'
   } else {
-    top = Math.min(Math.max(belowTop, edgePadding), Math.max(edgePadding, safeBottom - height))
+    top = Math.min(Math.max(belowTop, safeTop), Math.max(safeTop, safeBottom - height))
     placement = 'viewport'
   }
 

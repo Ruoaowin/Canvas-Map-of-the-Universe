@@ -381,12 +381,11 @@
             id="grid-result-zone"
             ref="canvasViewport"
             :style="canvasControlScaleStyle"
-            :data-control-scale-custom="canvasControlScaleStyle ? '' : undefined"
-            :data-control-access="canvasControlScaleStyle ? '' : undefined"
+            :data-control-scale-custom="hasCustomCanvasControlScale ? '' : undefined"
             tabindex="0"
             :class="{ 'is-panning': canvasPanning, 'is-space': canvasSpaceDown, 'is-marquee': !!canvasMarquee, 'is-drop-target': canvasDropActive, 'is-canvas-motion': canvasMotionActive, 'show-prompt-info': promptInfoPinned, 'node-tips-dismissed': nodeTipsDismissed }"
             @pointerover="restoreNodeTooltip"
-            @focusin="restoreNodeTooltip(); onCanvasAccessFocus($event)"
+            @focusin="restoreNodeTooltip"
             @pointerdown.capture="onCanvasPointerDownCapture"
             @pointerdown="onCanvasPointerDown"
             @pointermove="onCanvasPointerMove"
@@ -401,37 +400,6 @@
             @dragleave="onCanvasDragLeave"
             @drop.prevent="onCanvasDrop"
           >
-            <div v-show="canvasControlScaleStyle" class="canvas-access" :style="canvasAccessStyle"
-              @pointerdown.stop @pointerup.stop @dblclick.stop @contextmenu.stop.prevent @wheel.stop @keydown="onCanvasAccessKeydown">
-              <button ref="canvasAccessToggle" type="button" class="canvas-access-toggle"
-                aria-controls="canvas-control-access" :aria-expanded="canvasAccessOpen" @click="toggleCanvasAccess"
-                @keydown.enter.stop.prevent="!$event.repeat && toggleCanvasAccess()" @keydown.space.stop.prevent @keyup.space.stop.prevent="toggleCanvasAccess">
-                {{ canvasAccessOpen ? '收起画布工具' : '展开画布工具' }}
-              </button>
-              <section id="canvas-control-access" v-show="canvasAccessOpen" class="canvas-access-panel" aria-label="画布工具">
-                <div v-show="canvasAccessFrame" class="canvas-access-frame-section">
-                  <label class="canvas-access-title">
-                    <span>画板操作</span>
-                    <select v-if="canvasFrames.length > 1" v-model="canvasAccessFrameChoice" aria-label="选择画板">
-                      <option v-for="frame in canvasFrames" :key="frame.id" :value="frame.id">{{ frame.title || '未命名画板' }}</option>
-                    </select>
-                  </label>
-                  <div id="canvas-access-frame" class="canvas-access-scroll canvas-access-frame" tabindex="0" aria-label="画板操作，可滚动"></div>
-                </div>
-                <div class="canvas-access-nav">
-                  <button type="button" :aria-pressed="!canvasAccessFormShown" @click="showCanvasAccessForm = false">
-                    {{ showCanvasMultiBar ? (selectedCanvasGroup ? '分组操作' : '多选操作') : '节点操作' }}
-                  </button>
-                  <button v-if="activeToolId" type="button" :aria-pressed="canvasAccessFormShown" @click="showCanvasAccessForm = true">{{ activeToolLabel }}参数</button>
-                </div>
-                <div v-show="!canvasAccessFormShown" class="canvas-access-scroll canvas-access-node" :data-access-owner="canvasAccessOwner" tabindex="0" aria-label="所选节点操作，可滚动">
-                  <div id="canvas-access-priority" class="canvas-access-rows"></div>
-                  <div id="canvas-access-node" class="canvas-access-rows"></div>
-                  <p v-if="!canvasAccessOwner && !showCanvasMultiBar">选择画布上的节点查看工具。</p>
-                </div>
-                <div v-show="canvasAccessFormShown" id="canvas-access-form" class="canvas-access-scroll canvas-access-form" tabindex="0" aria-label="图片工具参数，可滚动"></div>
-              </section>
-            </div>
             <CanvasHintBackground
               :show-hint="showCanvasEmptyHint"
               :drag-active="canvasDropActive"
@@ -504,8 +472,7 @@
                 :style="canvasFrameStyle(frame)"
                 :data-frame-id="frame.id"
               >
-                <Teleport defer to="#canvas-access-frame" :disabled="!canvasAccessOwnsFrame(frame)">
-                <div class="canvas-frame-ui" :style="canvasAccessOwnsFrame(frame) ? undefined : canvasFrameUiStyle(frame)">
+                <div class="canvas-frame-ui" :style="canvasFrameUiStyle(frame)">
                   <CanvasNodeBar class="canvas-frame-head" kind="frame" label="画板操作" @pointerdown.stop="onFramePointerDown($event, frame, 'move')">
                     <input
                       v-model="frame.title"
@@ -545,7 +512,6 @@
                     <CanvasNodeAction label="切换导出倍率" :detail="`当前 ${frameExportScale(frame)}×`" size="label" @click.stop="toggleFrameExportScale(frame)">{{ frameExportScale(frame) }}×</CanvasNodeAction>
                   </CanvasNodeBar>
                 </div>
-                </Teleport>
                 <svg
                   class="canvas-frame-drawing"
                   :class="{ active: isFrameDrawing(frame.id) }"
@@ -603,9 +569,9 @@
                 }"
                 :data-card-id="c.id"
                 :data-workflow-kind="c.workflowKind"
-                :tabindex="canvasControlScaleStyle ? 0 : undefined"
-                :aria-label="canvasControlScaleStyle ? canvasAccessCardLabel(c) : undefined"
-                @keydown.self="onCanvasAccessCardKeydown($event, c)"
+                :tabindex="hasCustomCanvasControlScale ? 0 : undefined"
+                :aria-label="hasCustomCanvasControlScale ? canvasCardKeyboardLabel(c) : undefined"
+                @keydown.self="onCanvasNodeControlsKeydown($event, c)"
                 :style="cardCanvasStyle(c)"
                 @pointerdown.stop="onCardPointerDown($event, c)"
                 @dblclick.stop="handleCanvasCardDoubleClick(c)"
@@ -635,15 +601,12 @@
                       <span><small>输出参数</small><b>{{ c.resolution || '2K' }} · {{ seedreamUiOperation(c) === 'compose' ? seedreamComposeRatio(c) : (c.r || c.ratio || '1:1') }}</b></span>
                     </div>
                     <p class="seedream-operation-hint">多图融合、单图编辑和双图参照编辑统一在下方工作区完成。</p>
-                    <CanvasControlSlot :move="canvasAccessOwns(c)">
                     <CanvasNodeBar kind="edit-open" label="交互编辑入口" class="canvas-node-bar--embedded" @pointerdown.stop>
                       <CanvasNodeAction icon="edit" size="label" tone="primary" :label="seedreamOperationBusy(c) ? '处理中…' : (c._fusionActionId ? '查看共享画板' : '打开交互编辑')" :disabled="seedreamOperationBusy(c)" @click.stop="c._fusionActionId ? focusChatFusionWorkspace({ id: c._fusionActionId, workspace: { frameId: c._seedreamFrameId } }) : openSeedreamOperationEditor(c)">{{ seedreamOperationBusy(c) ? '处理中…' : (c._fusionActionId ? '查看共享画板' : '打开交互编辑') }}</CanvasNodeAction>
                     </CanvasNodeBar>
-                    </CanvasControlSlot>
                     <p v-if="c.error" class="seedream-operation-error">{{ normalizeGenerationFailureMessage(c.error) }}</p>
                   </div>
                   <div v-else class="media-edit-host-preview"><img :src="c.url" alt="当前媒体" draggable="false" /><span>当前媒体 · 编辑结果将回写此节点</span></div>
-                  <CanvasControlSlot :move="canvasAccessOwns(c)">
                    <div v-if="aiEditOperationCardId === c.id" class="seedream-edit-addon" @pointerdown.stop>
                     <div class="seedream-edit-addon-head">
                       <div>
@@ -779,7 +742,6 @@
                       <CanvasNodeAction v-else icon="sparkles" tone="primary" :label="aiEditBusy ? '编辑中…' : (isMediaEditHostCard(c) ? '精修并覆盖媒体' : '生成新节点')" :disabled="!aiEditModelReady || aiEditBusy || !aiEditPrompt.trim() || (aiEditWorkspaceMode === 'dual' && aiEditImageRefs.length < 2) || (aiEditMode === 'bbox' && !aiEditAllSelectionsValid)" @click.stop="doAiLocalEdit" />
                     </CanvasNodeBar>
                   </div>
-                  </CanvasControlSlot>
                 </template>
                 <template v-else-if="isCanvasImportToolCard(c)">
                   <div class="canvas-import-tool-body">
@@ -796,40 +758,34 @@
                     <p v-if="c.regionProgress && Number(c.regionProgress.total) > 0 && importToolRunning(c)" class="cit-region">已处理 {{ Number(c.regionProgress.processed) || 0 }} / {{ Number(c.regionProgress.total) || 0 }} 个区域</p>
                     <p v-if="c.error" class="cit-error">{{ c.error }}</p>
                     <p v-if="canvasImportToolErrorMessage" class="cit-error">{{ canvasImportToolErrorMessage }}</p>
-                    <CanvasControlSlot v-if="importToolRunning(c)" :move="canvasAccessOwns(c)">
+                    <template v-if="importToolRunning(c)">
                     <CanvasNodeBar kind="import-cancel" label="图片拆解任务" class="canvas-node-bar--embedded" @pointerdown.stop>
                       <CanvasNodeAction icon="close" label="取消拆解" tone="danger" @click.stop="cancelCanvasImportTool(c)" />
                     </CanvasNodeBar>
-                    </CanvasControlSlot>
+                    </template>
                     <div v-else class="cit-single" @pointerdown.stop>
                       <img v-if="canvasImportToolInbound(c).length" class="cit-single-thumb" :src="canvasImportToolInbound(c)[0].url" alt="" />
                       <div class="cit-single-main">
                         <span class="cit-single-label">{{ canvasImportToolInbound(c).length ? '拆解输入' : canvasImportToolSelectedMedia(c).length ? '已选媒体' : '选择输入图片' }}</span>
-                        <CanvasControlSlot :move="canvasAccessOwns(c)">
                         <CanvasNodeBar kind="import-input" label="图片拆解输入" class="canvas-node-bar--embedded">
                           <CanvasNodeAction v-if="canvasImportToolInbound(c).length || canvasImportToolSelectedMedia(c).length" icon="grid-cut" tone="primary" :label="canvasImportToolInbound(c).length ? '开始拆解' : '连接并拆解'" :disabled="(canvasImportToolInbound(c).length || canvasImportToolSelectedMedia(c).length) > 1" @click.stop="runImportFromSelectedMedia(c)" />
                           <CanvasNodeAction icon="upload" :label="canvasImportToolInbound(c).length ? '更换图片' : canvasImportToolSelectedMedia(c).length ? '上传其他图片' : '上传图片'" @click.stop="pickCanvasImportToolFile(c)" />
                         </CanvasNodeBar>
-                        </CanvasControlSlot>
                       </div>
                     </div>
-                    <CanvasControlSlot :move="canvasAccessOwns(c)">
                     <CanvasNodeBar v-if="!importToolRunning(c)" kind="import-source" label="其他拆解来源" class="canvas-node-bar--embedded" @pointerdown.stop>
                       <CanvasNodeAction icon="globe" label="网页素材" @click.stop="requestImportPageAssets(c)" />
                       <CanvasNodeAction icon="frame" label="区域截图兜底" @click.stop="requestImportRegionScreenshot(c)" />
                     </CanvasNodeBar>
-                    </CanvasControlSlot>
                     <div v-if="c.resultCardIds?.length" class="cit-result" @pointerdown.stop>
                       <span>已拆解 {{ c.resultCardIds.length }} 个节点</span>
                       <small class="cit-result-note">按完整语义对象裁出矩形区域；透明主体请先选中结果再抠图</small>
-                      <CanvasControlSlot :move="canvasAccessOwns(c)">
                       <CanvasNodeBar kind="import-results" label="拆解结果操作" class="canvas-node-bar--embedded">
                         <CanvasNodeAction icon="check" label="选中结果" @click.stop="selectCanvasImportResults(c)" />
                         <CanvasNodeAction icon="wand" label="抠图" :disabled="!canvasImportMattingTargets(c).length" @click.stop="canvasImportToolMatting(c)" />
                         <CanvasNodeAction icon="image" label="背景补齐" :disabled="!canvasImportBgCompleteCandidates(c).length" @click.stop="canvasImportToolBgComplete(c)" />
                         <CanvasNodeAction icon="download" label="导出切图包" @click.stop="canvasImportToolExport(c)" />
                       </CanvasNodeBar>
-                      </CanvasControlSlot>
                     </div>
                     <div v-if="canvasImportMattingPending && canvasImportMattingPending.toolId === c.id" class="cit-matting" @pointerdown.stop>
                       <div class="cit-matting-head">
@@ -837,12 +793,10 @@
                         <span class="cit-matting-meta">{{ canvasImportMattingPending.modelLabel }} · {{ canvasImportMattingPending.count }} 张 · 预计 {{ canvasImportMattingPending.estimatedCredits || 0 }} 积分</span>
                       </div>
                       <p class="cit-matting-note">将调用 SAM3 语义分割，为选中结果生成透明 PNG；原结果不会被覆盖。</p>
-                      <CanvasControlSlot :move="canvasAccessOwns(c)">
                       <CanvasNodeBar kind="import-matting" label="确认抠图操作" class="canvas-node-bar--embedded">
                         <CanvasNodeAction icon="close" label="取消抠图" :disabled="canvasImportMattingPending.busy" @click.stop="canvasImportToolMattingCancel" />
                         <CanvasNodeAction icon="check" tone="primary" :label="canvasImportMattingPending.busy ? '抠图中…' : '确认抠图'" :disabled="canvasImportMattingPending.busy" @click.stop="canvasImportToolMattingConfirm(c)" />
                       </CanvasNodeBar>
-                      </CanvasControlSlot>
                     </div>
                   </div>
                 </template>
@@ -863,12 +817,10 @@
                         <strong>AI 描述失败</strong>
                         <span>{{ c.error || '未能生成描述，请重试' }}</span>
                         <small>任务没有继续扣费，可检查素材后重新提交</small>
-                        <CanvasControlSlot :move="canvasAccessOwns(c)">
                         <CanvasNodeBar kind="description-retry" label="AI 描述失败操作" class="canvas-node-bar--embedded" @pointerdown.stop>
                           <CanvasNodeAction icon="trash" label="删除描述节点" tone="danger" @click.stop="removeCard(c.id)" />
                           <CanvasNodeAction icon="refresh" label="重新描述" tone="primary" :disabled="!mediaDescriptionTaskSource(c) || isMediaDescriptionBusy(mediaDescriptionTaskSourceId(c))" @click.stop="retryMediaDescriptionTask(c)" />
                         </CanvasNodeBar>
-                        </CanvasControlSlot>
                       </div>
                     </div>
                     <template v-else>
@@ -967,7 +919,6 @@
                         <div v-else class="prompt-mention-empty">{{ isVideoPromptCard(c) ? '先连接图片或视频到此提示词卡' : '先将图片连接到此提示词卡' }}</div>
                       </div>
                     </div>
-                    <CanvasControlSlot priority :move="canvasAccessOwns(c)">
                     <div v-if="c.workflowKind === 'image_prompt'" class="workflow-prompt-actions" @pointerdown.stop @dblclick.stop>
                       <button type="button" class="workflow-settings" :title="promptCardParamsSummary(c)" aria-label="图像生成参数" aria-haspopup="dialog" :aria-expanded="activeCardId === c.id && promptParamsOpen" @click.stop="openWorkflowSettings(c, $event.currentTarget)">
                         <svg aria-hidden="true"><use href="#wc-icon-sliders" /></svg>
@@ -977,7 +928,6 @@
                         <svg aria-hidden="true"><use href="#wc-icon-sparkles" /></svg>{{ workflowGenerating(c) ? '生成中…' : '生成图片' }}
                       </button>
                     </div>
-                    </CanvasControlSlot>
                     </template>
                   </div>
                 </template>
@@ -996,7 +946,6 @@
                       @input="onInfoCardField(c, 'infoTitle', $event)"
                       @pointerdown.stop
                     />
-                    <CanvasControlSlot :move="canvasAccessOwns(c)">
                     <div
                       class="info-card-editor"
                       :data-access-info="c.id"
@@ -1064,7 +1013,7 @@
                         <CanvasNodeAction icon="image" size="label" tone="primary" label="转为图生图工作流" detail="保留原说明，另建可运行的节点" @click.stop="convertPatternWorkflow(c)">转为图生图工作流</CanvasNodeAction>
                       </CanvasNodeBar>
                       <CanvasNodeBar v-else kind="info-fields" label="信息字段操作" class="canvas-node-bar--embedded info-fields-bar">
-                        <CanvasNodeAction icon="plus" label="添加字段" detail="也可以输入 @" size="label" :aria-expanded="isInfoFieldMenuOpen(c)" @mousedown.prevent @click.stop="openInfoFieldMenu(c); focusAccessInfoOptions(c)">添加字段</CanvasNodeAction>
+                        <CanvasNodeAction icon="plus" label="添加字段" detail="也可以输入 @" size="label" :aria-expanded="isInfoFieldMenuOpen(c)" @mousedown.prevent @click.stop="openInfoFieldMenu(c)">添加字段</CanvasNodeAction>
                         <span v-if="c.infoFields && c.infoFields.length" class="node-bar-count">{{ c.infoFields.length }} 项</span>
                       </CanvasNodeBar>
                       <div
@@ -1089,7 +1038,6 @@
                         <div v-else class="info-field-menu-empty">选择“自定义”创建该字段</div>
                       </div>
                     </div>
-                    </CanvasControlSlot>
                     <div class="info-card-foot">
                       <span class="info-card-foot-dot"></span>
                       <span>{{ legacyPatternInputs.has(c.id) ? '保留原有说明卡' : '字段与正文会加入已连接的提示词' }}</span>
@@ -1126,11 +1074,9 @@
                       <span class="canvas-blank-upload-icon"><svg aria-hidden="true"><use href="#wc-icon-upload" /></svg></span>
                       <strong>待上传媒体</strong>
                       <small v-if="c.error">{{ c.error }}</small>
-                      <CanvasControlSlot priority :move="canvasAccessOwns(c)">
                       <CanvasNodeBar kind="upload-inline" label="媒体待上传" class="canvas-node-bar--embedded" @pointerdown.stop>
                         <CanvasNodeAction icon="upload" label="上传媒体" size="label" tone="primary" @click.stop="openBlankCanvasUpload(c)">上传媒体</CanvasNodeAction>
                       </CanvasNodeBar>
-                      </CanvasControlSlot>
                     </div>
                   </div>
                 </template>
@@ -1159,11 +1105,9 @@
                     @ended="stopVideoWindowPlayback(c.id)"
                     @error="onCanvasCardVideoError(c)"
                   ></video>
-                  <CanvasControlSlot priority :move="canvasAccessOwns(c)">
                   <CanvasNodeBar v-if="c.url && !c._mediaBroken && !isVideoWindowPlaying(c.id)" kind="video-playback" label="视频窗口播放" class="canvas-node-bar--embedded video-playback-bar" @pointerdown.stop>
                     <CanvasNodeAction icon="play" label="窗口播放" detail="在画布节点内播放" tone="primary" @click.stop="playVideoInWindow(c)" />
                   </CanvasNodeBar>
-                  </CanvasControlSlot>
                   <div class="wc-preview canvas-video-fallback" v-if="!c.url || c._mediaBroken">
                     <div v-if="c.loading" class="wc-loading-wrap"><DotMatrixLoader :color="canvasLoadingDotColor" :cellSize="10" :gap="2" :dotSize="3" /></div>
                     <div v-else class="wc-err">
@@ -1250,14 +1194,13 @@
                 ></button>
               </div>
             </div>
-             <CanvasControlSlot :move="!!canvasControlScaleStyle">
              <div
                v-if="activeCard && activeToolbarStyle && !showCanvasMultiBar && !(isInfoCard(activeCard) && isInfoFieldMenuOpen(activeCard))"
                ref="activeToolbarEl"
                class="wc-toolbar-float"
                data-canvas-bar-anchor
                :data-anchor-id="activeCard.id"
-               :class="{ show: toolbarVisible }"
+               :class="{ show: toolbarVisible, 'node-capsule-anchor': selectedNodeBarKind === 'image' }"
                :style="activeToolbarStyle"
                @pointerdown.stop
                @pointerup.stop
@@ -1354,7 +1297,6 @@
                  @image-error="onPromptReferenceImageError"
                />
              </div>
-             </CanvasControlSlot>
              <template v-if="promptParamsOpen">
                <Teleport v-if="!isVideoPromptCard(activeCard)" to="body">
                  <CanvasImageSettings
@@ -1440,7 +1382,6 @@
                  </label>
                </CanvasVideoSettings>
              </template>
-            <CanvasControlSlot :move="!!canvasControlScaleStyle">
             <div v-if="showCanvasMultiBar && canvasMultiBarStyle" ref="canvasMultiBarEl" class="canvas-multi-bar-anchor" :style="canvasMultiBarStyle">
               <CanvasMultiBar
                 :visible="multiBarVisible"
@@ -1467,15 +1408,12 @@
                 @remove="removePickedCards"
               />
             </div>
-            </CanvasControlSlot>
-
-            <CanvasControlSlot :move="!!canvasControlScaleStyle">
             <div
               v-if="toolsMenuOpen"
               class="canvas-tool-panel"
-              :class="{ 'has-active-tool': !!activeToolId }"
+              :class="{ 'has-active-tool': !!activeToolId, 'node-capsule-anchor': toolsMenuMode === 'single' }"
               ref="toolsPanelEl"
-              :style="canvasControlScaleStyle ? undefined : toolsPanelStyle"
+              :style="toolsPanelStyle"
               @pointerdown.stop
               @pointerup.stop
               @wheel.stop
@@ -1506,7 +1444,6 @@
                 </template>
                 <CanvasNodeAction icon="close" label="关闭图片工具" @click.stop="closeToolsMenu" />
               </CanvasNodeBar>
-              <Teleport defer to="#canvas-access-form" :disabled="!canvasControlScaleStyle">
               <div v-if="activeToolId" :key="activeToolId" ref="toolsFormEl" class="ctp-form" role="region" :aria-label="activeToolLabel">
                 <div class="ctp-form-title">{{ activeToolLabel }}</div>
                 <template v-if="activeToolId==='compress' || activeToolId==='format'">
@@ -1604,13 +1541,11 @@
                   <strong>{{ billingText(localToolBillingPreview) }}</strong>
                 </div>
                 <CanvasNodeBar kind="image-tool-apply" label="图片工具操作" class="canvas-node-bar--embedded">
-                  <CanvasNodeAction icon="close" label="收起参数" @click.stop="closeCanvasAccessForm" />
+                  <CanvasNodeAction icon="close" label="收起参数" @click.stop="closeCanvasToolForm" />
                   <CanvasNodeAction icon="check" tone="primary" size="label" :label="toolsBusy ? '处理中…' : (activeToolId === 'grid-split' ? ('切割 ' + (toolParams.rows * toolParams.cols) + ' 张') : '应用')" :disabled="toolsBusy" @click.stop="runActiveCanvasTool">{{ toolsBusy ? '处理中…' : (activeToolId === 'grid-split' ? ('切割 ' + (toolParams.rows * toolParams.cols) + ' 张') : '应用') }}</CanvasNodeAction>
                 </CanvasNodeBar>
               </div>
-              </Teleport>
             </div>
-            </CanvasControlSlot>
             <CanvasHud
               :can-undo="canvasHistoryState.canUndo"
               :can-redo="canvasHistoryState.canRedo"
@@ -3025,8 +2960,6 @@ import ModelOrbitPicker from './ModelOrbitPicker.vue'
 import CanvasHintBackground from './CanvasHintBackground.vue'
 import CanvasHud from './CanvasHud.vue'
 import CanvasNodeBar from './CanvasNodeBar.vue'
-import CanvasControlSlot from './CanvasControlSlot.vue'
-import { useCanvasControlAccess } from '../composables/useCanvasControlAccess.js'
 import { CANVAS_CONTROL_MIN, canvasControlMinimum } from '../utils/canvasControlPreferences.js'
 import CanvasNodeAction from './CanvasNodeAction.vue'
 import CanvasReferenceBar from './CanvasReferenceBar.vue'
@@ -4341,11 +4274,11 @@ const canvasImportTool = useCanvasImportTool({
 const canvasWorld = ref(null)
 const canvasMiniMapViewport = ref(null)
 const canvasViewportSize = ref({ width: 1920, height: 1080 })
-const canvasControlScaleStyle = computed(() => isDesktopStudio && canvasControlMinimum.value > CANVAS_CONTROL_MIN
-  ? { '--canvas-control-minimum': canvasControlMinimum.value / 10,
-      '--access-camera-scale': canvasCam.value.scale,
-      '--canvas-control-room': `${Math.max(1, canvasViewportSize.value.width - 32)}px` }
-  : undefined)
+const hasCustomCanvasControlScale = computed(() => isDesktopStudio && canvasControlMinimum.value > CANVAS_CONTROL_MIN)
+const canvasControlScaleStyle = computed(() => hasCustomCanvasControlScale.value ? {
+  '--canvas-control-minimum': canvasControlMinimum.value / 10,
+  '--canvas-control-room': `${Math.max(1, canvasViewportSize.value.width - 32)}px`,
+} : undefined)
 let canvasViewportObserver = null
 
 function syncCanvasViewportSize() {
@@ -4437,7 +4370,7 @@ function syncMultiBarPos() {
   const style = {
     left: position.left + 'px',
     top: position.top + 'px',
-    visibility: offscreen && !canvasControlScaleStyle.value ? 'hidden' : '',
+    visibility: offscreen ? 'hidden' : '',
   }
   if (!canvasMultiBarStyle.value) canvasMultiBarStyle.value = style
   else Object.assign(canvasMultiBarStyle.value, style)
@@ -4466,7 +4399,6 @@ function revealMultiBar() {
     multiBarShowTimer = setTimeout(() => {
       multiBarVisible.value = true
       syncMultiBarPos()
-      nextTick(scheduleCanvasControlAccess)
     }, 16)
   })
 }
@@ -4482,6 +4414,7 @@ function restoreNodeTooltip(event) {
   if (action && !action.contains(event.relatedTarget)) nodeTipsDismissed.value = false
 }
 let toolbarShowTimer = null
+let focusNodeToolbarOnReveal = false
 const activeCard = computed(() => cards.value.find(c => c.id === activeCardId.value) || null)
 const selectedNodeBarKind = computed(() => {
   const card = activeCard.value
@@ -4509,6 +4442,10 @@ const activeToolbarEl = shallowRef(null)
 let activeToolbarSize = { width: 360, height: 46 }
 let activeToolbarResizeObserver = null
 let toolbarRaf = 0
+function canvasNodeCapsuleInsets() {
+  // The desktop dock and header overlay the canvas rather than taking up flow space.
+  return isDesktopStudio ? { left: 72, right: 40, top: 64 } : {}
+}
 function syncActiveToolbarPos() {
   const id = activeCardId.value
   if (!id || !canvasViewport.value) {
@@ -4522,11 +4459,11 @@ function syncActiveToolbarPos() {
   }
   const viewportWidth = Math.max(1, Number(canvasViewportSize.value.width) || 1)
   const viewportHeight = Math.max(1, Number(canvasViewportSize.value.height) || 1)
-  const cr = canvasWorldRectToViewportRect(rectOfCard(card), currentCanvasCamera(), viewportWidth, viewportHeight)
+  const cr = canvasWorldRectToViewportRect(rectOfCardForLink(card), currentCanvasCamera(), viewportWidth, viewportHeight)
   const promptHeaderSpace = isPromptCard(card) ? 30 * currentCanvasCamera().scale : 0
   const toolbarAnchorRect = { ...cr, top: cr.top - promptHeaderSpace }
   const offscreen = cr.right <= 0 || cr.bottom <= 0 || cr.left >= viewportWidth || cr.top >= viewportHeight
-  if (offscreen && promptParamsOpen.value && !canvasControlScaleStyle.value) closePromptDd()
+  if (offscreen && promptParamsOpen.value) closePromptDd()
   const toolsPosition = toolsMenuOpen.value && String(toolsMenuCardId.value) === String(card.id)
     ? positionToolsPanelNearCard(card, { commit: !canvasMotionActive.value })
     : null
@@ -4536,6 +4473,7 @@ function syncActiveToolbarPos() {
     toolbarWidth: activeToolbarSize.width,
     toolbarHeight: activeToolbarSize.height,
     bottomInset: CANVAS_TOOLBAR_BOTTOM_INSET,
+    capsuleInsets: isImageNode(card) ? canvasNodeCapsuleInsets() : undefined,
   })
   if (toolsPosition && isImageNode(card)) {
     const { width, height } = activeToolbarSize
@@ -4545,7 +4483,11 @@ function syncActiveToolbarPos() {
     const aboveTools = toolsPosition.top - height - tipSpace - gap
     const belowTools = toolsPosition.bottom + gap
     if (!besideTools && position.top > aboveTools && position.top < belowTools) {
-      if (belowTools + height <= viewportHeight - 100) {
+      if (toolsMenuMode.value === 'single') {
+        // At the lower edge both rows may need to overlap the card; keep the
+        // image tools above the actions rather than flipping their order.
+        position.top = Math.min(Math.max(position.top, belowTools), viewportHeight - height - 8)
+      } else if (belowTools + height <= viewportHeight - 100) {
         position.top = belowTools
       } else if (aboveTools >= 16) {
         position.top = aboveTools
@@ -4557,7 +4499,7 @@ function syncActiveToolbarPos() {
   const style = {
     left: position.left + 'px',
     top: position.top + 'px',
-    visibility: offscreen && !canvasControlScaleStyle.value ? 'hidden' : '',
+    visibility: offscreen ? 'hidden' : '',
   }
   if (!activeToolbarStyle.value) activeToolbarStyle.value = style
   else Object.assign(activeToolbarStyle.value, style)
@@ -4581,12 +4523,10 @@ watch(activeToolbarEl, (element) => {
     if (Math.abs(width - activeToolbarSize.width) < 0.5 && Math.abs(height - activeToolbarSize.height) < 0.5) return
     activeToolbarSize = { width, height }
     syncActiveToolbarPos()
-    scheduleCanvasControlAccess()
   })
   activeToolbarResizeObserver.observe(element)
 }, { flush: 'post' })
 function scheduleToolbarSync() {
-  scheduleCanvasControlAccess()
   scheduleMultiBarSync()
   if ((!activeCardId.value && !toolsMenuOpen.value) || toolbarRaf) return
   toolbarRaf = requestAnimationFrame(() => {
@@ -4599,6 +4539,7 @@ function scheduleToolbarSync() {
   })
 }
 function showCardToolbar(id) {
+  focusNodeToolbarOnReveal = false
   // 弹出控制条时清掉拖拽/框选指针，避免松手落在控制条上仍改坐标
   if (canvasPointer && (canvasPointer.mode === 'card' || canvasPointer.mode === 'marquee' || canvasPointer.mode === 'marquee-pending')) {
     clearCanvasMarqueeHold(canvasPointer)
@@ -4617,7 +4558,10 @@ function showCardToolbar(id) {
     // next frame: enable transition class without layout thrash
     toolbarShowTimer = setTimeout(() => {
       toolbarVisible.value = true
-      nextTick(scheduleCanvasControlAccess)
+      if (focusNodeToolbarOnReveal) {
+        focusNodeToolbarOnReveal = false
+        nextTick(() => activeToolbarEl.value?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true }))
+      }
       syncActiveToolbarPos()
     }, 16)
   })
@@ -5517,7 +5461,7 @@ function fitCanvas(opts = {}) {
 function isCanvasControlTarget(t) {
   if (!t || !t.closest) return false
   return !!t.closest(
-    '.canvas-access, .canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .ctp-form, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
+    '.canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .ctp-form, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
     '.prompt-card-head, .prompt-card-ta, .prompt-card-label-input, ' +
     '.info-card-body, .info-card-head, .info-card-title-input, .info-card-textarea, .canvas-node-menu, ' +
     '.pc-chip, .pc-dd, .pc-dd-menu, ' +
@@ -5546,7 +5490,7 @@ function onCanvasWheel(e) {
 function isCanvasChromeTarget(t) {
   if (!t || !t.closest) return false
   return !!t.closest(
-    '.canvas-access, .canvas-card, .canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
+    '.canvas-card, .canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
     '.canvas-link-handle, .canvas-link-mid, .canvas-link-hit, ' +
     '.prompt-card-head, .prompt-card-ta, .prompt-card-label-input, .pc-chip, .pc-dd, .pc-dd-menu, ' +
     '.info-card-body, .info-card-head, .info-card-title-input, .info-card-textarea, .canvas-node-menu, ' +
@@ -6111,6 +6055,7 @@ function onCanvasPointerMove(e) {
     canvasPointer.nextRect = { ...rect, w: next.w, h: next.h, right: rect.x + next.w, bottom: rect.y + next.h, midX: rect.x + next.w / 2, midY: rect.y + next.h / 2 }
     applyTransientCardRect(card, canvasPointer.nextRect)
     updateIncidentLinkDom([card.id])
+    if (isImageNode(card)) scheduleToolbarSync()
     return
   }
   if (canvasPointer.mode === 'card') {
@@ -21945,10 +21890,11 @@ const toolsPanelTitle = computed(() => {
   if (toolsMenuMode.value === 'merge') return '拼接 · ' + toolsSourceIds.value.length + ' 张'
   return '图片工具'
 })
-function canvasToolsPositionStyle({ left, top, maxWidth, form }) {
+function canvasToolsPositionStyle({ left, top, maxWidth, form, visibility = '' }) {
   return {
     left: `${left}px`,
     top: `${top}px`,
+    visibility,
     'max-width': maxWidth ? `${maxWidth}px` : '',
     ...(form && {
       '--tool-form-left': `${form.left - left}px`,
@@ -22056,12 +22002,13 @@ function closeToolsMenu() {
 }
 
 function positionToolsPanelNearCard(card, { commit = true } = {}) {
-  if (canvasControlScaleStyle.value) return null
   const { width: viewportWidth, height: viewportHeight } = canvasViewportSize.value
   const anchorRect = canvasWorldRectToViewportRect(rectOfCardForLink(card), currentCanvasCamera(), viewportWidth, viewportHeight)
-  const maxWidth = Math.max(1, viewportWidth - 24)
-  const width = Math.min(toolsPanelSize.width, maxWidth)
+  const single = toolsMenuMode.value === 'single'
+  const maxWidth = single ? null : Math.max(1, viewportWidth - 24)
+  const width = maxWidth === null ? toolsPanelSize.width : Math.min(toolsPanelSize.width, maxWidth)
   const height = toolsPanelSize.height
+  const hasPairedActions = single && String(activeCardId.value) === String(card.id) && isImageNode(card)
   const position = resolveCanvasToolbarPosition({
     viewportRect: { width: viewportWidth, height: viewportHeight },
     anchorRect,
@@ -22069,8 +22016,9 @@ function positionToolsPanelNearCard(card, { commit = true } = {}) {
     toolbarHeight: height,
     gap: 10,
     edgePadding: 12,
-    bottomInset: 88,
+    bottomInset: hasPairedActions ? CANVAS_TOOLBAR_BOTTOM_INSET + activeToolbarSize.height + 8 : 88,
     preferTop: true,
+    capsuleInsets: single ? canvasNodeCapsuleInsets() : undefined,
   })
   const left = Math.round(position.left - width / 2)
   const top = Math.round(position.top)
@@ -22078,6 +22026,7 @@ function positionToolsPanelNearCard(card, { commit = true } = {}) {
   if (activeToolId.value) {
     nextPosition.form = resolveCanvasToolFormPosition({ viewportWidth, viewportHeight, anchorRect, toolbarRect: nextPosition, formHeight: toolsFormHeight })
   }
+  nextPosition.visibility = anchorRect.right <= 0 || anchorRect.bottom <= 0 || anchorRect.left >= viewportWidth || anchorRect.top >= viewportHeight ? 'hidden' : ''
   const style = toolsPanelEl.value?.style
   if (style) {
     for (const [property, value] of Object.entries(canvasToolsPositionStyle(nextPosition))) style.setProperty(property, value)
@@ -22166,7 +22115,6 @@ function selectCanvasTool(id) {
     })
     return
   }
-  if (canvasControlScaleStyle.value) canvasAccessFormTrigger = document.activeElement
   activeToolId.value = id
   toolParams.value = defaultToolParams(id)
   nextTick(() => {
@@ -25060,141 +25008,25 @@ function closeWallpaperPop(e) {
   showWallpaper.value = false
 }
 window.addEventListener('click', closeWallpaperPop)
-const canvasAccessToggle = ref(null)
-const canvasAccessCollapsed = ref(null)
-const canvasAccessFrameChoice = ref(null)
-const showCanvasAccessForm = ref(false)
-let canvasAccessFormTrigger = null
-let canvasAccessFocusWasInPanel = false
-const canvasAccessOwner = computed(() => showCanvasMultiBar.value ? null : activeCardId.value)
-const canvasAccessFrame = computed(() => {
-  const frames = canvasFrames.value
-  return frames.find(f => f.id === drawingFrameId.value) || frames.find(f => f.id === canvasAccessFrameChoice.value) || frames.find(f => f.id === activeFrameId.value) || frames[0]
-})
-const canvasAccessAnchor = computed(() => {
-  if (canvasAccessOwner.value != null) return canvasDomSelector('data-card-id', canvasAccessOwner.value)
-  if (drawingFrameId.value != null) return canvasDomSelector('data-frame-id', drawingFrameId.value)
-  if (showCanvasMultiBar.value && toolsMenuCardId.value != null) return canvasDomSelector('data-card-id', toolsMenuCardId.value)
-  return null
-})
-const { lane: canvasAccessLane, schedule: scheduleCanvasControlAccess } = useCanvasControlAccess(
-  () => canvasViewport.value, () => !!canvasControlScaleStyle.value,
-  () => canvasAccessAnchor.value, () => canvasMotionActive.value || Boolean(canvasPointer),
-  () => [showGlobalAssistant.value, showCanvasMiniMap.value],
-)
-const canvasAccessOpen = computed(() => {
-  if (!canvasAccessLane.value) return false
-  if (canvasAccessCollapsed.value !== null) return !canvasAccessCollapsed.value
-  return !canvasAccessLane.value.needsDisclosure && !!(canvasAccessOwner.value || showCanvasMultiBar.value || activeFrameId.value || drawingFrameId.value)
-})
-const canvasAccessStyle = computed(() => {
-  const l = canvasAccessLane.value
-  return l ? { '--access-left': `${l.x}px`, '--access-top': `${l.y}px`, '--access-width': `${l.width}px`, '--access-height': `${l.height}px` } : { visibility: 'hidden' }
-})
-const canvasAccessFormShown = computed(() => !!activeToolId.value && showCanvasAccessForm.value)
-watch([canvasAccessOwner, showCanvasMultiBar, activeProjectId], () => {
-  canvasAccessFocusWasInPanel = !!document.activeElement?.closest('.canvas-access-panel')
-  canvasAccessCollapsed.value = null
-  canvasAccessFrameChoice.value = null
-  showCanvasAccessForm.value = !!activeToolId.value
-  nextTick(() => {
-    const pane = canvasViewport.value?.querySelector('.canvas-access-node')
-    if (pane) { pane.scrollTop = 0; pane.scrollLeft = 0 }
-    if (canvasAccessToggle.value && document.activeElement === document.body && canvasAccessOpen.value && canvasAccessFocusWasInPanel) {
-      canvasAccessToggle.value.focus({ preventScroll: true })
-    }
-    canvasAccessFocusWasInPanel = false
-  })
-})
-watch(canvasControlScaleStyle, (style, previous) => {
-  if (!style && previous) {
-    canvasAccessCollapsed.value = null
-    scheduleToolbarSync()
-  }
-}, { flush: 'post' })
-watch(activeToolId, (id, old) => {
-  showCanvasAccessForm.value = !!id
-  if (!canvasControlScaleStyle.value || !canvasAccessOpen.value) return
-  if (id) {
-    nextTick(() => {
-      const pane = canvasViewport.value?.querySelector('.canvas-access-form')
-      if (!pane) return
-      pane.scrollTop = 0
-      pane.focus({ preventScroll: true })
-    })
-  } else if (old) nextTick(() => {
-    const trigger = canvasAccessFormTrigger
-    canvasAccessFormTrigger = null
-    if (trigger?.isConnected && trigger.getClientRects().length && !trigger.closest('.canvas-access-form')) trigger.focus({ preventScroll: true })
-    else if (canvasViewport.value?.ownerDocument.activeElement === document.body) canvasAccessToggle.value?.focus({ preventScroll: true })
-  })
-})
-function canvasAccessOwns(card) {
-  return !!canvasControlScaleStyle.value && canvasAccessOwner.value === card.id
-}
-function canvasAccessOwnsFrame(frame) {
-  return !!canvasControlScaleStyle.value && canvasAccessFrame.value?.id === frame.id
-}
-function canvasAccessCardLabel(card) {
+function canvasCardKeyboardLabel(card) {
   return card.infoTitle || card.promptLabel || card.workflowTitle || card.title || card._filename ||
     (isCanvasImportToolCard(card) ? '图片拆解节点' : isVideoCard(card) ? '视频节点' : isMediaCard(card) ? '媒体节点' : '画布节点')
 }
-function onCanvasAccessCardKeydown(event, card) {
-  if (!canvasControlScaleStyle.value || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+
+function onCanvasNodeControlsKeydown(event, card) {
+  if (!hasCustomCanvasControlScale.value || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
   event.preventDefault()
   event.stopPropagation()
   setCanvasPick([card.id])
   showCardToolbar(card.id)
-  canvasAccessCollapsed.value = false
-  nextTick(() => canvasAccessToggle.value?.focus({ preventScroll: true }))
-}
-function onCanvasAccessFocus(event) {
-  if (!canvasControlScaleStyle.value || !event.target?.matches('.canvas-card, .info-card-title-input, .info-card-textarea, .prompt-card-ta')) return
-  if (event.target.closest('.canvas-access')) return
-  const cardId = event.target.closest('[data-card-id]')?.dataset.cardId
-  if (!cardId || cardId === activeCardId.value || showCanvasMultiBar.value) return
-  const card = findCardById(cardId)
-  if (!card) return
-  const focused = event.target
-  setCanvasPick([card.id])
-  showCardToolbar(card.id)
-  if (isInfoCard(card)) nextTick(() => {
-    if (document.activeElement === document.body && focused.getClientRects().length) focused.focus({ preventScroll: true })
-  })
-}
-function toggleCanvasAccess() {
-  if (canvasAccessOpen.value) collapseCanvasAccess()
-  else canvasAccessCollapsed.value = false
-}
-function collapseCanvasAccess() {
-  if (promptParamsOpen.value) closePromptDd()
-  closeInfoFieldMenu()
-  canvasAccessCollapsed.value = true
-  canvasAccessToggle.value?.focus({ preventScroll: true })
-}
-function closeCanvasAccessForm() {
-  activeToolId.value = ''
-}
-function onCanvasAccessKeydown(event) {
-  // Portal controls see their original key handlers first. Don't let Space,
-  // Backspace or Delete edit the canvas while operating the inspector.
-  if (event.key !== 'Escape') { event.stopPropagation(); return }
-  if (event.defaultPrevented) { event.stopPropagation(); return }
-  if (promptDdKey.value) { closePromptDd({ returnFocus: true }) }
-  else if (infoFieldMenu.value) {
-    closeInfoFieldMenu()
-    canvasViewport.value?.querySelector('.canvas-access .info-fields-bar button')?.focus({ preventScroll: true })
-  } else if (event.target.closest('.canvas-access-form') && activeToolId.value) closeCanvasAccessForm()
-  else if (canvasAccessOpen.value) collapseCanvasAccess()
-  else return
-  event.preventDefault()
-  event.stopPropagation()
-}
-function focusAccessInfoOptions(card) {
-  if (!canvasAccessOwns(card)) return
-  nextTick(() => canvasViewport.value?.querySelector('.canvas-access .info-field-menu-grid button')?.focus())
+  // The historical toolbar reveals on its next frame; focus after that reveal.
+  focusNodeToolbarOnReveal = true
 }
 
+function closeCanvasToolForm() {
+  activeToolId.value = ''
+  scheduleToolbarSync()
+}
 </script>
 
 <style>
@@ -27837,6 +27669,7 @@ button.agent-skill-menu-state{width:100%;border:0;border-radius:8px;background:t
   position:absolute;z-index:120;width:max-content;max-width:calc(100% - 24px);
   color:var(--canvas-float-text);pointer-events:none;
 }
+.canvas-tool-panel.node-capsule-anchor{max-width:none}
 .ctp-form{
   position:absolute;left:var(--tool-form-left,100%);top:var(--tool-form-top,0px);width:var(--tool-form-width,300px);max-height:var(--tool-form-max-height,min(62vh,520px));box-sizing:border-box;
   display:flex;flex-direction:column;gap:8px;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;padding:12px;
@@ -29232,5 +29065,4 @@ strong .ga-inst-pill.is-debug{color:#fbbf24;background:rgba(251,191,36,.12);bord
 <style src="../styles/lalang-deeix-chat.css"></style>
 <style src="../styles/prompt-card-controls.css"></style>
 <style src="../styles/canvas-node-bars.css"></style>
-<style src="../styles/canvas-control-access.css"></style>
 <style src="../styles/desktop-contrast.css"></style>
