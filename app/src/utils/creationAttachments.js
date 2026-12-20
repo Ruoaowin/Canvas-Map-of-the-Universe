@@ -143,9 +143,20 @@ export function assetToCreationAttachment(item) {
   return attachment
 }
 
+export function uniqueCreationAttachments(files = []) {
+  const seen = new Set()
+  return files.filter(file => {
+    if (!file) return false
+    const key = attachmentKey(file)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** 追加附件：按资产 id 或文件指纹去重，并守住总数量上限。 */
 export function mergeCreationAttachments(existing, incoming, limit = CREATION_ATTACHMENT_LIMIT) {
-  const files = [...(existing || [])]
+  const files = uniqueCreationAttachments(existing || [])
   const seen = new Set(files.map(attachmentKey))
   const added = []
   let skipped = 0
@@ -162,6 +173,20 @@ export function mergeCreationAttachments(existing, incoming, limit = CREATION_AT
   return { files, added, skipped, limitReached }
 }
 
+/** 选择计数与真正写入共用 ID 口径；同名不同 ID 不是重复项。 */
+export function planAssetSelection({ items = [], existingIds = [], existingCount = 0, limit = CREATION_ATTACHMENT_LIMIT } = {}) {
+  const used = new Set(existingIds.map(String).filter(Boolean))
+  const unique = new Map()
+  for (const item of items) {
+    const id = String(item?.id || item?.assetId || '')
+    if (id && !unique.has(id)) unique.set(id, item)
+  }
+  const additions = [...unique].filter(([id]) => !used.has(id)).map(([, item]) => item)
+  const existing = Math.max(used.size, Number(existingCount) || 0)
+  const available = Math.max(0, limit - existing)
+  return { additions, existing, available, remaining: Math.max(0, available - additions.length), duplicates: unique.size - additions.length }
+}
+
 /** 资产库选择器底部的提示；空字符串表示当前选择可以确认。 */
 export function assetSelectionHint({
   items = [],
@@ -173,10 +198,8 @@ export function assetSelectionHint({
   limit = CREATION_ATTACHMENT_LIMIT,
 } = {}) {
   if (!items.length) return ''
-  const used = new Set((existingIds || []).map(String))
-  const additions = items.filter(item => !used.has(String(item.id || item.assetId || '')))
+  const { additions, available: remaining } = planAssetSelection({ items, existingIds, existingCount, limit })
   if (!additions.length) return '所选素材已在附件中。'
-  const remaining = Math.max(0, Number(limit) - Number(existingCount || 0))
   if (additions.length > remaining) {
     return remaining > 0 && remaining < limit ? `还可添加 ${remaining} 项附件，请减少选择。` : `一次最多添加 ${limit} 个附件。`
   }

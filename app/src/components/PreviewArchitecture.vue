@@ -306,15 +306,22 @@
           :conversation-busy="chatBusy || projectBusy"
           @new-conversation="selectStudioCreationThread('')"
           @open-conversation="selectStudioCreationThread"
+          @reuse-chat-image="reuseChatMessageImage($event, 'home')"
           @open-cases="switchPage('cases')"
           @open-settings="showStudioSettings = true"
         >
+          <template #agent-image-context="{ hasExplicit }">
+            <AgentImageContextBar :task="homeImageTask" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" @mode="homeImageChoice.mode = $event" @omit="toggleAgentImageOmit(homeImageChoice,$event)" />
+          </template>
           <template #conversation>
             <template v-for="message in studioCreationConversation?.messages || []" :key="message.id">
               <article v-if="message.role === 'user'" class="studio-thread-user" aria-label="你的消息">
                 <p>{{ message.studioCreationPrompt || message.accountOperationText || message.c }}</p>
-                <ul v-if="message.files?.length" aria-label="附件">
-                  <li v-for="(file, index) in message.files" :key="file.attachmentId || index">{{ file.originalName || file.name || '附件' }}</li>
+                <ChatMessageImages v-if="message.files?.some(isAgentImage)" :message="message" :scope="imageScope('home')" :original-unavailable="key => imageOriginalUnavailable('home',key)"
+                  @open="(index, trigger) => viewChatMessageImage(message,index,trigger,'home')"
+                  @attach="reuseChatMessageImage({ ...imageScope('home'), messageId:message.id, index:$event },'home')" />
+                <ul v-if="message.files?.some(file => !isAgentImage(file))" aria-label="附件">
+                  <li v-for="(file, index) in message.files.filter(file => !isAgentImage(file))" :key="file.attachmentId || index">{{ file.originalName || file.name || '附件' }}</li>
                 </ul>
               </article>
               <LalangAssistantMessage v-else-if="visibleChatAccountMessage(message)" class="studio-thread-assistant" :message="message" :can-locate-workflow="hasMessageWorkflow(message)" @locate-workflow="locateMessageWorkflow" :streaming="isLalangReplyActive(message)" :can-retry="canRetryLalangMessage(message)" :copied="chatCopiedId === message.id" @copy="copyLalangMessage" @retry="retryLalangMessage">
@@ -369,24 +376,58 @@
             class="cv infinite-cv"
             id="grid-result-zone"
             ref="canvasViewport"
+            :style="canvasControlScaleStyle"
+            :data-control-scale-custom="canvasControlScaleStyle ? '' : undefined"
+            :data-control-access="canvasControlScaleStyle ? '' : undefined"
             tabindex="0"
             :class="{ 'is-panning': canvasPanning, 'is-space': canvasSpaceDown, 'is-marquee': !!canvasMarquee, 'is-drop-target': canvasDropActive, 'is-canvas-motion': canvasMotionActive, 'show-prompt-info': promptInfoPinned, 'node-tips-dismissed': nodeTipsDismissed }"
             @pointerover="restoreNodeTooltip"
-             @focusin="restoreNodeTooltip"
-             @pointerdown.capture="blurPromptLabelOutside"
+            @focusin="restoreNodeTooltip(); onCanvasAccessFocus($event)"
+            @pointerdown.capture="onCanvasPointerDownCapture"
             @pointerdown="onCanvasPointerDown"
             @pointermove="onCanvasPointerMove"
             @pointerup="onCanvasPointerUp"
             @pointercancel="onCanvasPointerUp"
+            @lostpointercapture="onCanvasLostPointerCapture"
             @wheel.capture="onCanvasWheel"
             @scroll="onCanvasViewportScroll"
-            @dblclick.self="openCanvasNodeMenu"
             @contextmenu.prevent="openCanvasContextMenu"
             @dragenter.prevent="onCanvasDragEnter"
             @dragover.prevent="onCanvasDragOver"
             @dragleave="onCanvasDragLeave"
             @drop.prevent="onCanvasDrop"
           >
+            <div v-show="canvasControlScaleStyle" class="canvas-access" :style="canvasAccessStyle"
+              @pointerdown.stop @pointerup.stop @dblclick.stop @contextmenu.stop.prevent @wheel.stop @keydown="onCanvasAccessKeydown">
+              <button ref="canvasAccessToggle" type="button" class="canvas-access-toggle"
+                aria-controls="canvas-control-access" :aria-expanded="canvasAccessOpen" @click="toggleCanvasAccess"
+                @keydown.enter.stop.prevent="!$event.repeat && toggleCanvasAccess()" @keydown.space.stop.prevent @keyup.space.stop.prevent="toggleCanvasAccess">
+                {{ canvasAccessOpen ? '收起画布工具' : '展开画布工具' }}
+              </button>
+              <section id="canvas-control-access" v-show="canvasAccessOpen" class="canvas-access-panel" aria-label="画布工具">
+                <div v-show="canvasAccessFrame" class="canvas-access-frame-section">
+                  <label class="canvas-access-title">
+                    <span>画板操作</span>
+                    <select v-if="canvasFrames.length > 1" v-model="canvasAccessFrameChoice" aria-label="选择画板">
+                      <option v-for="frame in canvasFrames" :key="frame.id" :value="frame.id">{{ frame.title || '未命名画板' }}</option>
+                    </select>
+                  </label>
+                  <div id="canvas-access-frame" class="canvas-access-scroll canvas-access-frame" tabindex="0" aria-label="画板操作，可滚动"></div>
+                </div>
+                <div class="canvas-access-nav">
+                  <button type="button" :aria-pressed="!canvasAccessFormShown" @click="showCanvasAccessForm = false">
+                    {{ showCanvasMultiBar ? (selectedCanvasGroup ? '分组操作' : '多选操作') : '节点操作' }}
+                  </button>
+                  <button v-if="activeToolId" type="button" :aria-pressed="canvasAccessFormShown" @click="showCanvasAccessForm = true">{{ activeToolLabel }}参数</button>
+                </div>
+                <div v-show="!canvasAccessFormShown" class="canvas-access-scroll canvas-access-node" :data-access-owner="canvasAccessOwner" tabindex="0" aria-label="所选节点操作，可滚动">
+                  <div id="canvas-access-priority" class="canvas-access-rows"></div>
+                  <div id="canvas-access-node" class="canvas-access-rows"></div>
+                  <p v-if="!canvasAccessOwner && !showCanvasMultiBar">选择画布上的节点查看工具。</p>
+                </div>
+                <div v-show="canvasAccessFormShown" id="canvas-access-form" class="canvas-access-scroll canvas-access-form" tabindex="0" aria-label="图片工具参数，可滚动"></div>
+              </section>
+            </div>
             <CanvasHintBackground
               :show-hint="showCanvasEmptyHint"
               :drag-active="canvasDropActive"
@@ -459,7 +500,8 @@
                 :style="canvasFrameStyle(frame)"
                 :data-frame-id="frame.id"
               >
-                <div class="canvas-frame-ui" :style="canvasFrameUiStyle(frame)">
+                <Teleport defer to="#canvas-access-frame" :disabled="!canvasAccessOwnsFrame(frame)">
+                <div class="canvas-frame-ui" :style="canvasAccessOwnsFrame(frame) ? undefined : canvasFrameUiStyle(frame)">
                   <CanvasNodeBar class="canvas-frame-head" kind="frame" label="画板操作" @pointerdown.stop="onFramePointerDown($event, frame, 'move')">
                     <input
                       v-model="frame.title"
@@ -499,6 +541,7 @@
                     <CanvasNodeAction label="切换导出倍率" :detail="`当前 ${frameExportScale(frame)}×`" size="label" @click.stop="toggleFrameExportScale(frame)">{{ frameExportScale(frame) }}×</CanvasNodeAction>
                   </CanvasNodeBar>
                 </div>
+                </Teleport>
                 <svg
                   class="canvas-frame-drawing"
                   :class="{ active: isFrameDrawing(frame.id) }"
@@ -556,6 +599,9 @@
                 }"
                 :data-card-id="c.id"
                 :data-workflow-kind="c.workflowKind"
+                :tabindex="canvasControlScaleStyle ? 0 : undefined"
+                :aria-label="canvasControlScaleStyle ? canvasAccessCardLabel(c) : undefined"
+                @keydown.self="onCanvasAccessCardKeydown($event, c)"
                 :style="cardCanvasStyle(c)"
                 @pointerdown.stop="onCardPointerDown($event, c)"
                 @dblclick.stop="handleCanvasCardDoubleClick(c)"
@@ -585,12 +631,15 @@
                       <span><small>输出参数</small><b>{{ c.resolution || '2K' }} · {{ seedreamUiOperation(c) === 'compose' ? seedreamComposeRatio(c) : (c.r || c.ratio || '1:1') }}</b></span>
                     </div>
                     <p class="seedream-operation-hint">多图融合、单图编辑和双图参照编辑统一在下方工作区完成。</p>
+                    <CanvasControlSlot :move="canvasAccessOwns(c)">
                     <CanvasNodeBar kind="edit-open" label="交互编辑入口" class="canvas-node-bar--embedded" @pointerdown.stop>
                       <CanvasNodeAction icon="edit" size="label" tone="primary" :label="seedreamOperationBusy(c) ? '处理中…' : (c._fusionActionId ? '查看共享画板' : '打开交互编辑')" :disabled="seedreamOperationBusy(c)" @click.stop="c._fusionActionId ? focusChatFusionWorkspace({ id: c._fusionActionId, workspace: { frameId: c._seedreamFrameId } }) : openSeedreamOperationEditor(c)">{{ seedreamOperationBusy(c) ? '处理中…' : (c._fusionActionId ? '查看共享画板' : '打开交互编辑') }}</CanvasNodeAction>
                     </CanvasNodeBar>
+                    </CanvasControlSlot>
                     <p v-if="c.error" class="seedream-operation-error">{{ normalizeGenerationFailureMessage(c.error) }}</p>
                   </div>
                   <div v-else class="media-edit-host-preview"><img :src="c.url" alt="当前媒体" draggable="false" /><span>当前媒体 · 编辑结果将回写此节点</span></div>
+                  <CanvasControlSlot :move="canvasAccessOwns(c)">
                    <div v-if="aiEditOperationCardId === c.id" class="seedream-edit-addon" @pointerdown.stop>
                     <div class="seedream-edit-addon-head">
                       <div>
@@ -726,6 +775,7 @@
                       <CanvasNodeAction v-else icon="sparkles" tone="primary" :label="aiEditBusy ? '编辑中…' : (isMediaEditHostCard(c) ? '精修并覆盖媒体' : '生成新节点')" :disabled="!aiEditModelReady || aiEditBusy || !aiEditPrompt.trim() || (aiEditWorkspaceMode === 'dual' && aiEditImageRefs.length < 2) || (aiEditMode === 'bbox' && !aiEditAllSelectionsValid)" @click.stop="doAiLocalEdit" />
                     </CanvasNodeBar>
                   </div>
+                  </CanvasControlSlot>
                 </template>
                 <template v-else-if="isCanvasImportToolCard(c)">
                   <div class="canvas-import-tool-body">
@@ -742,32 +792,40 @@
                     <p v-if="c.regionProgress && Number(c.regionProgress.total) > 0 && importToolRunning(c)" class="cit-region">已处理 {{ Number(c.regionProgress.processed) || 0 }} / {{ Number(c.regionProgress.total) || 0 }} 个区域</p>
                     <p v-if="c.error" class="cit-error">{{ c.error }}</p>
                     <p v-if="canvasImportToolErrorMessage" class="cit-error">{{ canvasImportToolErrorMessage }}</p>
-                    <CanvasNodeBar v-if="importToolRunning(c)" kind="import-cancel" label="图片拆解任务" class="canvas-node-bar--embedded" @pointerdown.stop>
+                    <CanvasControlSlot v-if="importToolRunning(c)" :move="canvasAccessOwns(c)">
+                    <CanvasNodeBar kind="import-cancel" label="图片拆解任务" class="canvas-node-bar--embedded" @pointerdown.stop>
                       <CanvasNodeAction icon="close" label="取消拆解" tone="danger" @click.stop="cancelCanvasImportTool(c)" />
                     </CanvasNodeBar>
+                    </CanvasControlSlot>
                     <div v-else class="cit-single" @pointerdown.stop>
                       <img v-if="canvasImportToolInbound(c).length" class="cit-single-thumb" :src="canvasImportToolInbound(c)[0].url" alt="" />
                       <div class="cit-single-main">
                         <span class="cit-single-label">{{ canvasImportToolInbound(c).length ? '拆解输入' : canvasImportToolSelectedMedia(c).length ? '已选媒体' : '选择输入图片' }}</span>
+                        <CanvasControlSlot :move="canvasAccessOwns(c)">
                         <CanvasNodeBar kind="import-input" label="图片拆解输入" class="canvas-node-bar--embedded">
                           <CanvasNodeAction v-if="canvasImportToolInbound(c).length || canvasImportToolSelectedMedia(c).length" icon="grid-cut" tone="primary" :label="canvasImportToolInbound(c).length ? '开始拆解' : '连接并拆解'" :disabled="(canvasImportToolInbound(c).length || canvasImportToolSelectedMedia(c).length) > 1" @click.stop="runImportFromSelectedMedia(c)" />
                           <CanvasNodeAction icon="upload" :label="canvasImportToolInbound(c).length ? '更换图片' : canvasImportToolSelectedMedia(c).length ? '上传其他图片' : '上传图片'" @click.stop="pickCanvasImportToolFile(c)" />
                         </CanvasNodeBar>
+                        </CanvasControlSlot>
                       </div>
                     </div>
+                    <CanvasControlSlot :move="canvasAccessOwns(c)">
                     <CanvasNodeBar v-if="!importToolRunning(c)" kind="import-source" label="其他拆解来源" class="canvas-node-bar--embedded" @pointerdown.stop>
                       <CanvasNodeAction icon="globe" label="网页素材" @click.stop="requestImportPageAssets(c)" />
                       <CanvasNodeAction icon="frame" label="区域截图兜底" @click.stop="requestImportRegionScreenshot(c)" />
                     </CanvasNodeBar>
+                    </CanvasControlSlot>
                     <div v-if="c.resultCardIds?.length" class="cit-result" @pointerdown.stop>
                       <span>已拆解 {{ c.resultCardIds.length }} 个节点</span>
                       <small class="cit-result-note">按完整语义对象裁出矩形区域；透明主体请先选中结果再抠图</small>
+                      <CanvasControlSlot :move="canvasAccessOwns(c)">
                       <CanvasNodeBar kind="import-results" label="拆解结果操作" class="canvas-node-bar--embedded">
                         <CanvasNodeAction icon="check" label="选中结果" @click.stop="selectCanvasImportResults(c)" />
                         <CanvasNodeAction icon="wand" label="抠图" :disabled="!canvasImportMattingTargets(c).length" @click.stop="canvasImportToolMatting(c)" />
                         <CanvasNodeAction icon="image" label="背景补齐" :disabled="!canvasImportBgCompleteCandidates(c).length" @click.stop="canvasImportToolBgComplete(c)" />
                         <CanvasNodeAction icon="download" label="导出切图包" @click.stop="canvasImportToolExport(c)" />
                       </CanvasNodeBar>
+                      </CanvasControlSlot>
                     </div>
                     <div v-if="canvasImportMattingPending && canvasImportMattingPending.toolId === c.id" class="cit-matting" @pointerdown.stop>
                       <div class="cit-matting-head">
@@ -775,10 +833,12 @@
                         <span class="cit-matting-meta">{{ canvasImportMattingPending.modelLabel }} · {{ canvasImportMattingPending.count }} 张 · 预计 {{ canvasImportMattingPending.estimatedCredits || 0 }} 积分</span>
                       </div>
                       <p class="cit-matting-note">将调用 SAM3 语义分割，为选中结果生成透明 PNG；原结果不会被覆盖。</p>
+                      <CanvasControlSlot :move="canvasAccessOwns(c)">
                       <CanvasNodeBar kind="import-matting" label="确认抠图操作" class="canvas-node-bar--embedded">
                         <CanvasNodeAction icon="close" label="取消抠图" :disabled="canvasImportMattingPending.busy" @click.stop="canvasImportToolMattingCancel" />
                         <CanvasNodeAction icon="check" tone="primary" :label="canvasImportMattingPending.busy ? '抠图中…' : '确认抠图'" :disabled="canvasImportMattingPending.busy" @click.stop="canvasImportToolMattingConfirm(c)" />
                       </CanvasNodeBar>
+                      </CanvasControlSlot>
                     </div>
                   </div>
                 </template>
@@ -799,10 +859,12 @@
                         <strong>AI 描述失败</strong>
                         <span>{{ c.error || '未能生成描述，请重试' }}</span>
                         <small>任务没有继续扣费，可检查素材后重新提交</small>
+                        <CanvasControlSlot :move="canvasAccessOwns(c)">
                         <CanvasNodeBar kind="description-retry" label="AI 描述失败操作" class="canvas-node-bar--embedded" @pointerdown.stop>
                           <CanvasNodeAction icon="trash" label="删除描述节点" tone="danger" @click.stop="removeCard(c.id)" />
                           <CanvasNodeAction icon="refresh" label="重新描述" tone="primary" :disabled="!mediaDescriptionTaskSource(c) || isMediaDescriptionBusy(mediaDescriptionTaskSourceId(c))" @click.stop="retryMediaDescriptionTask(c)" />
                         </CanvasNodeBar>
+                        </CanvasControlSlot>
                       </div>
                     </div>
                     <template v-else>
@@ -901,6 +963,7 @@
                         <div v-else class="prompt-mention-empty">{{ isVideoPromptCard(c) ? '先连接图片或视频到此提示词卡' : '先将图片连接到此提示词卡' }}</div>
                       </div>
                     </div>
+                    <CanvasControlSlot priority :move="canvasAccessOwns(c)">
                     <div v-if="c.workflowKind === 'image_prompt'" class="workflow-prompt-actions" @pointerdown.stop @dblclick.stop>
                       <button type="button" class="workflow-settings" :title="promptCardParamsSummary(c)" aria-label="图像生成参数" aria-haspopup="dialog" :aria-expanded="activeCardId === c.id && promptParamsOpen" @click.stop="openWorkflowSettings(c, $event.currentTarget)">
                         <svg aria-hidden="true"><use href="#wc-icon-sliders" /></svg>
@@ -910,6 +973,7 @@
                         <svg aria-hidden="true"><use href="#wc-icon-sparkles" /></svg>{{ workflowGenerating(c) ? '生成中…' : '生成图片' }}
                       </button>
                     </div>
+                    </CanvasControlSlot>
                     </template>
                   </div>
                 </template>
@@ -928,8 +992,10 @@
                       @input="onInfoCardField(c, 'infoTitle', $event)"
                       @pointerdown.stop
                     />
+                    <CanvasControlSlot :move="canvasAccessOwns(c)">
                     <div
                       class="info-card-editor"
+                      :data-access-info="c.id"
                       :class="{ 'has-fields': c.infoFields && c.infoFields.length }"
                       @pointerdown.stop
                     >
@@ -994,7 +1060,7 @@
                         <CanvasNodeAction icon="image" size="label" tone="primary" label="转为图生图工作流" detail="保留原说明，另建可运行的节点" @click.stop="convertPatternWorkflow(c)">转为图生图工作流</CanvasNodeAction>
                       </CanvasNodeBar>
                       <CanvasNodeBar v-else kind="info-fields" label="信息字段操作" class="canvas-node-bar--embedded info-fields-bar">
-                        <CanvasNodeAction icon="plus" label="添加字段" detail="也可以输入 @" size="label" :aria-expanded="isInfoFieldMenuOpen(c)" @mousedown.prevent @click.stop="openInfoFieldMenu(c)">添加字段</CanvasNodeAction>
+                        <CanvasNodeAction icon="plus" label="添加字段" detail="也可以输入 @" size="label" :aria-expanded="isInfoFieldMenuOpen(c)" @mousedown.prevent @click.stop="openInfoFieldMenu(c); focusAccessInfoOptions(c)">添加字段</CanvasNodeAction>
                         <span v-if="c.infoFields && c.infoFields.length" class="node-bar-count">{{ c.infoFields.length }} 项</span>
                       </CanvasNodeBar>
                       <div
@@ -1013,12 +1079,13 @@
                             :key="option.key"
                             type="button"
                             :class="{ active: optionIndex === infoFieldMenuActive }"
-                            @mousedown.prevent="selectInfoFieldOption(c, option)"
+                            @click.stop="selectInfoFieldOption(c, option)"
                           >{{ option.label }}</button>
                         </div>
                         <div v-else class="info-field-menu-empty">选择“自定义”创建该字段</div>
                       </div>
                     </div>
+                    </CanvasControlSlot>
                     <div class="info-card-foot">
                       <span class="info-card-foot-dot"></span>
                       <span>{{ legacyPatternInputs.has(c.id) ? '保留原有说明卡' : '字段与正文会加入已连接的提示词' }}</span>
@@ -1055,9 +1122,11 @@
                       <span class="canvas-blank-upload-icon"><svg aria-hidden="true"><use href="#wc-icon-upload" /></svg></span>
                       <strong>待上传媒体</strong>
                       <small v-if="c.error">{{ c.error }}</small>
+                      <CanvasControlSlot priority :move="canvasAccessOwns(c)">
                       <CanvasNodeBar kind="upload-inline" label="媒体待上传" class="canvas-node-bar--embedded" @pointerdown.stop>
                         <CanvasNodeAction icon="upload" label="上传媒体" size="label" tone="primary" @click.stop="openBlankCanvasUpload(c)">上传媒体</CanvasNodeAction>
                       </CanvasNodeBar>
+                      </CanvasControlSlot>
                     </div>
                   </div>
                 </template>
@@ -1086,9 +1155,11 @@
                     @ended="stopVideoWindowPlayback(c.id)"
                     @error="onCanvasCardVideoError(c)"
                   ></video>
+                  <CanvasControlSlot priority :move="canvasAccessOwns(c)">
                   <CanvasNodeBar v-if="c.url && !c._mediaBroken && !isVideoWindowPlaying(c.id)" kind="video-playback" label="视频窗口播放" class="canvas-node-bar--embedded video-playback-bar" @pointerdown.stop>
                     <CanvasNodeAction icon="play" label="窗口播放" detail="在画布节点内播放" tone="primary" @click.stop="playVideoInWindow(c)" />
                   </CanvasNodeBar>
+                  </CanvasControlSlot>
                   <div class="wc-preview canvas-video-fallback" v-if="!c.url || c._mediaBroken">
                     <div v-if="c.loading" class="wc-loading-wrap"><DotMatrixLoader :color="canvasLoadingDotColor" :cellSize="10" :gap="2" :dotSize="3" /></div>
                     <div v-else class="wc-err">
@@ -1175,6 +1246,7 @@
                 ></button>
               </div>
             </div>
+             <CanvasControlSlot :move="!!canvasControlScaleStyle">
              <div
                v-if="activeCard && activeToolbarStyle && !showCanvasMultiBar && !(isInfoCard(activeCard) && isInfoFieldMenuOpen(activeCard))"
                ref="activeToolbarEl"
@@ -1278,6 +1350,7 @@
                  @image-error="onPromptReferenceImageError"
                />
              </div>
+             </CanvasControlSlot>
              <template v-if="promptParamsOpen">
                <Teleport v-if="!isVideoPromptCard(activeCard)" to="body">
                  <CanvasImageSettings
@@ -1363,40 +1436,42 @@
                  </label>
                </CanvasVideoSettings>
              </template>
-            <CanvasMultiBar
-              v-if="showCanvasMultiBar && canvasMultiBarStyle"
-              ref="canvasMultiBarEl"
-              :visible="multiBarVisible"
-              :bar-style="canvasMultiBarStyle"
-              :picked-count="canvasPickIds.length"
-              :group-title="selectedCanvasGroup?.title || ''"
-              :prompt-count="pickedPromptCount"
-              :info-count="pickedInfoCount"
-              :image-count="pickedImageCount"
-              :describe-busy="mediaDescriptionBusy"
-              :describe-ready="!!mediaDescriptionModel"
-              :describe-billing="billingCompact(mediaDescriptionBillingPreview)"
-              @arrange="arrangePickedCards"
-              @generate="generateFromPickedPromptCards"
-              @describe="describePickedImages"
-              @batch-tools="openBatchToolsMenu"
-              @fuse="openCanvasSelectionAiEdit"
-              @merge="openMergeFromPicked"
-              @group="groupPickedCards"
-              @run="runSelectedGroupWorkflow"
-              @export-workflow="exportSelectedGroupWorkflow"
-              @ungroup="ungroupSelectedCards"
-              @frame="createFrameFromPicked"
-              @download="downloadPickedImages"
-              @remove="removePickedCards"
-            />
+            <CanvasControlSlot :move="!!canvasControlScaleStyle">
+            <div v-if="showCanvasMultiBar && canvasMultiBarStyle" ref="canvasMultiBarEl" class="canvas-multi-bar-anchor" :style="canvasMultiBarStyle">
+              <CanvasMultiBar
+                :visible="multiBarVisible"
+                :picked-count="canvasPickIds.length"
+                :group-title="selectedCanvasGroup?.title || ''"
+                :prompt-count="pickedPromptCount"
+                :info-count="pickedInfoCount"
+                :image-count="pickedImageCount"
+                :describe-busy="mediaDescriptionBusy"
+                :describe-ready="!!mediaDescriptionModel"
+                :describe-billing="billingCompact(mediaDescriptionBillingPreview)"
+                @arrange="arrangePickedCards"
+                @generate="generateFromPickedPromptCards"
+                @describe="describePickedImages"
+                @batch-tools="openBatchToolsMenu"
+                @fuse="openCanvasSelectionAiEdit"
+                @merge="openMergeFromPicked"
+                @group="groupPickedCards"
+                @run="runSelectedGroupWorkflow"
+                @export-workflow="exportSelectedGroupWorkflow"
+                @ungroup="ungroupSelectedCards"
+                @frame="createFrameFromPicked"
+                @download="downloadPickedImages"
+                @remove="removePickedCards"
+              />
+            </div>
+            </CanvasControlSlot>
 
+            <CanvasControlSlot :move="!!canvasControlScaleStyle">
             <div
               v-if="toolsMenuOpen"
               class="canvas-tool-panel"
               :class="{ 'has-active-tool': !!activeToolId }"
               ref="toolsPanelEl"
-              :style="toolsPanelStyle"
+              :style="canvasControlScaleStyle ? undefined : toolsPanelStyle"
               @pointerdown.stop
               @pointerup.stop
               @wheel.stop
@@ -1427,6 +1502,7 @@
                 </template>
                 <CanvasNodeAction icon="close" label="关闭图片工具" @click.stop="closeToolsMenu" />
               </CanvasNodeBar>
+              <Teleport defer to="#canvas-access-form" :disabled="!canvasControlScaleStyle">
               <div v-if="activeToolId" :key="activeToolId" ref="toolsFormEl" class="ctp-form" role="region" :aria-label="activeToolLabel">
                 <div class="ctp-form-title">{{ activeToolLabel }}</div>
                 <template v-if="activeToolId==='compress' || activeToolId==='format'">
@@ -1524,11 +1600,13 @@
                   <strong>{{ billingText(localToolBillingPreview) }}</strong>
                 </div>
                 <CanvasNodeBar kind="image-tool-apply" label="图片工具操作" class="canvas-node-bar--embedded">
-                  <CanvasNodeAction icon="close" label="收起参数" @click.stop="activeToolId=''" />
+                  <CanvasNodeAction icon="close" label="收起参数" @click.stop="closeCanvasAccessForm" />
                   <CanvasNodeAction icon="check" tone="primary" size="label" :label="toolsBusy ? '处理中…' : (activeToolId === 'grid-split' ? ('切割 ' + (toolParams.rows * toolParams.cols) + ' 张') : '应用')" :disabled="toolsBusy" @click.stop="runActiveCanvasTool">{{ toolsBusy ? '处理中…' : (activeToolId === 'grid-split' ? ('切割 ' + (toolParams.rows * toolParams.cols) + ' 张') : '应用') }}</CanvasNodeAction>
                 </CanvasNodeBar>
               </div>
+              </Teleport>
             </div>
+            </CanvasControlSlot>
             <CanvasHud
               :can-undo="canvasHistoryState.canUndo"
               :can-redo="canvasHistoryState.canRedo"
@@ -1646,7 +1724,7 @@
       <Teleport to="body">
         <DesktopUpdateDialog v-if="updatePromptOpen && updateNotice" :notice="updateNotice" :theme="theme"
           :version="desktopVersion" :state="installerView" :pending="updateCommandPending" :draft-source="draftPrompt?.source"
-          @download="runUpdateCommand('download')" @pause="runUpdateCommand('pause')"
+          @download="runUpdateCommand('download')" @pause="runUpdateCommand('pause')" @cancel="runUpdateCommand('cancel')"
           @install="requestInstall()" @continue-install="requestInstall(draftPrompt)"
           @cancel-wait="cancelInstallWait" @later="postponeUpdate" @manual="goToUpdate" />
       </Teleport>
@@ -1706,7 +1784,7 @@
 <div class="chat-embed">
             <div class="chat-msgs" ref="chatMsgRef" tabindex="0" aria-label="浪浪对话记录">
             <div class="lalang-thread" ref="chatThreadRef">
-            <div v-if="!chatMsgs.length" class="assistant-session-presets" aria-label="会话任务预设">
+            <div v-if="!workbenchChatMessages.length" class="assistant-session-presets" aria-label="会话任务预设">
               <div class="assistant-session-presets-head">
                 <div><span>新会话</span><strong>从一个想法开始</strong></div>
                 <button type="button" title="换一批任务预设" aria-label="换一批任务预设" :aria-disabled="isDesktopStudio && assistantPresetsLoading" @click="cycleAssistantPresetBatch">↻</button>
@@ -1719,10 +1797,10 @@
               </div>
               <p v-if="isDesktopStudio && (assistantPresetError || !visibleAssistantPresetCards.length)" class="assistant-preset-status" role="status">{{ assistantPresetError || '正在加载案例…' }}</p>
             </div>
-            <div v-if="!chatMsgs.length" class="chat-empty">
+            <div v-if="!workbenchChatMessages.length" class="chat-empty">
               <h2 class="assistant-welcome-greeting" data-text="你好，我是创意智能体">你好，我是创意智能体</h2>
             </div>
-            <LalangChatRow v-for="(m,i) in chatMsgs" v-show="visibleChatAccountMessage(m)" :key="m.id || i" :role="m.role" :error="isAssistantErrorMsg(m)" :boundary="i>0 && chatMsgs[i-1]?.role !== m.role">
+            <LalangChatRow v-for="(m,i) in workbenchChatMessages" v-show="visibleChatAccountMessage(m)" :key="m.id || i" :role="m.role" :error="isAssistantErrorMsg(m)" :boundary="i>0 && workbenchChatMessages[i-1]?.role !== m.role">
                 <LalangAssistantMessage v-if="m.role === 'assistant' && visibleChatAccountMessage(m)" :message="m" :branchable="isDesktopStudio && activePage==='workspace' && !m.studioCreationThreadId" @branch="switchBranch('', $event)" :can-locate-workflow="hasMessageWorkflow(m)" @locate-workflow="locateMessageWorkflow" :data-message-id="m.id" :data-status="m.status" :streaming="isLalangReplyActive(m)" :can-retry="canRetryLalangMessage(m)" :copied="chatCopiedId === m.id" @copy="copyLalangMessage" @retry="retryLalangMessage">
                   <template #default>
                     <div v-if="m.customApiRoute" class="cm-skill">自定义 API · {{m.customApiRoute.model}} · 上游 Key 计费</div>
@@ -1958,8 +2036,11 @@
                   </template>
                 </LalangAssistantMessage>
                 <LalangUserBubble v-else-if="m.role !== 'assistant'" :text="displayChatContent(m.c)" :created-at="m.createdAt || m.timestamp || m.sentAt || ''" :copied="chatCopiedId === m.id" @copy="copyLalangMessage(m)" @edit="editLalangUserMessage(m)" :can-organize="activePage === 'workspace' && isKnownWorkflowRequest(m)" @organize="organizeExistingMessage(m)" @delete="deleteLalangUserMessage(m)">
-                  <span v-if="m.files?.length" class="chat-user-attachments" :class="{ 'is-grid': m.files.length >= 5 }" aria-label="消息附件">
-                    <span v-for="(file, fi) in m.files" :key="file.attachmentId || file.url || file.name" class="chat-user-attachment" :class="{ 'is-image': isChatImageAttachment(file), 'is-video': isChatVideoAttachment(file) }">
+                  <ChatMessageImages v-if="isDesktopStudio && m.files?.some(isAgentImage)" :message="m" :scope="imageScope('canvas')" :original-unavailable="key => imageOriginalUnavailable('canvas',key)"
+                    @open="(index,trigger) => viewChatMessageImage(m,index,trigger,'canvas')"
+                    @attach="reuseChatMessageImage({ ...imageScope('canvas'), messageId:m.id, index:$event },'canvas')" />
+                  <span v-if="m.files?.some(file => !isDesktopStudio || !isAgentImage(file))" class="chat-user-attachments" :class="{ 'is-grid': m.files.length >= 5 }" aria-label="消息附件">
+                    <span v-for="(file, fi) in m.files.filter(file => !isDesktopStudio || !isAgentImage(file))" :key="file.attachmentId || file.url || file.name" class="chat-user-attachment" :class="{ 'is-image': isChatImageAttachment(file), 'is-video': isChatVideoAttachment(file) }">
                       <span class="chat-user-attachment-preview" :class="{ 'is-clickable': isChatImageAttachment(file) && !file.previewFailed }" :title="isChatImageAttachment(file) && !file.previewFailed ? '点击查看大图 · 可框选局部编辑' : ''" @click.stop="isChatImageAttachment(file) && !file.previewFailed && openChatAttachmentViewer(file)">
                         <img v-if="isChatImageAttachment(file) && !file.previewFailed" :src="file.previewUrl || file.url" :alt="file.displayLabel || file.name || '图片附件'" @error="markChatAttachmentPreviewFailed(file)" />
                         <video v-else-if="isChatVideoAttachment(file)" :src="file.url" muted playsinline preload="metadata"></video>
@@ -1988,7 +2069,8 @@
               <button class="attach-del" @click="removeAttachById(f.attachmentId)">&times;</button>
             </div>
           </div>
-          <div class="chat-bar agent-workbench-composer" :class="'is-' + assistantComposerMode">
+          <div class="chat-bar agent-workbench-composer" :class="'is-' + assistantComposerMode" @dragover="allowChatImageDrop" @drop="onCanvasChatImageDrop">
+            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasImageTask" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" @mode="canvasImageChoice.mode = $event" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" />
             <div v-if="false && workbenchPickList.length" class="agent-workbench-refs" aria-label="已选画布参考图">
               <span class="agent-workbench-refs-label">已选参考</span>
               <div class="agent-workbench-ref-list">
@@ -2705,13 +2787,13 @@
     </div>
 
     <!-- ═══ 图片查看器 ═══ -->
-    <div ref="viewerOverlayRef" class="viewer-overlay" v-if="showViewer" role="dialog" aria-modal="true" aria-label="图片查看器" tabindex="-1" @keydown.stop @keyup.stop @wheel.prevent="viewerWheel" @mousedown="startDrag" @mousemove="doDrag" @mouseup="stopDrag" @mouseleave="stopDrag" @click.self="closeViewer">
+    <div ref="viewerOverlayRef" class="viewer-overlay" v-if="showViewer" role="dialog" aria-modal="true" aria-label="图片查看器" tabindex="-1" @keydown.stop @keydown.left.prevent="navigateChatMessageImage(-1)" @keydown.right.prevent="navigateChatMessageImage(1)" @keyup.stop @wheel.prevent="viewerWheel" @mousedown="startDrag" @mousemove="doDrag" @mouseup="stopDrag" @mouseleave="stopDrag" @click.self="closeViewer">
       <button type="button" class="viewer-return" :aria-label="viewerLibraryOrigin ? '返回资产库' : '关闭查看器'" :title="viewerLibraryOrigin ? '返回资产库' : '关闭查看器'" @pointerdown.stop @mousedown.stop @click.stop="closeViewer({ force: true })">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
         <span>{{ viewerLibraryOrigin ? '返回资产库' : '关闭' }}</span>
       </button>
       <div ref="viewerStageRef" class="viewer-stage" :style="viewerStyle">
-         <img class="viewer-img" :src="viewerLayerUrl || viewerImg" @click.stop @dragstart.prevent>
+         <img class="viewer-img" :src="viewerLayerUrl || viewerImg" :alt="messageViewer?.image.name || ''" @click.stop @dragstart.prevent @error="onMessageViewerError">
         <div v-if="viewerSelBoxStyle" class="viewer-bbox" :style="viewerSelBoxStyle" aria-hidden="true"><span></span></div>
         <!-- 框选工具：仅从浪浪窗口打开图片时提供 -->
         <div
@@ -2724,7 +2806,12 @@
           @dblclick.stop="clearViewerSelection"
         ></div>
       </div>
-      <p v-if="viewerChatSource" class="viewer-tip">{{ viewerSelectMode ? '在图片上拖动框选局部区域；双击清除选区' : '点下方「框选工具」，再在图片上拖出要局部编辑的区域' }}</p>
+      <div v-if="messageViewer" class="message-viewer-nav" @mousedown.stop @click.stop>
+        <button type="button" aria-label="上一张原图" :disabled="messageViewer.images[0] === messageViewer.request.index" @click="navigateChatMessageImage(-1)">‹</button>
+        <span aria-live="polite">{{ messageViewer.images.indexOf(messageViewer.request.index) + 1 }} / {{ messageViewer.images.length }} · {{ messageViewer.image.width }} × {{ messageViewer.image.height }}</span>
+        <button type="button" aria-label="下一张原图" :disabled="messageViewer.images.at(-1) === messageViewer.request.index" @click="navigateChatMessageImage(1)">›</button>
+      </div>
+      <p v-if="viewerChatSource && !messageViewer" class="viewer-tip">{{ viewerSelectMode ? '在图片上拖动框选局部区域；双击清除选区' : '点下方「框选工具」，再在图片上拖出要局部编辑的区域' }}</p>
       <!-- 底部栈：选区信息卡 + 工具条同属一个纵向流，任何宽度下都不可能互相压住 -->
       <LalangViewerChrome
         class="viewer-bottom-stack"
@@ -2892,6 +2979,12 @@ import DesktopStudioSettings from './DesktopStudioSettings.vue'
 import DesktopAssetPage from './DesktopAssetPage.vue'
 import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
+import ChatMessageImages from './ChatMessageImages.vue'
+import AgentImageContextBar from './AgentImageContextBar.vue'
+import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, isAgentImage, priorAgentImageTask, selectAgentImageTask, shortClarification } from '../../shared/agent-image-context.js'
+import { createImageOriginalStatus, imageStatusKey } from '../utils/chat-image-original-status.js'
+import { assetToCreationAttachment, creationAttachmentIssue, mergeCreationAttachments } from '../utils/creationAttachments.js'
+import { allowChatImageDrop, hasChatImageDrag, takeChatImageDrop, endChatImageDrag } from '../utils/chat-image-drag.js'
 import { desktopAudioFeature } from '../../shared/desktop-model-config.js'
 import DesktopMediaImportDialog from './DesktopMediaImportDialog.vue'
 import CanvasImageInfoDialog from './CanvasImageInfoDialog.vue'
@@ -2922,6 +3015,9 @@ import ModelOrbitPicker from './ModelOrbitPicker.vue'
 import CanvasHintBackground from './CanvasHintBackground.vue'
 import CanvasHud from './CanvasHud.vue'
 import CanvasNodeBar from './CanvasNodeBar.vue'
+import CanvasControlSlot from './CanvasControlSlot.vue'
+import { useCanvasControlAccess } from '../composables/useCanvasControlAccess.js'
+import { CANVAS_CONTROL_MIN, canvasControlMinimum } from '../utils/canvasControlPreferences.js'
 import CanvasNodeAction from './CanvasNodeAction.vue'
 import CanvasReferenceBar from './CanvasReferenceBar.vue'
 import CanvasVideoSettings from './CanvasVideoSettings.vue'
@@ -4235,6 +4331,11 @@ const canvasImportTool = useCanvasImportTool({
 const canvasWorld = ref(null)
 const canvasMiniMapViewport = ref(null)
 const canvasViewportSize = ref({ width: 1920, height: 1080 })
+const canvasControlScaleStyle = computed(() => isDesktopStudio && canvasControlMinimum.value > CANVAS_CONTROL_MIN
+  ? { '--canvas-control-minimum': canvasControlMinimum.value / 10,
+      '--access-camera-scale': canvasCam.value.scale,
+      '--canvas-control-room': `${Math.max(1, canvasViewportSize.value.width - 32)}px` }
+  : undefined)
 let canvasViewportObserver = null
 
 function syncCanvasViewportSize() {
@@ -4276,7 +4377,7 @@ const showCanvasMultiBar = computed(() => (canvasPickIds.value || []).length > 1
 let multiBarRaf = 0
 let multiBarShowTimer = null
 let multiBarSize = { width: 460, height: 50 }
-watch(() => canvasMultiBarEl.value?.el, (element, _previous, onCleanup) => {
+watch(() => canvasMultiBarEl.value, (element, _previous, onCleanup) => {
   if (!element || typeof ResizeObserver === 'undefined') return
   const observer = new ResizeObserver(([entry]) => {
     const box = entry.borderBoxSize?.[0] || entry.borderBoxSize
@@ -4326,11 +4427,11 @@ function syncMultiBarPos() {
   const style = {
     left: position.left + 'px',
     top: position.top + 'px',
-    visibility: offscreen ? 'hidden' : '',
+    visibility: offscreen && !canvasControlScaleStyle.value ? 'hidden' : '',
   }
   if (!canvasMultiBarStyle.value) canvasMultiBarStyle.value = style
   else Object.assign(canvasMultiBarStyle.value, style)
-  const multiBarEl = canvasMultiBarEl.value?.el
+  const multiBarEl = canvasMultiBarEl.value
   if (multiBarEl) Object.assign(multiBarEl.style, style)
 }
 
@@ -4355,6 +4456,7 @@ function revealMultiBar() {
     multiBarShowTimer = setTimeout(() => {
       multiBarVisible.value = true
       syncMultiBarPos()
+      nextTick(scheduleCanvasControlAccess)
     }, 16)
   })
 }
@@ -4414,7 +4516,7 @@ function syncActiveToolbarPos() {
   const promptHeaderSpace = isPromptCard(card) ? 30 * currentCanvasCamera().scale : 0
   const toolbarAnchorRect = { ...cr, top: cr.top - promptHeaderSpace }
   const offscreen = cr.right <= 0 || cr.bottom <= 0 || cr.left >= viewportWidth || cr.top >= viewportHeight
-  if (offscreen && promptParamsOpen.value) closePromptDd()
+  if (offscreen && promptParamsOpen.value && !canvasControlScaleStyle.value) closePromptDd()
   const toolsPosition = toolsMenuOpen.value && String(toolsMenuCardId.value) === String(card.id)
     ? positionToolsPanelNearCard(card, { commit: !canvasMotionActive.value })
     : null
@@ -4423,7 +4525,7 @@ function syncActiveToolbarPos() {
     anchorRect: toolbarAnchorRect,
     toolbarWidth: activeToolbarSize.width,
     toolbarHeight: activeToolbarSize.height,
-    bottomInset: 100,
+    bottomInset: CANVAS_TOOLBAR_BOTTOM_INSET,
   })
   if (toolsPosition && isImageNode(card)) {
     const { width, height } = activeToolbarSize
@@ -4445,7 +4547,7 @@ function syncActiveToolbarPos() {
   const style = {
     left: position.left + 'px',
     top: position.top + 'px',
-    visibility: offscreen ? 'hidden' : '',
+    visibility: offscreen && !canvasControlScaleStyle.value ? 'hidden' : '',
   }
   if (!activeToolbarStyle.value) activeToolbarStyle.value = style
   else Object.assign(activeToolbarStyle.value, style)
@@ -4469,10 +4571,12 @@ watch(activeToolbarEl, (element) => {
     if (Math.abs(width - activeToolbarSize.width) < 0.5 && Math.abs(height - activeToolbarSize.height) < 0.5) return
     activeToolbarSize = { width, height }
     syncActiveToolbarPos()
+    scheduleCanvasControlAccess()
   })
   activeToolbarResizeObserver.observe(element)
 }, { flush: 'post' })
 function scheduleToolbarSync() {
+  scheduleCanvasControlAccess()
   scheduleMultiBarSync()
   if ((!activeCardId.value && !toolsMenuOpen.value) || toolbarRaf) return
   toolbarRaf = requestAnimationFrame(() => {
@@ -4503,6 +4607,7 @@ function showCardToolbar(id) {
     // next frame: enable transition class without layout thrash
     toolbarShowTimer = setTimeout(() => {
       toolbarVisible.value = true
+      nextTick(scheduleCanvasControlAccess)
       syncActiveToolbarPos()
     }, 16)
   })
@@ -4543,11 +4648,20 @@ let canvasPinch = null
 const canvasTouchPointers = new Map()
 const CANVAS_MARQUEE_HOLD_MS = 240
 const canvasMotionActive = ref(false)
+
 let canvasMotionReleaseTimer = 0
 const canvasZoomPct = computed(() => Math.round((canvasCam.value.scale || 1) * 100))
 const canvasHudStyle = computed(() => ({ right: 'var(--canvas-hud-edge, var(--sg-canvas-inset, 14px))', bottom: 'var(--canvas-hud-edge, var(--sg-canvas-inset, 14px))' }))
 let canvasRuntimeCam = normalizeCanvasCamera(canvasCam.value)
 let canvasCameraCommitTimer = 0
+let canvasFocusAnimation = 0
+let canvasBackgroundClick = null
+const CANVAS_DOUBLE_CLICK_MS = 320
+const CANVAS_CLICK_SLOP = 6
+const CANVAS_MIN_ZOOM = 0.25
+const CANVAS_MAX_ZOOM = 2.5
+const CANVAS_EDIT_ZOOM = 1
+const CANVAS_TOOLBAR_BOTTOM_INSET = 100
 const canvasWorldStyle = computed(() => {
   const { x, y, scale } = normalizeCanvasCamera(canvasCam.value)
   return {
@@ -4661,6 +4775,7 @@ const applyCanvasCameraFrame = createLatestFrameScheduler((camera) => {
     if (ui) {
       ui.style.top = ''
       ui.style.bottom = ''
+      ui.style.maxWidth = ''
       Object.assign(ui.style, canvasFrameUiStyle(frame))
     }
     if (resize) Object.assign(resize.style, canvasFrameResizeStyle())
@@ -4677,15 +4792,20 @@ function commitCanvasCamera(camera = currentCanvasCamera(), { persist = true } =
   if (persist) persistCanvasCam(next)
 }
 
-function setCanvasRuntimeCamera(camera, { commit = false, commitDelay = 140, persist = true } = {}) {
+function setCanvasRuntimeCamera(camera, { commit = false, commitDelay = 140, persist = true, focusFrame = false } = {}) {
+  if (!focusFrame) {
+    stopCanvasFocus()
+    finishCanvasBackgroundClick()
+  }
   canvasRuntimeCam = normalizeCanvasCamera(camera)
   applyCanvasCameraFrame(canvasRuntimeCam)
+  if (focusFrame) applyCanvasCameraFrame.flush()
   if (commit) {
     commitCanvasCamera(canvasRuntimeCam, { persist })
     return
   }
   if (canvasCameraCommitTimer) clearTimeout(canvasCameraCommitTimer)
-  canvasCameraCommitTimer = setTimeout(() => commitCanvasCamera(canvasRuntimeCam, { persist }), commitDelay)
+  canvasCameraCommitTimer = focusFrame ? 0 : setTimeout(() => commitCanvasCamera(canvasRuntimeCam, { persist }), commitDelay)
 }
 
 watch(canvasCam, (camera) => {
@@ -5174,6 +5294,63 @@ function ensureAllCardPositions() {
   const missing = cards.value.filter(c => !Number.isFinite(Number(c.cx)) || !Number.isFinite(Number(c.cy)))
   if (missing.length) placeCardsOnCanvas(missing)
 }
+function stopCanvasFocus() {
+  if (!canvasFocusAnimation) return
+  cancelAnimationFrame(canvasFocusAnimation)
+  canvasFocusAnimation = 0
+  commitCanvasCamera()
+  releaseCanvasMotion()
+}
+
+function canvasFocusCenter(viewport) {
+  // Desktop overlays the canvas instead of resizing it. Exclude the assistant/dock lane
+  // and use the same lower reserve as the node toolbar placement.
+  const shell = canvasViewport.value?.closest('.app-shell')
+  const occupiedLeft = [workbenchDock.value, shell?.querySelector('.ws-dock'), shell?.querySelector('.ga-panel:not(.ga-fullscreen)')]
+    .reduce((right, el) => {
+      const rect = el?.getBoundingClientRect()
+      return rect?.width && rect.height && rect.left < viewport.right && rect.right > viewport.left &&
+        rect.bottom > viewport.top && rect.top < viewport.bottom ? Math.max(right, rect.right - viewport.left) : right
+    }, 0)
+  const topbar = shell?.querySelector('.topbar')?.getBoundingClientRect()
+  const top = Math.max(0, (topbar?.bottom || 0) - viewport.top)
+  const bottom = viewport.height - CANVAS_TOOLBAR_BOTTOM_INSET
+  return {
+    x: (viewport.width + (occupiedLeft < viewport.width - 1 ? occupiedLeft : 0)) / 2,
+    y: bottom > top ? (top + bottom) / 2 : viewport.height / 2,
+  }
+}
+
+function focusCanvasAt(world) {
+  const viewport = canvasViewport.value?.getBoundingClientRect()
+  if (!viewport?.width || !viewport.height) return
+  const start = currentCanvasCamera()
+  // Do not clamp an already-higher camera down (including a restored project view).
+  const scale = Math.max(start.scale, Math.min(CANVAS_MAX_ZOOM, Math.max(CANVAS_MIN_ZOOM, CANVAS_EDIT_ZOOM)))
+  const center = canvasFocusCenter(viewport)
+  const end = { x: center.x - world.x * scale, y: center.y - world.y * scale, scale }
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    setCanvasRuntimeCamera(end, { commit: true })
+    return
+  }
+  holdCanvasMotion()
+  const started = performance.now()
+  const step = (now) => {
+    const t = Math.min(1, Math.max(0, (now - started) / 260))
+    if (t >= 1) {
+      canvasFocusAnimation = 0
+      setCanvasRuntimeCamera(end, { commit: true, focusFrame: true })
+      releaseCanvasMotion()
+      return
+    }
+    const k = 1 - (1 - t) ** 3
+    const mix = (key) => start[key] + (end[key] - start[key]) * k
+    setCanvasRuntimeCamera({ x: mix('x'), y: mix('y'), scale: mix('scale') }, { focusFrame: true })
+    canvasFocusAnimation = requestAnimationFrame(step)
+  }
+  canvasFocusAnimation = requestAnimationFrame(step)
+}
+
 function setCanvasScale(next, cx, cy) {
   const viewport = canvasViewport.value
   const rect = viewport?.getBoundingClientRect?.() || { left: 0, top: 0, width: 1, height: 1 }
@@ -5181,9 +5358,9 @@ function setCanvasScale(next, cx, cy) {
   const pivotY = cy == null ? rect.height / 2 : cy - rect.top
   const current = currentCanvasCamera()
   const prev = current.scale || 1
-  let scale = Math.min(2.5, Math.max(0.25, next))
+  let scale = Math.min(CANVAS_MAX_ZOOM, Math.max(CANVAS_MIN_ZOOM, next))
   scale = Math.round(scale * 100) / 100
-  if (Math.abs(scale - 1) < 0.012) scale = 1
+  if (Math.abs(scale - CANVAS_EDIT_ZOOM) < 0.012) scale = CANVAS_EDIT_ZOOM
   const worldX = (pivotX - current.x) / prev
   const worldY = (pivotY - current.y) / prev
   setCanvasRuntimeCamera({
@@ -5330,7 +5507,7 @@ function fitCanvas(opts = {}) {
 function isCanvasControlTarget(t) {
   if (!t || !t.closest) return false
   return !!t.closest(
-    '.canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .ctp-form, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
+    '.canvas-access, .canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .ctp-form, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
     '.prompt-card-head, .prompt-card-ta, .prompt-card-label-input, ' +
     '.info-card-body, .info-card-head, .info-card-title-input, .info-card-textarea, .canvas-node-menu, ' +
     '.pc-chip, .pc-dd, .pc-dd-menu, ' +
@@ -5359,7 +5536,7 @@ function onCanvasWheel(e) {
 function isCanvasChromeTarget(t) {
   if (!t || !t.closest) return false
   return !!t.closest(
-    '.canvas-card, .canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
+    '.canvas-access, .canvas-card, .canvas-hud, .canvas-multi-bar, .wc-toolbar-float, .canvas-node-bar, .canvas-context-menu, .canvas-frame-ui, .canvas-frame-head, .canvas-frame-resize, .canvas-frame-drawing, ' +
     '.canvas-link-handle, .canvas-link-mid, .canvas-link-hit, ' +
     '.prompt-card-head, .prompt-card-ta, .prompt-card-label-input, .pc-chip, .pc-dd, .pc-dd-menu, ' +
     '.info-card-body, .info-card-head, .info-card-title-input, .info-card-textarea, .canvas-node-menu, ' +
@@ -5377,6 +5554,48 @@ function isCanvasEmptyTarget(e) {
   if (isCanvasChromeTarget(t)) return false
   return true
 }
+function isPlainCanvasClick(e) {
+  return e.pointerType === 'mouse' && e.isPrimary && e.button === 0 &&
+    !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !canvasSpaceDown.value
+}
+
+function isCanvasFocusSurface(target) {
+  // Only the actual background layers qualify. Canvas world children (including SVG
+  // strokes, artboards and floating controls) are not made empty by bubbling/capture.
+  return target === canvasViewport.value || target === canvasWorld.value ||
+    target?.matches?.('.canvas-hint-background, .canvas-links-layer')
+}
+
+function hitsCanvasGroup(x, y) {
+  // Outlines deliberately pass pointer input through for normal click/marquee semantics.
+  return Array.from(canvasWorld.value?.querySelectorAll('.canvas-group-outline, .canvas-group-outline > span') || []).some(el => {
+    const r = el.getBoundingClientRect()
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom
+  })
+}
+
+function finishCanvasBackgroundClick({ clearSelection = true } = {}) {
+  if (!canvasBackgroundClick) return
+  clearTimeout(canvasBackgroundClick.timer)
+  canvasBackgroundClick = null
+  if (clearSelection) clearCanvasBackgroundSelection()
+}
+
+function clearCanvasBackgroundSelection() {
+  activeFrameId.value = null
+  selectedLinkId.value = null
+  selectedIds.value = []
+  canvasPickIds.value = []
+  closeInfoFieldMenu()
+  hideCardToolbar()
+}
+
+function onCanvasPointerDownCapture(e) {
+  stopCanvasFocus()
+  if (!isPlainCanvasClick(e) || !isCanvasFocusSurface(e.target)) finishCanvasBackgroundClick()
+  blurPromptLabelOutside(e)
+}
+
 function startCanvasPan(e) {
   canvasPanning.value = true
   canvasMarquee.value = null
@@ -5534,36 +5753,32 @@ function onCanvasPointerDown(e) {
   canvasContextMenu.value = null
   contextNodeExpanded.value = false
   const onEmpty = isCanvasEmptyTarget(e)
-  if (onEmpty) {
-    activeFrameId.value = null
-    canvasViewport.value?.focus({preventScroll:true})
-  }
+  const focusCandidate = onEmpty && isPlainCanvasClick(e) && isCanvasFocusSurface(e.target) &&
+    !canvasPointer && !linkDragFromId.value && !hitsCanvasGroup(e.clientX, e.clientY)
+  if (onEmpty) canvasViewport.value?.focus({preventScroll:true})
   // 空格 / 中键：平移画布；左键在空白处长按后进入框选
   const wantPan = e.button === 1 || canvasSpaceDown.value
   if (!onEmpty && !wantPan) return
-  closeInfoFieldMenu()
-  hideCardToolbar()
-  selectedLinkId.value = null
+  if (!focusCandidate) {
+    finishCanvasBackgroundClick()
+    if (onEmpty) activeFrameId.value = null
+    closeInfoFieldMenu()
+    hideCardToolbar()
+    selectedLinkId.value = null
+  }
 
   if (wantPan) {
     startCanvasPan(e)
     return
   }
 
-  // Left button on empty space: double-click opens the node picker; hold starts marquee selection.
   if (e.button === 0) {
-    const now = Date.now()
-    const pos = { x: e.clientX, y: e.clientY }
-    if (_canvasClickTs && now - _canvasClickTs < 320 && _canvasClickPos && Math.hypot(pos.x - _canvasClickPos.x, pos.y - _canvasClickPos.y) < 8) {
-      _canvasClickTs = 0
-      _canvasClickPos = null
-      canvasMarquee.value = null
-      openCanvasNodeMenu(e)
-      return
-    }
     if (canvasNodeMenu.value) canvasNodeMenu.value = null
-    _canvasClickTs = now
-    _canvasClickPos = pos
+    const now = performance.now()
+    const first = canvasBackgroundClick
+    const second = focusCandidate && first && now - first.time < CANVAS_DOUBLE_CLICK_MS &&
+      Math.hypot(e.clientX - first.x, e.clientY - first.y) < 8
+    finishCanvasBackgroundClick({ clearSelection: !second })
 
     const vr = e.currentTarget.getBoundingClientRect()
     canvasPanning.value = false
@@ -5576,6 +5791,9 @@ function onCanvasPointerDown(e) {
       lastX: e.clientX,
       lastY: e.clientY,
       add: !!e.shiftKey,
+      focusClick: focusCandidate ? { x: e.clientX, y: e.clientY, time: now,
+        world: second ? first.world : clientToWorld(e.clientX, e.clientY) } : null,
+      focusSecond: !!second,
       viewLeft: vr.left,
       viewTop: vr.top,
       holdTimer: null,
@@ -5849,6 +6067,7 @@ function onCanvasPointerMove(e) {
     return
   }
   if (canvasPointer.mode === 'marquee-pending') {
+    if (Math.hypot(dx, dy) >= CANVAS_CLICK_SLOP) canvasPointer.focusClick = null
     canvasPointer.lastX = e.clientX
     canvasPointer.lastY = e.clientY
     return
@@ -5958,6 +6177,16 @@ function onCanvasPointerMove(e) {
     updateIncidentLinkDom([frame.id])
   }
 }
+function onCanvasLostPointerCapture(e) {
+  if (canvasPointer?.id === e.pointerId && canvasPointer.mode === 'marquee-pending') clearCanvasMarqueePointer()
+}
+
+function clearCanvasMarqueePointer() {
+  clearCanvasMarqueeHold(canvasPointer)
+  canvasMarquee.value = null
+  canvasPointer = null
+}
+
 function onCanvasPointerUp(e) {
   if (e.pointerType === 'touch') {
     endCanvasPinchIfNeeded(e)
@@ -5966,14 +6195,27 @@ function onCanvasPointerUp(e) {
   }
   const ptr = canvasPointer
   if (!ptr || ptr.id !== e.pointerId) return
+  if (e.type === 'pointercancel' && (ptr.mode === 'marquee-pending' || ptr.mode === 'marquee')) {
+    clearCanvasMarqueePointer()
+    return
+  }
   clearCanvasMarqueeHold(ptr)
   if (ptr.mode === 'pan') commitCanvasCamera()
-  if (ptr.mode === 'marquee-pending' && !ptr.add) {
-    // 快速单击空白只清除选择，不显示框选层。
-    selectedIds.value = []
-    canvasPickIds.value = []
-    activeCardId.value = null
-    hideCardToolbar()
+  if (ptr.mode === 'marquee-pending') {
+    // Pointer capture retargets pointerup to the viewport, so check the real hit there.
+    if (ptr.focusClick && e.type === 'pointerup' && isPlainCanvasClick(e) &&
+        Math.hypot(e.clientX - ptr.x, e.clientY - ptr.y) < CANVAS_CLICK_SLOP &&
+        isCanvasFocusSurface(document.elementFromPoint(e.clientX, e.clientY)) && !hitsCanvasGroup(e.clientX, e.clientY)) {
+      canvasPointer = null
+      if (ptr.focusSecond) focusCanvasAt(ptr.focusClick.world)
+      else {
+        // Wait out the double-click window before applying the normal single-click deselection.
+        canvasBackgroundClick = { ...ptr.focusClick, timer: setTimeout(finishCanvasBackgroundClick, Math.max(0,
+          CANVAS_DOUBLE_CLICK_MS - (performance.now() - ptr.focusClick.time))) }
+      }
+      return
+    }
+    if (!ptr.add && e.type === 'pointerup') clearCanvasBackgroundSelection()
   }
   if (ptr.mode === 'marquee') {
     const m = canvasMarquee.value
@@ -7020,6 +7262,7 @@ function canvasFrameUiStyle(frame) {
   return canvasFrameToolbarStyle(frame, currentCanvasCamera(), canvasViewportSize.value.height, isDesktopStudio, {
     viewportWidth: canvasViewportSize.value.width,
     drawing: isFrameDrawing(frame.id),
+    controlMinimum: isDesktopStudio ? canvasControlMinimum.value / 10 : 1,
   })
 }
 
@@ -7503,6 +7746,8 @@ function onCanvasKeydown(e) {
     }
   }
   if (e.key === 'Escape') {
+    stopCanvasFocus()
+    finishCanvasBackgroundClick({ clearSelection: false })
     if (promptParamsOpen.value) {
       e.preventDefault()
       closePromptDd({ returnFocus: true })
@@ -7539,6 +7784,8 @@ function onCanvasKeyup(e) {
 }
 
 function onCanvasWindowBlur() {
+  stopCanvasFocus()
+  finishCanvasBackgroundClick({ clearSelection: false })
   canvasSpaceDown.value = false
   cancelCanvasTouchContextMenu()
   canvasTouchPointers.clear()
@@ -8221,6 +8468,8 @@ function updateProjectSummary(project) {
 
 async function applyCanvasProjectDocument(document, project) {
   projectHydrating = true
+  stopCanvasFocus()
+  finishCanvasBackgroundClick({ clearSelection: false })
   canvasHistory.clear()
   syncCanvasHistoryState()
   canvasPendingMediaFiles.clear()
@@ -8695,7 +8944,7 @@ async function runUpdateCommand(command) {
   installError.value = ''
   try {
     const bridge = window.walangxDesktop
-    const result = command === 'pause' ? await bridge.pauseUpdate() : await bridge.downloadUpdate(updateNotice.value.latest)
+    const result = command === 'pause' ? await bridge.pauseUpdate() : command === 'cancel' ? await bridge.cancelUpdate() : await bridge.downloadUpdate(updateNotice.value.latest)
     if (result?.ok === false) installError.value = result.error
   } catch { installError.value = '更新操作失败，请重试。' }
   finally { updateCommandPending.value = false }
@@ -8905,8 +9154,10 @@ async function manualCheckUpdate() {
       updateStatusText.value = `发现新版本 v${result.latest}（${stamp}）`
       return
     }
-    updateStatusText.value = `已是最新版本 v${desktopVersion.value}（${stamp}）`
-    window.$toast?.(`已是最新版本 v${desktopVersion.value}`, 'info', 3000)
+    const status = result.coverage === 'both' ? `已是最新版本 v${desktopVersion.value}` :
+      `可达更新源未发现更高版本，暂不能确认已是最新版本`
+    updateStatusText.value = `${status}（${stamp}）`
+    window.$toast?.(status, 'info', 3000)
   } finally {
     updateChecking.value = false
   }
@@ -9557,8 +9808,6 @@ function attachGenResultLinks(batchCards, sourceIds, referenceSourceIds = source
 const activePromptCardId = ref(null)
 const promptLabelEditingId = ref(null)
 const promptLabelDraft = ref('')
-let _canvasClickTs = 0
-let _canvasClickPos = null
 
 function touchPromptCard(c) {
   c.execution = normalizeCanvasExecution({
@@ -9679,7 +9928,7 @@ function focusInfoField(cardId, fieldId, preferLabel = false) {
     const viewport = canvasViewport.value
     const cardSelector = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(cardId)) : String(cardId)
     const fieldSelector = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(fieldId)) : String(fieldId)
-    const row = viewport?.querySelector?.('[data-card-id="' + cardSelector + '"] [data-info-field-id="' + fieldSelector + '"]')
+    const row = viewport?.querySelector?.('[data-access-info="' + cardSelector + '"] [data-info-field-id="' + fieldSelector + '"]')
     const target = preferLabel ? row?.querySelector?.('.info-field-label-input') : row?.querySelector?.('.info-field-value')
     target?.focus?.()
   })
@@ -12825,6 +13074,26 @@ function openSyncedAsset(id) {
 }
 const chatTxt = ref('')
 const studioCreationThreadId = ref('')
+const homeImageChoice = reactive({ mode:'', omit:[] })
+const canvasImageChoice = reactive({ mode:'', omit:[] })
+const unavailableOriginals = reactive(new Set())
+const imageOriginalStatus = createImageOriginalStatus(unavailableOriginals)
+function imageOriginalUnavailable(surface,entryKey) { return unavailableOriginals.has(imageStatusKey(imageScope(surface),entryKey)) }
+function imageScope(surface, thread = surface === 'home' ? studioCreationThreadId.value : '') {
+  return { owner:String(user.value?.id || user.value?.userId || ''), project:activeProjectId.value, session:thread || customApiChatSessionId, thread }
+}
+const homeImageTask = computed(() => studioCreationThreadId.value ? priorAgentImageTask(chatMsgs.value,imageScope('home')) : null)
+const canvasImageTask = computed(() => priorAgentImageTask(chatMsgs.value,imageScope('canvas'),'',{
+  allowLegacy:!(branchCurrent.value?.parent || branchCurrent.value?.at),
+}))
+function resetAgentImageChoice(choice) { choice.mode = ''; choice.omit = [] }
+function toggleAgentImageOmit(choice, key) {
+  choice.omit = choice.omit.includes(key) ? choice.omit.filter(item => item !== key) : [...choice.omit,key]
+  choice.mode = 'continue'
+}
+function collectAgentImageChoice(choice, task) { return { taskId:task?.id || '', mode:choice.mode, omit:[...choice.omit] } }
+watch([activeProjectId,studioCreationThreadId], () => { resetAgentImageChoice(homeImageChoice); endChatImageDrag(); imageOriginalStatus.cancelPending() })
+// Branch selection is wired below, where the branch state is declared.
 const studioCreationThreads = computed(() => {
   const messages = chatMsgs.value
   const parents = new Map(messages.filter(message => message.role === 'user').map(message => [message.id, message]))
@@ -12852,6 +13121,9 @@ const studioCreationThreads = computed(() => {
   }
   return threads
 })
+const workbenchChatMessages = computed(() => isDesktopStudio
+  ? chatMsgs.value.filter(message => !message.studioCreationThreadId && message.studioCreationMode !== 'agent')
+  : chatMsgs.value)
 const studioCreationConversation = computed(() => studioCreationThreads.value.get(studioCreationThreadId.value))
 const studioCreationHistory = computed(() => Array.from(studioCreationThreads.value.values(), ({ id, title }) => ({ id, title })).reverse())
 function selectStudioCreationThread(id) {
@@ -13786,7 +14058,9 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
 
   const images = files.filter(isImageFile)
   const videos = files.filter(isVideoFile)
-  const feature = mode === 'agent' ? (images.length ? 'vision' : 'agent')
+  const inheritsImages = mode === 'agent' && params.useHistory !== false && homeImageChoice.mode !== 'new'
+    && (homeImageChoice.mode === 'continue' || shortClarification(text)) && homeImageTask.value?.entries.some(entry => !homeImageChoice.omit.includes(entry.key))
+  const feature = mode === 'agent' ? (images.length || inheritsImages ? 'vision' : 'agent')
     : mode === 'image' ? (images.length ? 'image-to-image' : 'text-to-image')
     : videos.length || images.length > 1 ? 'reference-to-video' : (images.length ? 'image-to-video' : 'text-to-video')
   if (!model.desktopFeatures.includes(feature)) throw new Error('当前模型的功能路由不支持这些输入，请选用其他模型。')
@@ -13808,6 +14082,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
         return { file, attachmentId: crypto.randomUUID(), name: file.name, type: canvasMediaMime(file) || file.type }
       }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
+      projectId, imageChoice:collectAgentImageChoice(homeImageChoice,homeImageTask.value),
       creation: { mode, modelId, threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
     let accepted = false
@@ -13919,7 +14194,9 @@ async function submitAssistantComposer() {
     skillId: selectedAssistantSkillId.value,
     context: currentAssistantContext(),
     editSelection: assistantEditSelection.value,
+    projectId:activeProjectId.value, imageChoice:collectAgentImageChoice(canvasImageChoice,canvasImageTask.value), imageSession:customApiChatSessionId,
   }
+  resetAgentImageChoice(canvasImageChoice)
   chatTxt.value = ''
   attachFiles.value = []
   assistantMentionBindings.value = []
@@ -13960,7 +14237,11 @@ function retryLalangMessage(message) {
   const submission = chatRetrySubmissions.get(message.id) || {
     text: parent.c,
     accountOperationText: chatAccountOperationText({ sourceMessage: parent }),
-    files: (parent.files || []).filter(file => file.assetId && file.url),
+    files: (parent.files || []).flatMap(file => {
+      if (!isDesktopStudio || !isAgentImage(file)) return file.assetId && file.url ? [file] : []
+      const id = agentImageId(file)
+      return id ? [{ ...file, assetId:id, url:`/api/canvas/images/${encodeURIComponent(id)}`, type:file.mimeType || (file.type === 'image' ? 'image/jpeg' : file.type) }] : []
+    }),
     mentions: [],
     skillId: message.skill?.id || '',
     context: currentAssistantContext(),
@@ -16835,6 +17116,7 @@ let webLocalChat = null
 let desktopChatSave = Promise.resolve(true)
 function newRootChat(){return {id:crypto.randomUUID(),title:'主会话',created:Date.now()}}
 const branchCurrent=ref(newRootChat()), branchArchives=ref([]), branchSaving=ref(false)
+watch([activeProjectId,branchCurrent], () => { resetAgentImageChoice(canvasImageChoice); endChatImageDrag(); imageOriginalStatus.cancelPending() })
 async function removeWorkspaceChat(id) {
   const project = desktopChatProjectId
   if (branchSaving.value || !project || project !== activeProjectId.value || projectHydrating || projectBusy.value) return
@@ -17225,12 +17507,14 @@ function onAssistantPaste(event) {
   if (warning) window.$toast?.(warning, 'info')
 }
 
-function onAssistantDragEnter() {
+function onAssistantDragEnter(event) {
+  if (hasChatImageDrag(event)) return
   assistantDragDepth += 1
   assistantDragOver.value = true
 }
 
 function onAssistantDragOver(e) {
+  if (hasChatImageDrag(e)) return
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
   assistantDragOver.value = true
 }
@@ -17241,6 +17525,7 @@ function onAssistantDragLeave() {
 }
 
 async function onAssistantDrop(e) {
+  if (hasChatImageDrag(e)) return
   assistantDragDepth = 0
   assistantDragOver.value = false
   const files = await prepareUploadFiles(e.dataTransfer?.files)
@@ -17307,19 +17592,19 @@ function chatImgsHas(imgs, entry) {
 }
 
 // Chat images prefer authenticated OSS direct upload and use the user's local media store only when OSS is explicitly unconfigured.
-async function uploadChatAttachmentImage(file) {
+async function uploadChatAttachmentImage(file, keepOriginal = false) {
   const name = file?.name || 'chat-image.jpg'
   const declared = String(file?.type || '').toLowerCase()
   const mime = declared || canvasMediaMime(file) || 'image/jpeg'
   if (!CHAT_ATTACH_IMAGE_MIME_TYPES.has(mime)) throw new Error('不支持该图片格式，请使用 JPG/PNG/WebP 图片')
   if ((file.size || 0) > CHAT_ATTACH_MAX_IMAGE_BYTES) throw new Error('图片过大，最大 48MB')
-  const compressed = await compressImage(file, { maxSize: 500 * 1024, maxWidth: 2048, maxHeight: 2048 })
-  if (!compressed || !compressed.size) throw new Error('图片压缩失败，请重试')
-  const previewFile = await createCanvasImagePreview(compressed)
-  const finalName = compressed.name || name
-  const finalMime = compressed.type || mime
+  const original = keepOriginal ? file : await compressImage(file, { maxSize: 500 * 1024, maxWidth: 2048, maxHeight: 2048 })
+  if (!original?.size) throw new Error('图片无效，请重试')
+  const previewFile = await createCanvasImagePreview(original)
+  const finalName = original.name || name
+  const finalMime = original.type || mime
   const saveLocally = async () => {
-    const dataUrl = await blobToBase64(compressed)
+    const dataUrl = await blobToBase64(original)
     const saved = await api('POST', '/api/canvas/images', {
       images: [{ base64: stripDataUrlPrefix(dataUrl), name: finalName, mime: finalMime, type: 'chat-attachment' }],
     })
@@ -17336,7 +17621,7 @@ async function uploadChatAttachmentImage(file) {
   const isOssUnavailable = error => /OSS(?: 存储)?尚未(?:配置|启用)/i.test(String(error?.message || error || ''))
   let initialized
   try {
-    initialized = await api('POST', '/api/canvas/images/direct-upload/init', { name: finalName, mime: finalMime, size: compressed.size })
+    initialized = await api('POST', '/api/canvas/images/direct-upload/init', { name: finalName, mime: finalMime, size: original.size })
   } catch (error) {
     if (isOssUnavailable(error)) return saveLocally()
     throw error
@@ -17349,7 +17634,7 @@ async function uploadChatAttachmentImage(file) {
   const upload = initialized.upload
   const uploadOptions = { provider: upload.provider, mode: upload.uploadMode }
   try {
-    await uploadCanvasFileToSignedUrl(compressed, upload.original.signedUrl, { ...uploadOptions, mime: upload.original.mime })
+    await uploadCanvasFileToSignedUrl(original, upload.original.signedUrl, { ...uploadOptions, mime: upload.original.mime })
     if (previewFile && upload.preview?.signedUrl) {
       await uploadCanvasFileToSignedUrl(previewFile, upload.preview.signedUrl, { ...uploadOptions, mime: upload.preview.mime })
     }
@@ -17364,7 +17649,7 @@ async function uploadChatAttachmentImage(file) {
       id: upload.id,
       name: finalName,
       mime: finalMime,
-      size: compressed.size,
+      size: original.size,
       previewUploaded: Boolean(previewFile && upload.preview?.signedUrl),
     })
   } catch (error) {
@@ -17872,8 +18157,12 @@ function applyLalangStreamEvent(p, message) {
     if (p._cost.freeUsed !== undefined) adminInfo.value.chatUsed = Number(p._cost.freeUsed || 0)
     if (p._cost.freeTotal !== undefined) adminInfo.value.dailyFreeChat = Number(p._cost.freeTotal || 0)
   }
+  if (isDesktopStudio && message.agentImageScope) {
+    if (p._agentImageState === 'clarification') message.agentImageClarification = true
+    if (p._agentImageState === 'terminal') message.agentImageTerminal = true
+  }
   const execution = p._execution
-  if (isDesktopStudio && ['model','textModel','imageModel','videoModel','plan','draft','analyze','inspect','purpose','audit','reply'].includes(execution?.id)) {
+  if (isDesktopStudio && ['input','model','textModel','imageModel','videoModel','plan','draft','analyze','inspect','purpose','audit','reply'].includes(execution?.id)) {
     setExecutionStep(message, execution.id, execution.status, execution.detail)
   }
   if (p._skill) message.skill = p._skill
@@ -17903,6 +18192,7 @@ async function doChat(msg, options = {}) {
   const ownerUserId = String(user.value?.id || user.value?.userId || '')
   if (!ownerUserId) return false
   const submission = options.submission || null
+  if (isDesktopStudio && submission?.projectId && (submission.projectId !== activeProjectId.value || (submission.imageSession && submission.imageSession !== customApiChatSessionId))) return false
   const resumedVideoAnalysis = options?.resumeVideoAnalysis || null
   // 消息卡预览：示例任务不发起真实对话，本地直接给出模拟反馈
   const previewActionId = String(options?.actionId || '')
@@ -17977,6 +18267,14 @@ async function doChat(msg, options = {}) {
     userChatMessage.studioCreationCompactThreshold = creation.compactThreshold
     options.onStudioAccepted?.()
   }
+  const scopedTurn = desktopTurn && !submission?.organize && Boolean(studioThreadId || onCanvas)
+  const imageTurnScope = scopedTurn ? imageScope(studioThreadId ? 'home' : 'canvas',studioThreadId) : null
+  if (scopedTurn) {
+    Object.assign(userChatMessage, { ownerUserId, agentImageScope:imageTurnScope,
+      agentImageChoice:submission?.imageChoice || userChatMessage.agentImageChoice || {mode:'',omit:[]} })
+    assistantChatMessage.agentImageScope = imageTurnScope
+    if (studioThreadId) resetAgentImageChoice(homeImageChoice)
+  }
   prepareChatImageSubmission(assistantChatMessage, text, currentFiles, requestedActionId)
   activeChatMessageId.value = responseId
   const run = createLalangChatRun({
@@ -18009,13 +18307,14 @@ async function doChat(msg, options = {}) {
     const textExts = ['.txt','.csv','.json','.xml','.html','.css','.js','.py','.md','.yml','.yaml','.ini','.cfg','.log','.sh','.bat','.env','.sql','.ts','.jsx','.tsx','.vue','.svelte','.php','.rb','.go','.rs','.java','.c','.cpp','.h','.hpp','.swift','.kt','.gradle','.toml','.lock','.patch','.diff','.svg']
     for (const f of currentFiles) {
       if (!f.file) {
-        if (f.assetId && f.url && isChatImageAttachment(f)) {
+        if (f.assetId && f.url && (isChatImageAttachment(f) || scopedTurn && isAgentImage(f))) {
           const ref = {
             assetId: String(f.assetId),
             url: f.url,
             previewUrl: f.previewUrl || f.url,
             name: f.name || f.originalName || '共享素材',
-            type: 'image',
+            type: scopedTurn ? (f.mimeType || f.type) : 'image',
+            kind: 'image',
             attachmentId: f.attachmentId,
           }
           ref.displayLabel = chatImageAttachmentView.value.find(item => String(item.attachmentId) === String(f.attachmentId))?.displayLabel || f.name
@@ -18033,7 +18332,10 @@ async function doChat(msg, options = {}) {
       } else if (f.type?.startsWith('image/') || isImageFile(f.file)) {
         if (!desktopTurn && imgs.length >= 5) break
         if (desktopTurn && imgs.length >= 8) throw new Error('一次最多使用 8 张参考图，请分批处理。')
-        const ref = await run.waitFor(() => uploadChatAttachmentImage(f.file))
+        const alreadyStored = scopedTurn && agentImageId(userChatMessage.files.find(item => item.attachmentId === f.attachmentId))
+        const ref = alreadyStored
+          ? { assetId:alreadyStored, url:`/api/canvas/images/${encodeURIComponent(alreadyStored)}`, name:f.name }
+          : await run.waitFor(() => uploadChatAttachmentImage(f.file, scopedTurn))
         ref.attachmentId = f.attachmentId
         ref.displayLabel = chatImageAttachmentView.value.find(item => item.attachmentId === f.attachmentId)?.displayLabel || f.name
         const sentFile = userChatMessage.files.find(item => String(item.attachmentId) === String(f.attachmentId))
@@ -18064,7 +18366,7 @@ async function doChat(msg, options = {}) {
       }
     }
     if (resumedVideoAnalysis && (!videoMedia || !videoAnalysisReference)) throw new Error('视频分析恢复信息不完整，请重新分析')
-    if (currentFiles.length) setExecutionStep(assistantChatMessage, 'input', 'completed', `${currentFiles.length} 个附件已处理`)
+    if (currentFiles.length && !scopedTurn) setExecutionStep(assistantChatMessage, 'input', 'completed', `${currentFiles.length} 个附件已处理`)
     run.assertActive()
     if (scope && (scope.projectId!==workflowProjectId || workflowProjectId!==activeProjectId.value)) throw Error('项目已切换，请回到原画布重试。')
     // 如果有文本文件内容，追加到消息
@@ -18077,10 +18379,18 @@ async function doChat(msg, options = {}) {
     const history = creation?.useHistory === false ? [userChatMessage] : desktopTurn
       ? threadPrefix(allMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
     const body = buildCompactChatMessagesForRequest(history,userChatMessage)
+    if (scopedTurn) {
+      if (desktopChatProjectId !== imageTurnScope.project || imageTurnScope.project !== activeProjectId.value) throw Error('项目已切换，请在原对话中重试。')
+      const task = selectAgentImageTask({ messages:chatMsgs.value, scope:imageTurnScope, current:userChatMessage,
+        history:creation?.useHistory !== false, allowLegacy:Boolean(studioThreadId) || !(branchCurrent.value?.parent || branchCurrent.value?.at) })
+      userChatMessage.agentImageTask = { id:task.id, keys:task.entries.map(entry => entry.key) }
+      if (!await run.waitFor(() => persistChatMessages())) throw Error('无法保存附件引用，请重试。')
+    }
     const turnContext = desktopTurn ? {
       history:creation?.useHistory !== false, projectId:workflowProjectId, organize:submission?.organize === true,
+      ...(scopedTurn ? {taskAttachments:{projectId:imageTurnScope.project,thread:studioThreadId,messageId:userChatMessage.id}} : {}),
       tasks:recentMediaTasks(history,ownerUserId,workflowProjectId),
-      uploadTurns:studioThreadId ? [] : history.slice(0,-1).filter(m=>m.role==='user' && m.files?.length).slice(-4).reverse().map(m=>m.id),
+      uploadTurns:scopedTurn || studioThreadId ? [] : history.slice(0,-1).filter(m=>m.role==='user' && m.files?.length).slice(-4).reverse().map(m=>m.id),
       earlier:history.slice(0,-7).filter(m=>visibleChatAccountMessage(m) && !m.accountCard && !m.balance && !m.recharge && !m.customApi)
         .slice(-16).map(m=>({role:m.role,text:displayChatContent(m.c).slice(0,500)})),
       selection:(scope?.images || []).map(image=>image.assetId), nodes:scope?.nodes || [],
@@ -18101,7 +18411,7 @@ async function doChat(msg, options = {}) {
     // 将图片附加到最后一条用户消息
       if (imgs.length && body.length) {
         const last = [...body].reverse().find(item => item.role === 'user')
-        if (last.role === 'user') last.images = imgs
+        if (last.role === 'user' && !scopedTurn) last.images = imgs
         if (last.role === 'user') {
           const imageOrder = new Map(currentFiles.filter(isChatImageAttachment).map((item, index) => [String(item.attachmentId), index]))
           const imageRefs = new Map(imgs.filter(item => item && typeof item === 'object' && item.attachmentId).map(item => [String(item.attachmentId), item]))
@@ -18137,7 +18447,7 @@ async function doChat(msg, options = {}) {
       body: JSON.stringify({
         messages: body,
         turnContext,
-        ...(studioThreadId && studioThreadId !== 'legacy' ? { sessionId: studioThreadId } : { sessionId: customApiChatSessionId }),
+        sessionId: imageTurnScope?.session || (studioThreadId && studioThreadId !== 'legacy' ? studioThreadId : customApiChatSessionId),
         accountOperationText,
         summary: creation?.useHistory === false ? '' : (desktopTurn || studioThreadId)
           ? buildChatAccountSafeContext(history, null, ownerUserId).summary
@@ -18206,6 +18516,13 @@ async function doChat(msg, options = {}) {
     }
     chatSucceeded = true
   } catch (e) {
+    if (scopedTurn && e?.code) {
+      assistantChatMessage.errorCode = e.code
+      if (e.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE' && userChatMessage.agentImageTask?.keys.includes(e.unavailableEntry)
+          && activeChatRun === run && sameImageScope(imageTurnScope,imageScope(studioThreadId ? 'home' : 'canvas'))) {
+        imageOriginalStatus.markMissing(imageStatusKey(imageTurnScope,e.unavailableEntry))
+      }
+    }
     run.fail(e)
     clearUnsubmittedChatImageGeneration(assistantChatMessage)
     if (activeChatRun === run && !chatDisposed) {
@@ -18847,6 +19164,7 @@ function onCanvasDragLeave(e) {
   if (canvasDropDepth === 0) canvasDropActive.value = false
 }
 async function onCanvasDrop(e) {
+  if (hasChatImageDrag(e)) return
   canvasDropDepth = 0
   canvasDropActive.value = false
   const fileList = e.dataTransfer?.files
@@ -19662,7 +19980,94 @@ function openChatGenResult(result) {
   }
   viewerImg.value = url; viewerZoom.value = 100; viewerX.value = 0; viewerY.value = 0; showViewer.value = true
 }
-/** 打开聊天里用户自己上传的图片附件 */
+let chatViewerRequest = 0
+const messageViewer = ref(null)
+const chatImageNotice = text => window.$toast?.(text, 'info', 4200)
+function sameImageScope(a,b) {
+  return Boolean(a.owner && a.project && a.session && a.owner === b.owner && a.project === b.project && a.session === b.session && a.thread === b.thread)
+}
+function imageSurfaceActive(surface) { return surface === 'home' ? isCreationPage.value : activePage.value === 'workspace' && showGlobalAssistant.value }
+async function resolveChatMessageImage(request,surface) {
+  const { project, messageId, index, session, thread } = request
+  const currentEntry = () => {
+    if (!imageSurfaceActive(surface) || !sameImageScope(request,imageScope(surface))) return
+    const message = chatMsgs.value.find(row => row.id === messageId)
+    return agentMessageImageEntries(message?.files,messageId).find(entry => entry.index === index)
+  }
+  const entry = currentEntry()
+  if (!entry || (request.entryKey && request.entryKey !== entry.key)) return
+  const statusKey = imageStatusKey(request,entry.key)
+  const check = imageOriginalStatus.begin(statusKey)
+  const stillCurrent = () => currentEntry()?.key === entry.key
+  const query = new URLSearchParams({ session, thread, entry:entry.key })
+  let outcome
+  try {
+    await desktopChatSave
+    if (!stillCurrent()) return
+    const { image } = await studioRequest(`projects/${encodeURIComponent(project)}/chat/attachments/${encodeURIComponent(messageId)}/${index}?${query}`)
+    if (!stillCurrent() || !image?.id || image.id !== entry.assetId) return
+    outcome = 'available'
+    return image
+  } catch (error) {
+    if (!stillCurrent()) return
+    if (error.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE' && error.unavailableEntry === entry.key) outcome = 'missing'
+    throw error
+  } finally {
+    imageOriginalStatus.finish(statusKey,check,outcome)
+  }
+}
+async function reuseChatMessageImage(request,surface) {
+  if (!isDesktopStudio || chatBusy.value || projectHydrating || !imageSurfaceActive(surface) || !sameImageScope(request,imageScope(surface))) return
+  try {
+    const image = await resolveChatMessageImage(request,surface)
+    if (!image) return
+    if (chatBusy.value || !imageSurfaceActive(surface) || !sameImageScope(request,imageScope(surface))) return
+    if (surface === 'home') { studioCreationHome.value?.addMessageImage(image); return }
+    const item = assetToCreationAttachment(image)
+    const issue = creationAttachmentIssue(item,{mode:'agent',library:true})
+    if (issue) { chatImageNotice(issue); return }
+    const result = mergeCreationAttachments(attachFiles.value,[item])
+    attachFiles.value = result.files
+    if (result.skipped) chatImageNotice('图片已在当前草稿中。')
+    if (result.limitReached) chatImageNotice('每条消息最多添加 5 个附件。')
+  } catch { chatImageNotice(AGENT_IMAGE_MISSING) }
+}
+function onCanvasChatImageDrop(event) {
+  const source = takeChatImageDrop(event)
+  if (source) void reuseChatMessageImage(source,'canvas')
+}
+async function viewChatMessageImage(message,index,trigger,surface) {
+  const request = { ...imageScope(surface), messageId:message.id, index }
+  if (!sameImageScope(request,imageScope(surface))) return
+  const images = (message.files || []).flatMap((file,i) => isAgentImage(file) ? [i] : [])
+  const sequence = ++chatViewerRequest
+  try {
+    const image = await resolveChatMessageImage(request,surface)
+    if (!image) return
+    if (sequence !== chatViewerRequest || !imageSurfaceActive(surface) || !sameImageScope(request,imageScope(surface))) return
+    resetViewerState()
+    messageViewer.value = { request, images, image, surface, trigger }
+    viewerLibraryReturnFocus = trigger
+    viewerOriginal.value = image.url
+    viewerChatSource.value = { assetId:image.id, url:image.url, previewUrl:image.previewUrl, name:image.name }
+    viewerImg.value = image.url; viewerZoom.value = 100; viewerX.value = 0; viewerY.value = 0; showViewer.value = true
+    nextTick(() => viewerOverlayRef.value?.focus({ preventScroll:true }))
+  } catch { if (sequence === chatViewerRequest) chatImageNotice(AGENT_IMAGE_MISSING) }
+}
+function navigateChatMessageImage(offset) {
+  const state = messageViewer.value
+  if (!state) return
+  const index = state.images[state.images.indexOf(state.request.index) + offset]
+  if (index === undefined) return
+  const message = chatMsgs.value.find(row => row.id === state.request.messageId)
+  if (message) void viewChatMessageImage(message,index,state.trigger,state.surface)
+}
+function onMessageViewerError() {
+  if (!messageViewer.value) return
+  closeViewer({force:true})
+  chatImageNotice(AGENT_IMAGE_MISSING)
+}
+/** 打开网页聊天里用户自己上传的图片附件或旧资产入口 */
 function openChatAttachmentViewer(file) {
   const url = String(file?.previewUrl || file?.url || '')
   if (!url) return
@@ -19676,6 +20081,7 @@ function openChatAttachmentViewer(file) {
   viewerImg.value = url; viewerZoom.value = 100; viewerX.value = 0; viewerY.value = 0; showViewer.value = true
 }
 function resetViewerState() {
+  messageViewer.value = null
   viewerOriginal.value = ''
   viewerSvg.value = null
   viewerFolder.value = { assetId: '', opening: false, error: '' }
@@ -19937,6 +20343,7 @@ async function onDepthStudioExported({ blob, filename, downloadUrl }) {
 function closeViewer(options = {}) {
   if (!options.force && !viewerLibraryOrigin.value && viewerZoom.value > 100) { viewerZoom.value = 100; viewerX.value = 0; viewerY.value = 0; return }
   const returnFocus = viewerLibraryReturnFocus
+  chatViewerRequest++
   showViewer.value = false
   endViewerSelect()
   resetViewerState()
@@ -21636,6 +22043,7 @@ function closeToolsMenu() {
 }
 
 function positionToolsPanelNearCard(card, { commit = true } = {}) {
+  if (canvasControlScaleStyle.value) return null
   const { width: viewportWidth, height: viewportHeight } = canvasViewportSize.value
   const anchorRect = canvasWorldRectToViewportRect(rectOfCardForLink(card), currentCanvasCamera(), viewportWidth, viewportHeight)
   const maxWidth = Math.max(1, viewportWidth - 24)
@@ -21745,6 +22153,7 @@ function selectCanvasTool(id) {
     })
     return
   }
+  if (canvasControlScaleStyle.value) canvasAccessFormTrigger = document.activeElement
   activeToolId.value = id
   toolParams.value = defaultToolParams(id)
   nextTick(() => {
@@ -22968,6 +23377,10 @@ async function loadAdminInfo() {
 
 let restoreAssetAssistant = false
 function switchPage(key) {
+  if (key !== 'workspace') {
+    stopCanvasFocus()
+    finishCanvasBackgroundClick({ clearSelection: false })
+  }
   if (key === 'assets') {
     if (activePage.value !== 'assets') restoreAssetAssistant = activePage.value === 'workspace' && showGlobalAssistant.value
     projectMenuOpen.value = false
@@ -23103,7 +23516,11 @@ function onCardLeave(e) {
 // Lifecycle
 function closeCanvasMenusOnOutsidePointer(e) {
   const target = e?.target
-  if (!target?.closest?.('.pc-dd, .canvas-prompt-settings-trigger, .canvas-image-settings, .canvas-video-settings')) {
+  if (!canvasViewport.value?.contains(target)) {
+    finishCanvasBackgroundClick()
+    stopCanvasFocus()
+  }
+  if (!target?.closest?.('.pc-dd, .workflow-settings, .canvas-prompt-settings-trigger, .canvas-image-settings, .canvas-video-settings')) {
     const active = document.activeElement
     if (active?.matches('.canvas-image-settings input')) active.blur()
     closePromptDd()
@@ -23140,6 +23557,8 @@ async function openRequestedWorkspaceSection() {
   window.history.replaceState({}, '', '/arch-preview')
 }
 onUnmounted(() => {
+  if (canvasFocusAnimation) cancelAnimationFrame(canvasFocusAnimation)
+  finishCanvasBackgroundClick({ clearSelection: false })
   persistEmergencyProjectDraft()
   void flushCanvasProjectSave()
   if (projectSaveTimer) clearTimeout(projectSaveTimer)
@@ -23463,24 +23882,6 @@ async function doLogin() {
   } catch (e) {
     loginErr.value = e.message
   }
-}
-function openCanvasNodeMenu(e) {
-  const viewport = canvasViewport.value
-  resetCanvasViewportScroll(viewport)
-  if (!viewport) return
-  const rect = viewport.getBoundingClientRect()
-  const world = clientToWorld(e.clientX, e.clientY)
-  const menuW = 248
-  const menuH = Math.min(66 + 48 * canvasNodeMenuEntries.value.length, Math.max(180, rect.height - 20))
-  canvasNodeMenu.value = {
-    left: Math.max(10, Math.min(rect.width - menuW - 10, e.clientX - rect.left + 8)),
-    top: Math.max(10, Math.min(rect.height - menuH - 10, e.clientY - rect.top + 8)),
-    clientX: e.clientX,
-    clientY: e.clientY,
-    worldX: world.x,
-    worldY: world.y,
-  }
-  hideCardToolbar()
 }
 function openCanvasContextMenu(e) {
   const viewport = canvasViewport.value
@@ -24646,6 +25047,141 @@ function closeWallpaperPop(e) {
   showWallpaper.value = false
 }
 window.addEventListener('click', closeWallpaperPop)
+const canvasAccessToggle = ref(null)
+const canvasAccessCollapsed = ref(null)
+const canvasAccessFrameChoice = ref(null)
+const showCanvasAccessForm = ref(false)
+let canvasAccessFormTrigger = null
+let canvasAccessFocusWasInPanel = false
+const canvasAccessOwner = computed(() => showCanvasMultiBar.value ? null : activeCardId.value)
+const canvasAccessFrame = computed(() => {
+  const frames = canvasFrames.value
+  return frames.find(f => f.id === drawingFrameId.value) || frames.find(f => f.id === canvasAccessFrameChoice.value) || frames.find(f => f.id === activeFrameId.value) || frames[0]
+})
+const canvasAccessAnchor = computed(() => {
+  if (canvasAccessOwner.value != null) return canvasDomSelector('data-card-id', canvasAccessOwner.value)
+  if (drawingFrameId.value != null) return canvasDomSelector('data-frame-id', drawingFrameId.value)
+  if (showCanvasMultiBar.value && toolsMenuCardId.value != null) return canvasDomSelector('data-card-id', toolsMenuCardId.value)
+  return null
+})
+const { lane: canvasAccessLane, schedule: scheduleCanvasControlAccess } = useCanvasControlAccess(
+  () => canvasViewport.value, () => !!canvasControlScaleStyle.value,
+  () => canvasAccessAnchor.value, () => canvasMotionActive.value || Boolean(canvasPointer),
+  () => [showGlobalAssistant.value, showCanvasMiniMap.value],
+)
+const canvasAccessOpen = computed(() => {
+  if (!canvasAccessLane.value) return false
+  if (canvasAccessCollapsed.value !== null) return !canvasAccessCollapsed.value
+  return !canvasAccessLane.value.needsDisclosure && !!(canvasAccessOwner.value || showCanvasMultiBar.value || activeFrameId.value || drawingFrameId.value)
+})
+const canvasAccessStyle = computed(() => {
+  const l = canvasAccessLane.value
+  return l ? { '--access-left': `${l.x}px`, '--access-top': `${l.y}px`, '--access-width': `${l.width}px`, '--access-height': `${l.height}px` } : { visibility: 'hidden' }
+})
+const canvasAccessFormShown = computed(() => !!activeToolId.value && showCanvasAccessForm.value)
+watch([canvasAccessOwner, showCanvasMultiBar, activeProjectId], () => {
+  canvasAccessFocusWasInPanel = !!document.activeElement?.closest('.canvas-access-panel')
+  canvasAccessCollapsed.value = null
+  canvasAccessFrameChoice.value = null
+  showCanvasAccessForm.value = !!activeToolId.value
+  nextTick(() => {
+    const pane = canvasViewport.value?.querySelector('.canvas-access-node')
+    if (pane) { pane.scrollTop = 0; pane.scrollLeft = 0 }
+    if (canvasAccessToggle.value && document.activeElement === document.body && canvasAccessOpen.value && canvasAccessFocusWasInPanel) {
+      canvasAccessToggle.value.focus({ preventScroll: true })
+    }
+    canvasAccessFocusWasInPanel = false
+  })
+})
+watch(canvasControlScaleStyle, (style, previous) => {
+  if (!style && previous) {
+    canvasAccessCollapsed.value = null
+    scheduleToolbarSync()
+  }
+}, { flush: 'post' })
+watch(activeToolId, (id, old) => {
+  showCanvasAccessForm.value = !!id
+  if (!canvasControlScaleStyle.value || !canvasAccessOpen.value) return
+  if (id) {
+    nextTick(() => {
+      const pane = canvasViewport.value?.querySelector('.canvas-access-form')
+      if (!pane) return
+      pane.scrollTop = 0
+      pane.focus({ preventScroll: true })
+    })
+  } else if (old) nextTick(() => {
+    const trigger = canvasAccessFormTrigger
+    canvasAccessFormTrigger = null
+    if (trigger?.isConnected && trigger.getClientRects().length && !trigger.closest('.canvas-access-form')) trigger.focus({ preventScroll: true })
+    else if (canvasViewport.value?.ownerDocument.activeElement === document.body) canvasAccessToggle.value?.focus({ preventScroll: true })
+  })
+})
+function canvasAccessOwns(card) {
+  return !!canvasControlScaleStyle.value && canvasAccessOwner.value === card.id
+}
+function canvasAccessOwnsFrame(frame) {
+  return !!canvasControlScaleStyle.value && canvasAccessFrame.value?.id === frame.id
+}
+function canvasAccessCardLabel(card) {
+  return card.infoTitle || card.promptLabel || card.workflowTitle || card.title || card._filename ||
+    (isCanvasImportToolCard(card) ? '图片拆解节点' : isVideoCard(card) ? '视频节点' : isMediaCard(card) ? '媒体节点' : '画布节点')
+}
+function onCanvasAccessCardKeydown(event, card) {
+  if (!canvasControlScaleStyle.value || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+  event.preventDefault()
+  event.stopPropagation()
+  setCanvasPick([card.id])
+  showCardToolbar(card.id)
+  canvasAccessCollapsed.value = false
+  nextTick(() => canvasAccessToggle.value?.focus({ preventScroll: true }))
+}
+function onCanvasAccessFocus(event) {
+  if (!canvasControlScaleStyle.value || !event.target?.matches('.canvas-card, .info-card-title-input, .info-card-textarea, .prompt-card-ta')) return
+  if (event.target.closest('.canvas-access')) return
+  const cardId = event.target.closest('[data-card-id]')?.dataset.cardId
+  if (!cardId || cardId === activeCardId.value || showCanvasMultiBar.value) return
+  const card = findCardById(cardId)
+  if (!card) return
+  const focused = event.target
+  setCanvasPick([card.id])
+  showCardToolbar(card.id)
+  if (isInfoCard(card)) nextTick(() => {
+    if (document.activeElement === document.body && focused.getClientRects().length) focused.focus({ preventScroll: true })
+  })
+}
+function toggleCanvasAccess() {
+  if (canvasAccessOpen.value) collapseCanvasAccess()
+  else canvasAccessCollapsed.value = false
+}
+function collapseCanvasAccess() {
+  if (promptParamsOpen.value) closePromptDd()
+  closeInfoFieldMenu()
+  canvasAccessCollapsed.value = true
+  canvasAccessToggle.value?.focus({ preventScroll: true })
+}
+function closeCanvasAccessForm() {
+  activeToolId.value = ''
+}
+function onCanvasAccessKeydown(event) {
+  // Portal controls see their original key handlers first. Don't let Space,
+  // Backspace or Delete edit the canvas while operating the inspector.
+  if (event.key !== 'Escape') { event.stopPropagation(); return }
+  if (event.defaultPrevented) { event.stopPropagation(); return }
+  if (promptDdKey.value) { closePromptDd({ returnFocus: true }) }
+  else if (infoFieldMenu.value) {
+    closeInfoFieldMenu()
+    canvasViewport.value?.querySelector('.canvas-access .info-fields-bar button')?.focus({ preventScroll: true })
+  } else if (event.target.closest('.canvas-access-form') && activeToolId.value) closeCanvasAccessForm()
+  else if (canvasAccessOpen.value) collapseCanvasAccess()
+  else return
+  event.preventDefault()
+  event.stopPropagation()
+}
+function focusAccessInfoOptions(card) {
+  if (!canvasAccessOwns(card)) return
+  nextTick(() => canvasViewport.value?.querySelector('.canvas-access .info-field-menu-grid button')?.focus())
+}
+
 </script>
 
 <style>
@@ -26225,6 +26761,10 @@ window.addEventListener('click', closeWallpaperPop)
 .viewer-select-info .vsi-btn:hover{background:rgba(255,255,255,.16)}
 .viewer-select-info .vsi-btn.primary{border-color:var(--ui-action,#2563EB);background:var(--ui-action,#2563EB);color:#fff}
 .viewer-select-info .vsi-btn.primary:hover{background:color-mix(in srgb, var(--ui-action,#2563EB) 82%, #000)}
+.message-viewer-nav{position:fixed;z-index:1002;top:20px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:4px 10px;border-radius:20px;background:#191b25;color:#fff;font-size:13px}
+.message-viewer-nav button{background:transparent;color:inherit;border:0;padding:0 7px;cursor:pointer;font-size:22px}
+.message-viewer-nav button:disabled{opacity:.35;cursor:default}
+.message-viewer-nav button:focus-visible{outline:2px solid currentColor}
 .viewer-tip{position:fixed;top:24px;left:50%;transform:translateX(-50%);z-index:1001;margin:0;padding:6px 14px;border-radius:9999px;background:rgba(255,255,255,.1);backdrop-filter:blur(20px);border:.5px solid rgba(255,255,255,.1);color:rgba(255,255,255,.72);font-size:11px}
 /* 缩放/操作分组：桌面一行，窄屏拆行，保证「框选工具」永远在屏内 */
 .vzb-group{display:flex;align-items:center;gap:4px;min-width:0}
@@ -28679,4 +29219,5 @@ strong .ga-inst-pill.is-debug{color:#fbbf24;background:rgba(251,191,36,.12);bord
 <style src="../styles/lalang-deeix-chat.css"></style>
 <style src="../styles/prompt-card-controls.css"></style>
 <style src="../styles/canvas-node-bars.css"></style>
+<style src="../styles/canvas-control-access.css"></style>
 <style src="../styles/desktop-contrast.css"></style>

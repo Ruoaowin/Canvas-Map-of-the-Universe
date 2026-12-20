@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { AGENT_IMAGE_MISSING } from '../../shared/agent-image-context.js';
 import { buildCustomAgentRequest, createCustomAgentCollector, readCustomAgentResponse } from '../../server/services/custom-api-agent.js';
 import { customApiRequest } from '../../server/services/custom-api-http.js';
 import { buildCustomMediaRequest, limitedResponse, parseCustomMediaResult } from '../../server/services/custom-api-media.js';
@@ -59,6 +61,15 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       const record = assets.get(id);
       const temporary = id.startsWith('temp-') ? store.read('tempImage', id) : null;
       if (temporary) return { ...dataMedia(temporary.base64, temporary.mime), name: temporary.name };
+      if (row.expectedOriginalSha256) {
+        const unavailable = () => desktopError(AGENT_IMAGE_MISSING,'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE',409);
+        if (record?.sha256 !== row.expectedOriginalSha256) throw unavailable();
+        let bytes;
+        try { bytes = await readFile(assets.locate(record).path,{signal}); }
+        catch (error) { signal?.throwIfAborted(); throw unavailable(); }
+        if (bytes.length !== record.size || createHash('sha256').update(bytes).digest('hex') !== record.sha256) throw unavailable();
+        return { bytes, mime:record.mime, name:record.name };
+      }
       if (!record) throw desktopError('参考素材已删除或不存在', 'DESKTOP_ASSET_MISSING', 404);
       return { bytes: await readFile(assets.locate(record).path), mime: record.mime, name: record.name };
     }

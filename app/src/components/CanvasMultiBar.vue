@@ -1,11 +1,9 @@
 <template>
   <CanvasNodeBar
-    ref="bar"
     :kind="groupTitle ? 'group' : 'selection'"
     :label="groupTitle ? '分组节点操作' : '多选节点操作'"
     class="canvas-multi-bar"
     :class="{ show: visible }"
-    :style="barStyle"
     @pointerdown.stop
     @pointerup.stop
     @wheel.stop
@@ -31,13 +29,12 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import CanvasNodeBar from './CanvasNodeBar.vue'
 import CanvasNodeAction from './CanvasNodeAction.vue'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
-  barStyle: { type: Object, default: null },
   pickedCount: { type: Number, default: 0 },
   groupTitle: { type: String, default: '' },
   promptCount: { type: Number, default: 0 },
@@ -52,7 +49,4 @@ const summary = computed(() => [
   `已选 ${props.pickedCount}`, props.groupTitle,
   props.promptCount ? `提示词 ${props.promptCount}` : '', props.infoCount ? `信息 ${props.infoCount}` : '',
 ].filter(Boolean).join(' · '))
-const bar = ref(null)
-// Parent updates the measured overlay element directly during canvas motion.
-defineExpose({ el: computed(() => bar.value?.el) })
 </script>

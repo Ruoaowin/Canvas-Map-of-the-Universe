@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { desktopError } from './store.js';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
+import { resolveAgentTurnImages } from './agent-image-context.js';
 
 // With the text transport, keep potential tool envelopes private, even across chunk boundaries.
 // A native function call can arrive after a text preamble, so those turns are committed as a unit.
@@ -77,7 +78,7 @@ function fallbackReason(error) {
   return '';
 }
 
-export function registerChat(app, { store, models, upstream, platform, tasks, assets }) {
+export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -87,7 +88,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     const last=supplied.findLast(row=>row.role==='user');
     if (!last) throw desktopError('请输入一条消息');
     const messages=body.turnContext?.history===false ? [last] : supplied.slice(0,supplied.lastIndexOf(last)+1);
-    const references=Array.isArray(last.images)?last.images:[];
+    let references=Array.isArray(last.images)?last.images:[];
+    let scopedImages;
     const requestId=String(body.idempotencyKey || randomUUID());
     if (!/^[A-Za-z0-9_-]{1,160}$/.test(requestId)) throw desktopError('请求标识无效');
     const controller=new AbortController();
@@ -106,9 +108,10 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     function finish(result) {
       if (result.error) {
         stage('audit','failed',result.error);
-        result={content:result.error,tasks:[]};
+        result={content:result.error,tasks:[], imageTerminal:true};
       }
       if (body.stream===false) return res.json({ok:true,...result});
+      if (result.imageClarification || result.imageTerminal || result.workflow) emit({_agentImageState:result.imageClarification ? 'clarification' : 'terminal'});
       if (result.workflow) emit({_workflow:result.workflow,_workflowSources:result.sources});
       for (const card of result.tasks) emit({_customApiTask:card});
       if (result.content && !stream.streamed) emit({content:result.content});
@@ -116,6 +119,10 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       res.end();
     }
     try {
+      if (body.turnContext?.taskAttachments) {
+        scopedImages = await resolveAgentTurnImages(req, body, {store, assets, projects});
+        references = last.images = scopedImages.references;
+      }
       const feature=messages.some(row=>row.images?.length)?'vision':'agent';
       let selection=await models.select(feature,body.modelId);
       const once=store.once('agent',requestId,requestId,()=>store.write('agent',requestId,{id:requestId}));
@@ -138,6 +145,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         const urls=await upstream.inputImages(row.images,signal);
         return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}}))]};
       }));
+      if (scopedImages) stage('input','completed',references.length ? `${references.length} 张已核验原图` : '没有图片输入');
       const { turnContext, previousImageTaskId, branchProjectId, ...platformBody }=body;
       if (turnContext?.history===false) platformBody.summary='';
       const cloudRequest=(turns,turn=0)=>platform.request('/api/chat/desktop',{
@@ -157,7 +165,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       if (last.media || body.videoAnalysis) throw desktopError('当前自有对话模板支持文字与图片输入');
       const canvas=body.assistantContext?.canvasWorkflow===true;
       const organize=canvas && turnContext?.organize===true;
-      const book=sourceBook(body,references,{tasks,assets,store});
+      const book=sourceBook(body,references,{tasks,assets,store,scopedImages});
       const capabilities=await models.agentCapabilities();
       const queue=cloud?[]:models.fallbackFor(feature,selection);
       const attempts=[];

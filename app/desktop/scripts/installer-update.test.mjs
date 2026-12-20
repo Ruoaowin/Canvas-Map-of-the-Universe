@@ -27,7 +27,8 @@ async function temp(t) {
 function client(directory, fetchImpl, events = []) {
   return createInstallerUpdate({ directory, fetchImpl, retryMs: 1, timeoutMs: 1000, notify: s => events.push(s) })
 }
-const tail = () => new Response(data.subarray(6), { status: 206, headers: { 'content-range': 'bytes 6-11/12' } })
+const tag = '"test-v31"'
+const tail = () => new Response(data.subarray(6), { status: 206, headers: { 'content-range': 'bytes 6-11/12', etag: tag } })
 
 test('只接受同仓库、更新的正式 x64 Setup，排除歧义、降级、预发布及非安装版', () => {
   assert.equal(candidate.name, name)
@@ -76,7 +77,7 @@ test('并行核对官网和 GitHub 正式版，官网异常时使用备用源', 
       if(mode==='too-large') return new Response('a'.repeat(524289))
       return Response.json(manifest)
     }})
-    assert.deepEqual(calls,[latestEndpoint,githubEndpoint])
+    assert.deepEqual(calls,['timeout','offline'].includes(mode) ? [latestEndpoint,githubEndpoint,latestEndpoint] : [latestEndpoint,githubEndpoint])
     if(mode==='ok') assert.equal(result.installer.url,manifest.downloadUrl)
     assert.equal(result.installer.hash,hash)
   }
@@ -137,29 +138,29 @@ test('有效原安装包无需联网；断网或下载散列不匹配时不交�
   }
 })
 
-test('官网安装包中断时从 GitHub 官方资产继续下载并校验', async t => {
+test('官网安装包中断时，GitHub 官方资产从零下载并校验', async t => {
   const directory=await temp(t)
   const source=websiteReleaseInfo(manifest,'2.1.30',true).installer
   const requests=[]
   const update=client(directory,async (address, {headers})=>{
-    requests.push([address,headers.Range]);return requests.length===1?new Response(data.subarray(0,6)):tail()
+    requests.push([address,headers.Range]);return requests.length===1?new Response(data.subarray(0,6),{headers:{etag:tag}}):new Response(data)
   })
   update.start(source)
   assert.equal((await update.settled()).phase,'ready')
-  assert.deepEqual(requests,[[manifest.downloadUrl,undefined],['https://api.github.com/repositories/1482268028/releases/assets/17','bytes=6-']])
+  assert.deepEqual(requests,[[manifest.downloadUrl,undefined],['https://api.github.com/repositories/1482268028/releases/assets/17',undefined]])
   assert.deepEqual(await readFile(join(directory,name)),data)
 })
 
-test('断线后从已落盘的字节续传，重复点击只产生一项任务', async t => {
+test('断线后备用官方端点重新下载，重复点击只产生一项任务', async t => {
   const directory = await temp(t), requests = [], events = []
   const update = client(directory, async (address, { headers }) => {
     requests.push([address, headers.Range])
-    return requests.length === 1 ? new Response(data.subarray(0, 6)) : tail()
+    return requests.length === 1 ? new Response(data.subarray(0, 6)) : new Response(data)
   }, events)
   assert(update.start(candidate))
   assert.equal(update.start(candidate), false)
   assert.equal((await update.settled()).phase, 'ready')
-  assert.deepEqual(requests, [[candidate.url, undefined], [candidate.browserUrl, 'bytes=6-']])
+  assert.deepEqual(requests, [[candidate.url, undefined], [candidate.browserUrl, undefined]])
   assert(events.some(s => s.phase === 'retrying'))
   assert(events.some(s => s.phase === 'verifying'))
   assert.deepEqual(await readFile(join(directory, name)), data)
@@ -178,7 +179,7 @@ test('用户暂停，重开后继续；服务端忽略 Range 时从头写入', a
       controller.enqueue(data.subarray(0, 6))
       signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
     },
-  })))
+  }), { headers: { etag: tag } }))
   update.start(candidate)
   for (let i = 0; i < 100 && (await stat(join(directory, part)).catch(() => null))?.size !== 6; i++) await delay(5)
   await update.pause()
@@ -205,10 +206,10 @@ test('损坏、续传错位、异常下载来源都不进入安装阶段', async
 
 test('网络持续中断时有界重试，之后可手动重试', async t => {
   let count = 0
-  const update = client(await temp(t), async () => ++count < 5 ? Response.error() : new Response(data))
+  const update = client(await temp(t), async () => ++count < 3 ? Response.error() : new Response(data))
   update.start(candidate)
   assert.equal((await update.settled()).phase, 'failed')
-  assert.equal(count, 4)
+  assert.equal(count, 2)
   update.start(candidate)
   assert.equal((await update.settled()).phase, 'ready')
 })

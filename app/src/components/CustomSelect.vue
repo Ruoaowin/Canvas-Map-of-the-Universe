@@ -238,6 +238,29 @@ function onViewportChange() {
   if (open.value) updatePlacement()
 }
 
+// A canvas toolbar can change its own zoom or move while the menu is in body.
+watch(open, (shown, _old, onCleanup) => {
+  const trigger = triggerRef.value
+  const viewport = trigger?.closest('.infinite-cv')
+  if (!shown || !viewport) return
+  let frame = 0
+  const reposition = () => {
+    if (!frame) frame = requestAnimationFrame(() => {
+      frame = 0
+      updatePlacement()
+    })
+  }
+  const observer = new MutationObserver(reposition)
+  for (const element of [viewport, trigger.closest('.canvas-access'), trigger.closest('.canvas-frame-ui'), trigger.closest('.canvas-world'),
+    trigger.closest('.canvas-tool-panel, .wc-toolbar-float, .canvas-multi-bar-anchor')]) {
+    if (element) observer.observe(element, { attributes: true, attributeFilter: ['style'] })
+  }
+  onCleanup(() => {
+    observer.disconnect()
+    cancelAnimationFrame(frame)
+  })
+})
+
 watch(() => props.disabled, (disabled) => {
   if (disabled) closeDropdown()
 })

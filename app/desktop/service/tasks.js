@@ -122,7 +122,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const task = await prepare(kind, body, keyed || randomUUID(), canvas);
     return store.once('task', keyed, task.id, () => store.write('task', task.id, task)).value || requireTask(task.id);
   }
-  async function prepare(kind, body, id, canvas) {
+  async function prepare(kind, body, id, canvas, useAgentOriginals = false) {
     const operation = classify(kind, body);
     const route = await models.select(operation.feature, body.modelId);
     if (operation.feature === 'masked-edit' && route.model?.adapter === 'gemini-image' && !operation.mask && !operation.selectionInput) {
@@ -132,12 +132,16 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     if (route.source === 'platform' && !platformAccount) throw desktopError('请先连接平台账号', 'PLATFORM_LOGIN_REQUIRED', 401);
     const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
     if (canvas && task.kind === 'image') task.canvasResult = true;
+    if (useAgentOriginals) task.useAgentOriginals = true;
     return task;
   }
   // Resolve the entire proposal before storing any cards. No generation or billing here.
   async function draftBatch(entries, signal) {
     if (!entries.length || entries.length > 4 || entries.some(e=>!['image','edit','video'].includes(e.kind))) throw desktopError('任务明细无效');
-    const drafts = await Promise.all(entries.map(({kind, body}) => prepare(kind, body, randomUUID(), false)));
+    const drafts = await Promise.all(entries.map(({kind, body}) => {
+      const { useAgentOriginals, ...proposal } = body;
+      return prepare(kind, proposal, randomUUID(), false, useAgentOriginals === true);
+    }));
     signal.throwIfAborted();
     return store.transaction(() => drafts.map(task => view(store.write('task', task.id, task))));
   }
@@ -354,7 +358,10 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       submitted.imagePreferences = { timeoutSeconds, ...(task.canvasResult ? { formats, transport } : {}) };
       // Freeze the preference at confirmation. Mask coordinates require the original source pixels.
       if (task.references.length && task.feature !== 'masked-edit' && !task.mask && !task.selectionInput) {
-        submitted.imagePreferences.referenceImages = referencePreferences();
+        const prefs = referencePreferences();
+        // Agent originals were explicitly selected for this task. Transport preferences still
+        // apply, but never transcode those originals before the provider receives them.
+        submitted.imagePreferences.referenceImages = task.useAgentOriginals && prefs ? { ...prefs, compress:false } : prefs;
       }
       const svg = task.parameters.acceptSvg || (task.canvasResult && formats.length === 1 && formats[0] === 'svg');
       const parameters = { ...task.parameters };

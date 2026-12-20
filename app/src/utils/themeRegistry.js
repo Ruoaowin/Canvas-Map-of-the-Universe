@@ -74,6 +74,8 @@ export const THEME_TOKENS = Object.freeze([
 
   // ── 状态色 ─────────────────────────────────────────────────────────────
   { id: 'danger', name: '错误 / 危险', category: 'status', kind: 'color', var: '--ui-danger', alias: ['--red'], usage: '删除、失败状态', dark: '#FDA29B', light: '#B42318' },
+  { id: 'dangerSolid', name: '危险按钮底色', category: 'status', kind: 'color', var: '--ui-danger-solid', usage: '资产库确认删除背景', dark: '#B42318', light: '#B42318' },
+  { id: 'onDanger', name: '危险按钮文字', category: 'status', kind: 'color', var: '--ui-on-danger', usage: '资产库确认删除文字', dark: '#FFFFFF', light: '#FFFFFF' },
   { id: 'success', name: '成功', category: 'status', kind: 'color', var: '--ui-success', alias: ['--green'], usage: '完成、已保存', dark: '#6CE9A6', light: '#067647' },
   { id: 'warning', name: '警告', category: 'status', kind: 'color', var: '--ui-warning', usage: '配额、待确认', dark: '#FEC84B', light: '#854D0E' },
   { id: 'info', name: '信息', category: 'status', kind: 'color', var: '--ui-info', alias: ['--cyan'], usage: '提示、说明标记', dark: '#8AB4FF', light: '#1D4ED8' },

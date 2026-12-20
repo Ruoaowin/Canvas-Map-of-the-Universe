@@ -32,11 +32,13 @@
           <div ref="threadContent" class="ch-thread-content"><slot name="conversation" /></div>
         </div>
 
-        <form class="ch-composer" data-ch="composer" @submit.prevent="submit">
+        <form class="ch-composer" data-ch="composer" @submit.prevent="submit" @dragover="allowChatImageDrop" @drop="onMessageImageDrop">
+          <slot v-if="currentMode === 'agent' && activeDraft.params.useHistory" name="agent-image-context" :has-explicit="imageFileCount > 0" />
           <div class="ch-composer-head">
             <div v-if="attachmentsEnabled" class="ch-attach-wrap">
               <button
                 type="button"
+                ref="attachTrigger"
                 class="ch-attach"
                 data-ch="attach"
                 :aria-label="`添加附件 · 支持 ${acceptLabel}`"
@@ -44,10 +46,12 @@
                 aria-haspopup="menu"
                 :aria-expanded="attachMenuOpen"
                 @click="toggleAttachMenu"
+                @keydown.down.prevent="openAttachMenu(0)"
+                @keydown.up.prevent="openAttachMenu(-1)"
               >
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
               </button>
-              <div v-if="attachMenuOpen" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件">
+              <div v-if="attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
                 <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
                   <span><strong>本地上传</strong><small>支持 {{ acceptLabel }}，最多 5 个</small></span>
@@ -334,8 +338,8 @@
       :video-references-allowed="videoReferencesAllowed"
       :public-video-required="publicVideoRequired"
       :existing-ids="existingAssetIds"
-      :existing-count="files.length"
-      @close="assetPickerOpen = false"
+      :existing-count="uniqueAttachmentCount"
+      @close="closeAssetPicker"
       @confirm="addLibraryAssets"
     />
     <dialog v-if="previewFile" ref="previewDialog" class="ch-preview" :aria-label="`附件预览：${previewFile.name}`" @cancel.prevent="closeAttachmentPreview" @click="onPreviewBackdrop">
@@ -384,14 +388,17 @@ import {
 } from '../../shared/context-budget.js'
 import StudioHomeCases from './StudioHomeCases.vue'
 import CreationAssetPicker from './CreationAssetPicker.vue'
+import { allowChatImageDrop, hasChatImageDrag, takeChatImageDrop } from '../utils/chat-image-drag.js'
 import { assetNumberLabel } from '../../shared/asset-library.js'
 import {
   assetToCreationAttachment,
   attachmentKey,
+  CREATION_ATTACHMENT_LIMIT,
   creationAttachmentIssue,
   creationAttachmentKind,
   isCreationDocument,
   mergeCreationAttachments,
+  uniqueCreationAttachments,
 } from '../utils/creationAttachments.js'
 
 const props = defineProps({
@@ -405,7 +412,7 @@ const props = defineProps({
   conversationHistory: { type: Array, default: () => [] },
   conversationBusy: { type: Boolean, default: false },
 })
-const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation'])
+const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image'])
 
 const historyId = `studio-history-${useId()}`
 const historyPanel = ref(null)
@@ -471,6 +478,7 @@ const fileInput = ref(null)
 const previewDialog = ref(null)
 const previewFile = ref(null)
 const attachMenuOpen = ref(false)
+const attachTrigger = ref(null), attachMenu = ref(null)
 const assetPickerOpen = ref(false)
 const thumbFailures = reactive(new Set())
 const localPreviewUrls = new Map()
@@ -529,6 +537,7 @@ const files = computed(() => activeDraft.value.files)
 const videoReferencesAllowed = computed(() => videoCapabilitiesForModel(currentModel.value || {}).maxReferenceVideos > 0)
 const publicVideoRequired = computed(() => requiresPublicVideo(currentModel.value))
 const existingAssetIds = computed(() => files.value.map((file) => String(file.assetId || '')).filter(Boolean))
+const uniqueAttachmentCount = computed(() => uniqueCreationAttachments(files.value).length)
 const submitLabel = computed(() => SUBMIT_LABELS[currentMode.value] || SUBMIT_LABELS.agent)
 const attachmentsEnabled = computed(() => currentMode.value !== 'audio')
 const characterCount = computed(() => activeDraft.value.text.length)
@@ -895,14 +904,42 @@ function openFilePicker() {
   if (busy.value || !attachmentsEnabled.value) return
   fileInput.value?.click()
 }
-function toggleAttachMenu() {
+function focusAttachTrigger() {
+  nextTick(() => attachTrigger.value?.focus({ preventScroll: true }))
+}
+function openAttachMenu(index) {
   if (busy.value || !attachmentsEnabled.value) return
   closeModelMenu()
-  attachMenuOpen.value = !attachMenuOpen.value
+  attachMenuOpen.value = true
+  if (index !== undefined) nextTick(() => attachMenu.value?.querySelectorAll('[role="menuitem"]')[index === -1 ? 1 : 0]?.focus())
+}
+function toggleAttachMenu(event) {
+  if (attachMenuOpen.value) attachMenuOpen.value = false
+  else openAttachMenu(event.detail === 0 ? 0 : undefined)
+}
+function attachMenuKey(event) {
+  const items = [...(attachMenu.value?.querySelectorAll('[role="menuitem"]') || [])]
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    event.preventDefault()
+    attachMenuOpen.value = false
+    focusAttachTrigger()
+  } else if (items.length && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault()
+    event.stopPropagation()
+    const index = items.indexOf(document.activeElement)
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+      : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+    items[target]?.focus()
+  }
+}
+function attachMenuFocusOut(event) {
+  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) attachMenuOpen.value = false
 }
 function chooseLocalUpload() {
   attachMenuOpen.value = false
   openFilePicker()
+  focusAttachTrigger()
 }
 function chooseLibraryAssets() {
   attachMenuOpen.value = false
@@ -910,6 +947,10 @@ function chooseLibraryAssets() {
   error.value = ''
   notice.value = ''
   assetPickerOpen.value = true
+}
+function closeAssetPicker() {
+  assetPickerOpen.value = false
+  focusAttachTrigger()
 }
 function closeComposerMenus() {
   closeModelMenu()
@@ -1037,7 +1078,7 @@ function addFiles(list) {
   if (result.limitReached) error.value = '一次最多添加 5 个附件。'
 }
 function addLibraryAssets(items) {
-  assetPickerOpen.value = false
+  closeAssetPicker()
   if (busy.value || !attachmentsEnabled.value || !Array.isArray(items) || !items.length) return
   const mode = currentMode.value
   const attachments = []
@@ -1076,7 +1117,21 @@ function removeFile(index) {
   error.value = ''
   notice.value = ''
 }
-function onDragEnter() {
+function addMessageImage(image) {
+  if (busy.value || props.conversationBusy || currentMode.value !== 'agent') return
+  const item = assetToCreationAttachment(image)
+  const issue = creationAttachmentIssue(item, { mode:'agent', library:true })
+  if (issue) { error.value = issue; return }
+  const result = appendAttachments([item])
+  error.value = result.limitReached ? `一次最多添加 ${CREATION_ATTACHMENT_LIMIT} 个附件。` : ''
+  notice.value = result.skipped ? '图片已在当前草稿中。' : ''
+}
+function onMessageImageDrop(event) {
+  const request = takeChatImageDrop(event)
+  if (request && currentMode.value === 'agent' && !busy.value && !props.conversationBusy) emit('reuse-chat-image', request)
+}
+function onDragEnter(event) {
+  if (hasChatImageDrag(event)) return
   if (attachmentsEnabled.value && !busy.value) dragging.value = true
 }
 function onDragLeave(event) {
@@ -1270,7 +1325,7 @@ onBeforeUnmount(() => {
   localPreviewUrls.clear()
 })
 
-defineExpose({ draftModes, busy, focusPrompt: () => promptEl.value?.focus({ preventScroll: true }) })
+defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.value?.focus({ preventScroll: true }) })
 </script>
 
 <style scoped>
@@ -1486,14 +1541,15 @@ defineExpose({ draftModes, busy, focusPrompt: () => promptEl.value?.focus({ prev
   padding: 0 4px;
   border-radius: 4px;
   background: var(--ch-selected);
-  color: var(--ch-accent);
-  font-size: 9.5px;
-  line-height: 15px;
+  color: var(--ch-text);
+  font-size: 11px;
+  line-height: 16px;
 }
 .ch-file-number {
   flex: none;
-  color: var(--ch-muted);
-  font-size: 10px;
+  color: var(--ch-text);
+  font-size: 11px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   letter-spacing: .01em;
 }
@@ -1977,14 +2033,14 @@ html.theme-glass .is-conversation .ch-composer::after { content: none; }
   max-height: calc(100dvh - 28px);
   margin: auto;
   padding: 0;
-  border: 1px solid var(--ch-card-border);
+  border: 1px solid var(--wb-divider, var(--ch-card-border));
   border-radius: 18px;
   background: var(--ch-card);
   color: var(--ch-text);
   overflow: hidden;
   box-shadow: var(--ch-shadow);
 }
-.ch-preview::backdrop { background: rgba(4, 8, 18, .56); }
+.ch-preview::backdrop { background: var(--wb-scrim, rgba(4, 8, 18, .56)); }
 .ch-preview-panel { display: flex; flex-direction: column; max-height: calc(100dvh - 30px); }
 .ch-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--ch-card-border); }
 .ch-preview-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, clipboard, protocol, safeStorage, screen, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, clipboard, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { open, rename, rm } from 'node:fs/promises'
@@ -10,6 +10,7 @@ import { createProgramSpaceReader } from './program-space.mjs'
 import { LIVE_EDITOR_REASONS, LIVE_UPDATE_DELAY, liveReleaseFor } from './live-release.mjs'
 import { createInstallerUpdate, latestEndpoint, manualDownload, checkRelease, repository as UPDATE_REPOSITORY } from './installer-update.mjs'
 import { installedApp, prepareHandoff } from './installer-handoff.mjs'
+import { electronUpdateRequest } from './update-network.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const runtimeDir = join(root, 'runtime')
@@ -189,8 +190,9 @@ const UPDATE_CACHE_MS = 30 * 60 * 1000
 const updateDirectory = join(dataDir, 'setup-updates')
 let finishInstall
 let preparingInstall = false
+const updateRequest = electronUpdateRequest({ net, session, whenReady: () => app.whenReady() })
 const updater = createInstallerUpdate({
-  directory: updateDirectory, installation,
+  directory: updateDirectory, installation, fetchImpl: updateRequest,
   notify(state) {
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed() &&
         window.webContents.mainFrame?.url.split(/[?#]/, 1)[0] === WORKBENCH_URL) {
@@ -200,24 +202,36 @@ const updater = createInstallerUpdate({
 })
 
 let checkingRelease
+let releaseController
 async function checkUpdate(force = false) {
   if (checkingRelease) return checkingRelease
-  if (updateCache.value && !['idle', 'paused', 'failed'].includes(updater.state.phase)) return updateCache.value
-  checkingRelease = readLatestRelease(force).finally(() => { checkingRelease = null })
+  if (quitInProgress || restartRequested) return { ok: false, error: '工作台正在退出。' }
+  // Keep the selected asset fixed until the active/paused task is resolved.
+  if (updateCache.value && !['idle', 'cancelled'].includes(updater.state.phase)) return updateCache.value
+  releaseController = new AbortController()
+  checkingRelease = readLatestRelease(force, releaseController.signal).finally(() => { checkingRelease = null; releaseController = null })
   return checkingRelease
 }
 
-async function readLatestRelease(force) {
+async function readLatestRelease(force, signal) {
   const now = Date.now()
   if (!force && updateCache.value && now - updateCache.at < UPDATE_CACHE_MS) return updateCache.value
   try {
-    const { notice: value, installer } = await checkRelease(app.getVersion(), !!installation, { endpoint: updateEndpoint })
+    const { notice: value, installer } = await checkRelease(app.getVersion(), !!installation,
+      { endpoint: updateEndpoint, fetchImpl: updateRequest, signal })
+    signal.throwIfAborted()
     updateCache.installer = installer
     updateCache.at = now
     updateCache.value = value
     return value
   } catch (error) {
-    return { ok: false, error: error?.name === 'TimeoutError' ? '检查超时' : (error?.message || '检查失败') }
+    if (!signal.aborted) {
+      updateCache.at = 0
+      updateCache.installer = null
+      updateCache.value = null
+    }
+    return { ok: false, routeFailures: error?.routeFailures,
+      error: signal.aborted ? '已停止检查' : updateEndpoint !== latestEndpoint ? '开发更新源检查失败' : (error?.message || '更新信息不可用') }
   }
 }
 
@@ -521,8 +535,11 @@ function registerIpc() {
   }, WORKBENCH_URL)
   register('check-update', force => checkUpdate(force === true), WORKBENCH_URL)
   register('update-state', () => updater.state, WORKBENCH_URL)
+  let downloadGeneration = 0
   register('download-update', async version => {
+    const generation = downloadGeneration
     if (checkingRelease) await checkingRelease
+    if (generation !== downloadGeneration) return { ok: false, error: '下载操作已停止。' }
     const asset = updateCache.installer
     if (!asset || version !== asset.version || !installation || quitInProgress || restartRequested || preparingInstall) {
       return { ok: false, error: '安装包信息已变化，请重新检查更新。' }
@@ -530,7 +547,14 @@ function registerIpc() {
     if (!updater.start(asset)) return { ok: false, error: '更新任务正在进行。' }
     return { ok: true }
   }, WORKBENCH_URL)
-  register('pause-update', async () => { await updater.pause(); return updater.state }, WORKBENCH_URL)
+  async function stopDownload(command) {
+    downloadGeneration++
+    releaseController?.abort()
+    await updater[command]()
+    return updater.state
+  }
+  register('pause-update', () => stopDownload('pause'), WORKBENCH_URL)
+  register('cancel-update', () => stopDownload('cancel'), WORKBENCH_URL)
   register('install-update', installUpdate, WORKBENCH_URL)
   register('image-action', async (action, bytes, name) => {
     if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 128 * 1024 ** 2) return {ok:false,error:'无效或过大的图片。'}
@@ -760,6 +784,7 @@ if (primaryInstance) {
     liveWatcher?.close()
     void (async () => {
       try {
+        releaseController?.abort()
         await updater.pause()
         if (startup) await startup.catch(() => {})
         try { await workbenchService?.close() } finally { await usage.close() }

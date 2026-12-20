@@ -93,7 +93,7 @@ describe('细项搜索与用途分组', () => {
     expect(ids('浮层').has('lnGlass')).toBe(true)
     expect(ids('强调').has('action')).toBe(true)
     expect(ids('canvasbg').has('canvasBg')).toBe(true)
-    expect(ids('状态色')).toEqual(new Set(['danger', 'success', 'warning', 'info']))
+    expect(ids('状态色')).toEqual(new Set(['danger', 'dangerSolid', 'onDanger', 'success', 'warning', 'info']))
     expect(ids('不存在的内容')).toEqual(new Set())
   })
 })

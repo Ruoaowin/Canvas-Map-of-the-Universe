@@ -21,6 +21,11 @@ html {
   --wb-card-selected: #1D4ED8;
   --wb-action-hover: #2563EB;
   --wb-scrim: rgba(4, 6, 10, .62);
+  --ui-danger: #FDA29B;
+  --ui-warning: #FEC84B;
+  --ui-focus: #8AB4FF;
+  --ui-danger-solid: #B42318;
+  --ui-on-danger: #FFFFFF;
 
   /* 调用方式和脚本编辑器可以 Teleport 到 body，配色必须定义在根上。 */
   --wb-call-dialog-bg: #1C1917;
@@ -66,6 +71,9 @@ html[data-theme="light"] {
   --wb-card-selected: #1D4ED8;
   --wb-action-hover: #1A45C0;
   --wb-scrim: rgba(15, 23, 42, .32);
+  --ui-danger: #B42318;
+  --ui-warning: #854D0E;
+  --ui-focus: #1D4ED8;
   --wb-call-dialog-bg: #F6F4F1;
   --wb-call-card-bg: #FBF9F7;
   --wb-call-active-bg: #E9E4DE;

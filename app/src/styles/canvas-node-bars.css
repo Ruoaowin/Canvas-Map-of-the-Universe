@@ -127,6 +127,7 @@
   background: var(--node-bar-surface);
   color: var(--node-bar-fg);
   box-shadow: var(--node-bar-shadow);
+  pointer-events: none;
   visibility: hidden;
   font: 650 11px/16px "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   cursor: default;
@@ -189,6 +190,40 @@
 }
 .wc-toolbar-float.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
 .wc-toolbar-float.show > .canvas-node-bar { pointer-events: auto; }
+
+/* Screen-space avoidance adds a reversible offset, never a scale. */
+.infinite-cv[data-control-scale-custom] :is(.canvas-frame-ui, .canvas-tool-panel, .wc-toolbar-float, .canvas-multi-bar-anchor, .canvas-world .canvas-node-bar--embedded, .workflow-prompt-actions) {
+  translate: var(--canvas-control-shift, none);
+}
+/* If no nearby lane exists, retain size and expose an occluded inline strip
+   when its owner is focused, rather than hiding individual commands. */
+.infinite-cv[data-control-scale-custom] .canvas-card:focus-within:has([data-control-overlap]),
+.infinite-cv[data-control-scale-custom] .canvas-frame:focus-within:has([data-control-overlap]) { z-index: 125; }
+
+/* Use layout zoom on the row, not its positioned wrapper or any portal.
+   The viewport-space wrappers are already at their original 1× baseline. */
+:where(.desktop-canvas-shell .infinite-cv) :is(.wc-toolbar-float > .canvas-node-bar, .canvas-tool-panel > .canvas-node-bar) {
+  zoom: var(--canvas-control-minimum, 1);
+}
+/* Embedded bars inherit the world transform. Their original 1× geometry is
+   the reference for a larger floor; 1× preference leaves legacy sizing intact. */
+:where(.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card) :is(.canvas-node-bar--embedded, .workflow-prompt-actions) {
+  zoom: max(1, calc(var(--canvas-control-minimum) / var(--canvas-scale, 1)));
+}
+/* Workflow generation has its own bottom strip rather than CanvasNodeBar.
+   Let it grow out from the bottom center instead of shrinking its hit targets. */
+.infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions {
+  left: 50%; right: auto; width: max-content;
+  max-width: calc(var(--canvas-control-room) / max(var(--canvas-scale, 1), var(--canvas-control-minimum)));
+  min-width: min(max(0px, calc(var(--prompt-card-w) - 64px)), calc(var(--canvas-control-room) / max(var(--canvas-scale, 1), var(--canvas-control-minimum))));
+  transform: translateX(-50%);
+}
+:where(.infinite-cv) .ctp-form .canvas-node-bar--embedded {
+  zoom: var(--canvas-control-minimum, 1);
+}
+.infinite-cv[data-control-scale-custom] .canvas-primary-bar:has(.canvas-generate-action) {
+  min-inline-size: min(380px, calc(var(--canvas-control-room) / var(--canvas-control-minimum)));
+}
 .canvas-multi-bar {
   position: absolute;
   z-index: 32;
@@ -200,6 +235,12 @@
   transition: opacity .14s ease, transform .16s cubic-bezier(.2,.8,.2,1);
 }
 .canvas-multi-bar.show { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(-50%, 0); }
+.canvas-multi-bar-anchor { position: absolute; z-index: 32; width: max-content; max-width: calc(100% - 32px); transform: translateX(-50%); pointer-events: none; }
+.canvas-multi-bar-anchor > .canvas-multi-bar { position: relative; max-width: 100%; transform: translateY(6px); zoom: var(--canvas-control-minimum, 1); }
+.canvas-multi-bar-anchor > .canvas-multi-bar.show { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .canvas-multi-bar-anchor > .canvas-multi-bar { transition: none; }
+}
 .canvas-node-bar.canvas-frame-head { cursor: grab; }
 .canvas-frame-head:active { cursor: grabbing; }
 .app-shell .infinite-cv .node-bar-field.canvas-frame-title { width: 112px; cursor: text; }

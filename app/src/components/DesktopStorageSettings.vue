@@ -6,8 +6,8 @@ import { useLocalGallery } from '../composables/useLocalGallery.js'
 import { mediaBytes as bytes, mediaFormat } from '../utils/galleryBudget.js'
 import { assetNumberLabel, hasAssetNumber } from '../../shared/asset-library.js'
 
-const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean })
-const emit = defineEmits(['toggle-item','reset-selection','item-contextmenu'])
+const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean, embedded:Boolean, originalChecks:Map, existingIds:Set })
+const emit = defineEmits(['toggle-item','reset-selection','item-contextmenu','usage'])
 const titleId = useId(), managerId = useId()
 const bridge = window.walangxDesktop
 const state=ref(null), busy=ref(''), error=ref(''), notice=ref('')
@@ -34,6 +34,14 @@ const date=new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric'})
 function summary(m){return `${assetNumberLabel(m.number)} · ${m.name} · ${mediaFormat(m)} · ${bytes(m.size)} · ${date.format(m.createdAt)}`}
 function duration(n){return n>0 ? `${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,'0')}`:'视频'}
 function openContextMenu(event,item){emit('item-contextmenu',{item,x:event.clientX,y:event.clientY})}
+function originalNote(item){
+  const id=String(item.id), status=props.originalChecks?.get(id)
+  if(status==='missing') return '原文件不可用'
+  if(status==='error') return '原文件检查失败'
+  if(status==='pending') return '正在检查原文件…'
+  if(props.existingIds?.has(id)) return '已在输入框中'
+  return ''
+}
 async function run(method,label,options={}) {
   if(busy.value) return
   busy.value=label;error.value='';notice.value=''
@@ -41,7 +49,10 @@ async function run(method,label,options={}) {
     const result=await bridge?.[method]?.(options.kind)
     if (!result?.ok) throw Error(result?.error || '本机存储读取失败，请重试。')
     if(result.canceled) return
-    if(result.local) state.value=result
+    if(result.local) {
+      state.value=result
+      if(props.embedded) emit('usage',`${result.local.count} 项 · ${bytes(result.local.bytes)}`)
+    }
     if(options.notice) notice.value=options.notice
   } catch (reason) {error.value=reason.message}
   finally {busy.value=''}
@@ -61,7 +72,7 @@ async function clear(){
   await run('clearLocalCache','正在清理缓存…',{notice:'缓存已清理，项目、草稿和原始素材均已保留。'})
   await hideCacheConfirmation()
 }
-function showSettings(){paused.value=true;notice.value='';settings.value.showModal()}
+function showSettings(){if(props.embedded) return;paused.value=true;notice.value='';settings.value?.showModal()}
 function dismissSettings(){
   if(busy.value) return
   if(confirmCache.value) return hideCacheConfirmation()
@@ -72,8 +83,8 @@ onMounted(readUsage)
 </script>
 
 <template>
-  <section class="desktop-storage" :aria-labelledby="titleId" @keydown.stop @keyup.stop @paste.stop>
-    <header class="storage-heading">
+  <section class="desktop-storage" :class="{ embedded }" :aria-labelledby="embedded ? undefined : titleId" :aria-label="embedded ? title : undefined" @keydown.stop @keyup.stop @paste.stop>
+    <header v-if="!embedded" class="storage-heading">
       <div class="storage-title"><h3 :id="titleId">{{ title }}</h3><span v-if="state">{{state.local.count}} 项 · {{bytes(state.local.bytes)}}</span></div>
       <div class="storage-actions">
         <slot name="actions" :ready="ready" />
@@ -81,7 +92,7 @@ onMounted(readUsage)
         <button type="button" ref="settingsTrigger" class="manage-storage" aria-haspopup="dialog" @click="showSettings"><Icon name="sliders"/>存储管理</button>
       </div>
     </header>
-    <p v-if="directoryIssue || (error&&!paused)" class="storage-error" role="alert">{{error||'部分目录不可用，请在存储管理中检查磁盘。'}}</p>
+    <p v-if="directoryIssue || (error&&!paused)" class="storage-error" role="alert">{{error || '部分目录不可用，请到工作台的存储管理检查磁盘。'}}</p>
     <div class="gallery-tools">
       <div class="gallery-kinds" role="group" aria-label="素材类型">
         <button type="button" v-for="f in filters" :key="f.kind" :aria-pressed="kind===f.kind" :aria-label="f.title" @click="kind=f.kind">{{f.title}}<span v-if="state && f.kind!=='all'">{{state[f.kind].count}}</span></button>
@@ -106,7 +117,7 @@ onMounted(readUsage)
         <div class="gallery-grid" :style="{gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,gridAutoRows:(layout.pitch-12)+'px',transform:`translateY(${Math.floor(layout.start/layout.columns)*layout.pitch}px)`}">
           <template v-for="tile in tiles" :key="tile.i">
             <button v-if="tile.item" type="button" class="gallery-tile" :data-tile="tile.i" :data-id="tile.item.id" :data-number="hasAssetNumber(tile.item.number) ? tile.item.number : undefined" :tabindex="active===tile.i?0:-1" :title="summary(tile.item)"
-              :aria-label="`${selection?'选择':'查看'} ${assetNumberLabel(tile.item.number)} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项`"
+              :aria-label="`${selection?'选择':'查看'} ${assetNumberLabel(tile.item.number)} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项${originalNote(tile.item) ? `，${originalNote(tile.item)}` : ''}`"
               :aria-pressed="selection?.has(tile.item.id)" :aria-haspopup="selection ? undefined : 'dialog'"
               @contextmenu.prevent.stop="openContextMenu($event,tile.item)"
               @focus="active=tile.i" @keydown="gridKey($event,tile.i)" @click="selection ? emit('toggle-item',tile.item) : navigate(tile.i)">
@@ -114,11 +125,12 @@ onMounted(readUsage)
                 <span class="gallery-number" :class="{ missing: !hasAssetNumber(tile.item.number) }" :title="hasAssetNumber(tile.item.number) ? `素材编号 ${assetNumberLabel(tile.item.number)}` : '素材编号缺失'">{{ assetNumberLabel(tile.item.number) }}</span>
                 <span v-if="selection" class="gallery-check" aria-hidden="true"><Icon v-if="selection.has(tile.item.id)" name="check"/></span>
                 <img v-if="images.get(tile.item.id)" :src="images.get(tile.item.id)" alt="" draggable="false" decoding="async"/>
-                <span v-else-if="images.has(tile.item.id) && tile.item.kind!=='video'" class="gallery-missing"><Icon name="image"/>预览不可用</span>
+                <span v-else-if="images.has(tile.item.id) && tile.item.kind!=='video'" class="gallery-missing"><Icon name="image"/>{{ embedded && originalChecks?.get(String(tile.item.id)) === 'ready' ? '暂不支持预览' : '预览不可用' }}</span>
                 <Icon v-else-if="tile.item.kind==='video'" name="play"/>
                 <span v-if="tile.item.kind==='video'" class="gallery-badge"><Icon name="play"/>{{duration(tile.item.duration)}}</span>
                 <span v-else-if="['image/gif','image/svg+xml'].includes(tile.item.mime)" class="gallery-badge">{{mediaFormat(tile.item)}}</span>
               </span>
+              <span v-if="embedded && originalNote(tile.item)" class="gallery-original-note" :class="{ unavailable: ['missing', 'error'].includes(originalChecks?.get(String(tile.item.id))) }">{{ originalNote(tile.item) }}</span>
               <span class="gallery-name">{{tile.item.name}}</span>
             </button>
             <div v-else class="gallery-placeholder" aria-hidden="true"></div>
@@ -129,7 +141,7 @@ onMounted(readUsage)
     <slot v-if="selection" name="selection" :ready="ready" :total="total" :select-all="selectAll" />
     <footer v-else-if="total&&!pageError" class="gallery-footer"><span>{{layout.visibleStart+1}}–{{layout.visibleEnd}} / {{total}} 项</span><span>点击查看大图　← → 切换素材</span></footer>
     <DesktopGalleryViewer v-if="current" :item="current" :index="index" :total="total" :page-error="pageError" @navigate="navigate" @close="close"/>
-    <dialog ref="settings" class="storage-manager" :aria-labelledby="managerId" @cancel.stop.prevent="dismissSettings">
+    <dialog v-if="!embedded" ref="settings" class="storage-manager" :aria-labelledby="managerId" @cancel.stop.prevent="dismissSettings">
       <header class="storage-heading"><h3 :id="managerId">存储管理</h3><button type="button" class="storage-icon" aria-label="关闭存储管理" :disabled="!!busy" @click="dismissSettings"><Icon name="close"/></button></header>
       <p>更改目录仅影响新文件，已保存的素材仍可在图库中查看。</p>
       <div v-if="state" class="storage-list">
@@ -162,26 +174,28 @@ onMounted(readUsage)
 
 <style scoped>
 .desktop-storage{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;gap:16px;font-size:13px;color:var(--ink);container-type:inline-size;--quiet:color-mix(in srgb,var(--ink) 72%,var(--bg));--soft:color-mix(in srgb,var(--ink) 6%,var(--bg));--focus:color-mix(in srgb,var(--accent) 55%,var(--ink))}
-.desktop-storage *{box-sizing:border-box}
+.desktop-storage *{box-sizing:border-box}.desktop-storage.embedded{gap:10px}
 .desktop-storage :is(h3,h4,p){margin:0}.desktop-storage h3{font-size:19px;font-weight:650}.desktop-storage p,.gallery-footer,.storage-title span,.storage-row h4 span{color:var(--quiet)}
 .storage-heading,.storage-title,.storage-actions,.gallery-tools,.gallery-kinds,.gallery-controls,.gallery-search,.gallery-footer,.storage-row,.storage-row h4{display:flex;align-items:center;gap:10px;min-width:0}
 .storage-heading,.storage-row,.gallery-tools,.gallery-footer{justify-content:space-between;flex:none}.storage-title{gap:13px;align-items:baseline;flex-wrap:wrap}.storage-title span,.gallery-footer{font-variant-numeric:tabular-nums}
 .desktop-storage :is(button,select){font:inherit;color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;min-height:34px;padding:0 12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--field);white-space:nowrap}
-.desktop-storage button:hover:enabled,.gallery-tools select:hover{background:var(--field-hover)}.desktop-storage button:disabled{opacity:.5;cursor:default}.desktop-storage :is(button,select):focus-visible,.gallery-search:focus-within{outline:2px solid var(--focus);outline-offset:1px}
+.desktop-storage button:hover:enabled,.gallery-tools select:hover{background:var(--field-hover)}.desktop-storage button:disabled{opacity:.55;cursor:default}.desktop-storage :is(button,select):focus-visible,.gallery-search:focus-within{outline:2px solid var(--focus);outline-offset:1px}
 .desktop-storage .storage-icon{width:34px;padding:0;flex:none}.storage-heading .storage-icon{border-color:transparent;background:none}.storage-actions{gap:8px;flex-wrap:wrap}
 .gallery-tools{gap:12px;flex-wrap:wrap}.gallery-kinds{gap:2px;padding:3px;background:var(--soft);border-radius:11px}.gallery-kinds button{border:none;background:transparent;color:var(--quiet);min-height:30px;gap:6px;border-radius:8px}.gallery-kinds button span{font-size:12px;font-variant-numeric:tabular-nums}.gallery-kinds button[aria-pressed=true]{color:var(--ink);background:var(--panel);box-shadow:0 1px 4px #0002;font-weight:600}.gallery-kinds button:focus-visible{outline-offset:-2px}
 .gallery-controls{gap:8px}.gallery-controls select{height:35px;padding:0 8px;max-width:135px}.gallery-controls .gallery-search{background:var(--field);border:1px solid var(--line);border-radius:var(--r-sm);padding:0 10px;height:35px;width:clamp(180px,24cqw,288px);color:var(--quiet);gap:7px}.gallery-search svg{flex:none;width:16px}.gallery-search input{border:none;background:none;color:var(--ink);padding:0;width:100%;min-width:0;font:inherit;outline:none}.gallery-search input::placeholder{color:var(--quiet)}.desktop-storage .gallery-search input:focus-visible{outline:none;box-shadow:none}
 .gallery-viewport{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;position:relative;scrollbar-width:thin;overflow-anchor:none;scrollbar-gutter:stable;contain:strict}.gallery-track{position:relative;width:100%}.gallery-grid{display:grid;position:absolute;top:0;left:0;width:100%;gap:12px}
-.gallery-grid .gallery-tile{min-width:0;display:grid;grid-template-rows:minmax(0,1fr) 23px;grid-template-columns:minmax(0,1fr);height:100%;gap:7px;padding:0;align-items:stretch;border:0;border-radius:12px;background:none;text-align:left;contain:layout paint}.gallery-grid .gallery-tile:hover:enabled{background:none}.gallery-tile:focus-visible{outline-offset:-2px!important}
+.gallery-grid .gallery-tile{position:relative;min-width:0;display:grid;grid-template-rows:minmax(0,1fr) 23px;grid-template-columns:minmax(0,1fr);height:100%;gap:7px;padding:0;align-items:stretch;border:0;border-radius:12px;background:none;text-align:left;contain:layout paint}.gallery-grid .gallery-tile:hover:enabled{background:none}.desktop-storage .gallery-tile:focus-visible{outline:none}.gallery-tile:focus-visible::after{position:absolute;content:"";inset:0;border:2px solid var(--focus);border-radius:inherit;pointer-events:none;z-index:3}
 .gallery-cover,.gallery-placeholder{border-radius:12px;display:grid;place-items:center;background:var(--soft);height:100%;width:100%;overflow:hidden;position:relative;color:var(--quiet)}.gallery-placeholder{height:calc(100% - 30px)}
-.gallery-cover img{width:100%;height:100%;object-fit:cover;display:block;min-width:0;min-height:0;pointer-events:none}.gallery-tile:hover .gallery-cover::after,.gallery-tile:focus-visible .gallery-cover::after{position:absolute;content:'';inset:0;box-shadow:inset 0 0 0 2px var(--focus);border-radius:inherit;pointer-events:none}
+.gallery-cover img{width:100%;height:100%;object-fit:cover;display:block;min-width:0;min-height:0;pointer-events:none}.gallery-tile:hover:not(:focus-visible) .gallery-cover::after{position:absolute;content:'';inset:0;box-shadow:inset 0 0 0 2px var(--focus);border-radius:inherit;pointer-events:none}
+html[data-theme="light"] .gallery-cover::before{position:absolute;content:"";inset:0;border:1px solid var(--line);border-radius:inherit;pointer-events:none;z-index:1}
+.gallery-original-note{position:absolute;inset:auto 6px 36px 6px;z-index:2;max-width:max-content;border-radius:5px;background:var(--panel);color:var(--ink);padding:2px 5px;font-size:11px;line-height:16px;pointer-events:none}.gallery-original-note.unavailable{color:var(--ui-danger)}
 .gallery-name{display:block;text-overflow:ellipsis;overflow:hidden;font-size:12px;line-height:18px;min-width:0;align-self:start;padding:0 3px;color:var(--ink)}.gallery-missing{display:grid;justify-items:center;gap:6px;font-size:12px}.gallery-badge{position:absolute;bottom:8px;left:8px;padding:3px 7px;border-radius:6px;display:flex;gap:4px;align-items:center;color:white;background:#0c101acc;font-size:11px;font-weight:600}.gallery-badge svg{width:13px;height:13px;fill:currentColor}
 .gallery-number{position:absolute;z-index:2;top:8px;left:8px;padding:3px 7px;border-radius:6px;background:#0c101acc;color:#fff;font-size:11px;line-height:15px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.02em;pointer-events:none;box-shadow:0 1px 4px #0003}.gallery-number.missing{background:#8a4b12dd}
 .gallery-footer{font-size:12px;gap:5px;flex-wrap:wrap}.gallery-state{min-height:100%;display:flex;gap:10px;align-items:center;justify-content:center;flex-direction:column;color:var(--quiet);text-align:center}.gallery-state strong{font-size:15px;color:var(--ink)}.gallery-state svg{width:42px;height:42px;stroke-width:1.25}
 .gallery-check{position:absolute;z-index:1;top:10px;right:10px;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#0b101877;border:1.5px solid white;box-shadow:0 1px 4px #0003;color:white}
 .gallery-tile[aria-pressed=true] .gallery-check{background:var(--primary)}
 .gallery-check svg{width:16px;height:16px;stroke-width:2.4}
-.storage-manager{margin:auto;inset:0;position:fixed;width:min(740px,94vw);max-height:90dvh;overflow:auto;padding:22px 24px;background:var(--panel);border:1px solid var(--line);border-radius:20px;color:var(--ink);font:inherit;box-shadow:var(--wb-float-shadow,0 24px 80px #0004)}.storage-manager::backdrop{background:#090e177d}.storage-manager>p{margin:8px 0 10px;line-height:1.65}.storage-list{margin-top:14px}.storage-row{gap:18px;padding:18px 0;border-top:1px solid var(--line-soft)}.storage-row:last-child{padding-bottom:2px}.storage-row>div:first-child{flex:1;min-width:0}.storage-row h4{font-size:14px;font-weight:600;flex-wrap:wrap;gap:7px}.storage-row h4 span{font-size:12px;font-weight:400;margin-left:3px}.storage-row code,.storage-row p{margin-top:7px;display:block;user-select:text;overflow-wrap:anywhere;font:inherit;font-size:12px;color:var(--quiet)}.desktop-storage .storage-error,.desktop-storage .storage-danger{color:var(--storage-error)}
+.storage-manager{margin:auto;inset:0;position:fixed;width:min(740px,94vw);max-height:90dvh;overflow:auto;padding:22px 24px;background:var(--panel);border:1px solid var(--line-soft);border-radius:20px;color:var(--ink);font:inherit;box-shadow:var(--wb-float-shadow,0 24px 80px #0004)}.storage-manager::backdrop{background:var(--wb-scrim,#090e177d)}.storage-manager>p{margin:8px 0 10px;line-height:1.65}.storage-list{margin-top:14px}.storage-row{gap:18px;padding:18px 0;border-top:1px solid var(--line-soft)}.storage-row:last-child{padding-bottom:2px}.storage-row>div:first-child{flex:1;min-width:0}.storage-row h4{font-size:14px;font-weight:600;flex-wrap:wrap;gap:7px}.storage-row h4 span{font-size:12px;font-weight:400;margin-left:3px}.storage-row code,.storage-row p{margin-top:7px;display:block;user-select:text;overflow-wrap:anywhere;font:inherit;font-size:12px;color:var(--quiet)}.desktop-storage .storage-error,.desktop-storage .storage-danger{color:var(--storage-error)}
 @container(max-width:675px){.gallery-controls{width:100%}.gallery-controls .gallery-search{flex:1}.desktop-storage .storage-title{gap:4px 10px}.gallery-kinds button{padding-inline:10px}}
 @container(max-width:420px){.storage-title span,.gallery-footer span:last-child{display:none}.desktop-storage h3{font-size:16px}.gallery-controls select{max-width:110px}.manage-storage svg{display:none}.gallery-kinds{width:100%}.gallery-kinds button{flex:1}}
 @media(max-width:670px){.storage-row{flex-direction:column;align-items:start;gap:12px;padding:14px 0}.storage-manager{padding:16px}}

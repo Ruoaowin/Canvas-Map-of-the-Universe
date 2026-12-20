@@ -190,7 +190,7 @@ if (!options['dry-run']) {
 // ── 4. 回归测试 ─────────────────────────────────────────────
 step(4, total, options['skip-tests'] ? '回归测试（已跳过）' : '回归测试')
 if (!options['skip-tests'] && !options['dry-run']) {
-  run(process.execPath, ['--test', 'scripts/shell.test.mjs', 'scripts/live-release.test.mjs', 'scripts/installer-update.test.mjs', 'scripts/update-feed.test.mjs', 'scripts/release-guard.test.mjs', 'scripts/context-budget.test.mjs', 'service/service.test.mjs',
+  run(process.execPath, ['--test', 'scripts/shell.test.mjs', 'scripts/live-release.test.mjs', 'scripts/installer-update.test.mjs', 'scripts/updater-route.integration.test.mjs', 'scripts/updater-revision.test.mjs', 'scripts/update-feed.test.mjs', 'scripts/release-guard.test.mjs', 'scripts/context-budget.test.mjs', 'service/service.test.mjs',
     'service/reference-images.test.mjs', 'service/call-scripts.test.mjs', 'service/compat-video-adapters.test.mjs', 'service/vendor-video-adapters.test.mjs'], desktop)
   note('桌面回归全部通过')
 }

@@ -13,12 +13,12 @@ const props = defineProps({
   removeAssets:{ type:Function, required:true },
 })
 const gallery = ref(null), confirm = ref(null), selectButton = ref(null)
-const menuEl = ref(null), renameDialog = ref(null), renameInput = ref(null)
+const menuEl = ref(null), renameDialog = ref(null), renameInput = ref(null), deleteButton = ref(null)
 const selecting = ref(false), collecting = ref(false), removing = ref(false), error = ref('')
 const selected = shallowReactive(new Map())
 const menu = ref(null), rename = ref(null)
 const deleteTarget = ref(null), deleteError = ref('')
-let controller, infoToken = 0
+let controller, infoToken = 0, deleteTrigger
 const pending = computed(() => collecting.value || removing.value)
 const chatHint = computed(() => {
   if (!selected.size) return ''
@@ -155,10 +155,13 @@ function closeContextMenu({ restoreFocus = false } = {}) {
   const id = menu.value?.item?.id
   infoToken += 1
   menu.value = null
-  if (restoreFocus && id) nextTick(() => {
-    const selector = `.desktop-asset-page .gallery-tile[data-id="${String(id).replace(/["\\]/g, '\\$&')}"]`
-    document.querySelector(selector)?.focus({ preventScroll: true })
-  })
+  if (restoreFocus && id) nextTick(() => focusAsset(id))
+}
+function focusAsset(id, fallback = selectButton.value) {
+  const tile = id && document.querySelector(`.desktop-asset-page .gallery-tile[data-id="${CSS.escape(String(id))}"]`)
+  const trigger = tile || (fallback?.isConnected && !fallback.disabled ? fallback : selectButton.value)
+  const focusable = trigger?.disabled ? document.querySelector('.desktop-asset-page .manage-storage') : trigger
+  focusable?.focus({ preventScroll: true })
 }
 function menuKeydown(event) {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
@@ -202,7 +205,9 @@ function closeRename() {
 }
 function resetRename() {
   if (rename.value?.busy) return
+  const id = rename.value?.item.id
   rename.value = null
+  nextTick(() => focusAsset(id))
 }
 async function submitRename() {
   const state = rename.value
@@ -210,6 +215,7 @@ async function submitRename() {
   const normalized = assetRenameName(state.value, state.originalName)
   if (!normalized.ok) {
     state.error = normalized.error
+    await nextTick()
     renameInput.value?.focus()
     return
   }
@@ -232,6 +238,8 @@ async function submitRename() {
   } catch (e) {
     state.busy = false
     state.error = e?.message || '重命名失败，请重试。'
+    await nextTick()
+    if (rename.value === state && renameDialog.value?.open) renameInput.value?.focus()
   }
 }
 
@@ -239,6 +247,7 @@ async function submitRename() {
 function askDelete(item) {
   if (pending.value || !item) return
   closeContextMenu()
+  deleteTrigger = { id: item.id }
   deleteTarget.value = { ...item }
   deleteError.value = ''
   nextTick(() => confirm.value?.showModal())
@@ -246,8 +255,9 @@ function askDelete(item) {
 function menuDelete() {
   if (menu.value?.item) askDelete(menu.value.item)
 }
-function askDeleteSelected() {
+function askDeleteSelected(event) {
   if (pending.value || !selected.size) return
+  deleteTrigger = { button: event.currentTarget }
   deleteTarget.value = null
   deleteError.value = ''
   confirm.value?.showModal()
@@ -257,9 +267,11 @@ function dismissDelete() {
   confirm.value?.close()
 }
 function onConfirmClose() {
-  if (removing.value) return
+  const trigger = deleteTrigger
+  deleteTrigger = null
   deleteTarget.value = null
   deleteError.value = ''
+  nextTick(() => focusAsset(trigger?.id, trigger?.button))
 }
 async function confirmDelete() {
   if (pending.value) return
@@ -274,25 +286,29 @@ async function confirmDelete() {
     if (target) {
       if (!removed?.has?.(String(target.id))) throw new Error('该素材未能删除，请检查后重试。')
       if (selected.has(String(target.id))) selected.delete(String(target.id))
-      deleteTarget.value = null
+      deleteTrigger = null
       confirm.value?.close()
       gallery.value?.refreshAfterDelete()
       window.$toast?.(`已删除素材 ${assetNumberLabel(target.number)} · ${target.name}`, 'info', 2200)
     } else {
       for (const id of removed || []) selected.delete(String(id))
-      if (selected.size) error.value = `${selected.size} 项未删除，已保留选择，请重试。`
-      else selecting.value = false
-      confirm.value?.close()
-      gallery.value?.refreshAfterDelete()
+      if (selected.size) {
+        deleteError.value = `${selected.size} 项未删除，已保留选择，请重试。`
+        if (removed?.size) gallery.value?.refreshAfterDelete()
+      } else {
+        selecting.value = false
+        confirm.value?.close()
+        gallery.value?.refreshAfterDelete()
+      }
     }
   } catch (e) {
-    if (target) deleteError.value = e?.message || '删除失败，请重试。'
-    else {
-      error.value = e?.message || '删除失败，请刷新后重试。'
-      confirm.value?.close()
-    }
+    deleteError.value = e?.message || '删除失败，请重试。'
   } finally {
     removing.value = false
+    if (deleteError.value) {
+      await nextTick()
+      if (confirm.value?.open) deleteButton.value?.focus()
+    }
   }
 }
 
@@ -324,7 +340,7 @@ onBeforeUnmount(() => {
       @toggle-item="toggleItem" @reset-selection="clear" @item-contextmenu="openContextMenu">
       <template #actions="{ ready }">
         <button ref="selectButton" type="button" class="select-mode" :aria-pressed="selecting" :disabled="!selecting && !ready" @click="toggleMode">
-          <Icon name="check" />{{ selecting ? '取消选择' : '选择' }}
+          <Icon :name="selecting ? 'close' : 'check'" />{{ selecting ? '取消选择' : '选择' }}
         </button>
       </template>
       <template #selection="{ ready, total, selectAll }">
@@ -365,11 +381,11 @@ onBeforeUnmount(() => {
           <span class="rename-label">素材名称</span>
           <span class="rename-control">
             <input ref="renameInput" v-model="rename.value" type="text" maxlength="255" autocomplete="off" spellcheck="false"
-              aria-label="素材名称" :aria-invalid="Boolean(rename.error)" :disabled="rename.busy" placeholder="输入新的素材名称" @input="rename.error = ''" />
+              aria-label="素材名称" :aria-invalid="Boolean(rename.error)" :aria-describedby="rename.error ? 'rename-asset-error' : undefined" :disabled="rename.busy" placeholder="输入新的素材名称" @input="rename.error = ''" />
             <span v-if="rename.extension" class="rename-extension" title="扩展名保持不变">{{ rename.extension }}</span>
           </span>
         </label>
-        <p v-if="rename.error" class="rename-error" role="alert">{{ rename.error }}</p>
+        <p v-if="rename.error" id="rename-asset-error" class="rename-error" role="alert">{{ rename.error }}</p>
         <div class="action-group">
           <button type="button" :disabled="rename.busy" @click="closeRename">取消</button>
           <button type="submit" class="primary" :disabled="rename.busy || !rename.value.trim()">{{ rename.busy ? '正在保存…' : '确认重命名' }}</button>
@@ -379,10 +395,10 @@ onBeforeUnmount(() => {
     <dialog ref="confirm" class="delete-confirm" aria-labelledby="remove-assets-title" @cancel.prevent="dismissDelete" @keydown.stop @close="onConfirmClose">
       <h3 id="remove-assets-title">{{ confirmTitle }}</h3>
       <p>{{ deleteDescription }}</p>
-      <p v-if="deleteError" class="delete-error" role="alert">{{ deleteError }}</p>
+      <p v-if="deleteError" id="delete-asset-error" class="delete-error" role="alert">{{ deleteError }}</p>
       <div class="action-group">
         <button autofocus type="button" :disabled="removing" @click="dismissDelete">取消</button>
-        <button type="button" class="delete" :disabled="removing" @click="confirmDelete">{{ removing ? '正在删除…' : '确认删除' }}</button>
+        <button ref="deleteButton" type="button" class="delete" :aria-describedby="deleteError ? 'delete-asset-error' : undefined" :disabled="removing" @click="confirmDelete">{{ removing ? '正在删除…' : '确认删除' }}</button>
       </div>
     </dialog>
   </section>
@@ -405,9 +421,9 @@ onBeforeUnmount(() => {
 .delete-confirm::backdrop,.rename-confirm::backdrop{background:var(--wb-scrim,#090e177d)}
 .delete-confirm h3,.rename-confirm h3{font-size:17px;margin:0}.delete-confirm p,.rename-confirm p{color:var(--muted);margin:10px 0 20px;line-height:1.65}
 .delete-confirm .action-group,.rename-confirm .action-group{justify-content:flex-end}.delete-confirm button,.rename-confirm button{font:inherit;color:var(--ink);min-height:36px;cursor:pointer;padding:0 14px;border:0;border-radius:var(--r-sm);background:var(--field-hover)}
-.delete-confirm button.delete{background:#b42318;color:#fff}.rename-confirm button.primary{background:var(--primary);color:var(--on-primary,#fff);font-weight:600}.delete-confirm button:focus-visible,.rename-confirm button:focus-visible,.asset-context-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.delete-confirm button.delete{background:var(--ui-danger-solid);color:var(--ui-on-danger)}.rename-confirm button.primary{background:var(--primary);color:var(--on-primary,#fff);font-weight:600}.delete-confirm button:focus-visible,.rename-confirm button:focus-visible,.asset-context-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .delete-confirm button:disabled,.rename-confirm button:disabled{opacity:.55;cursor:default}
-.delete-confirm .delete-error,.rename-confirm .rename-error{color:#b42318;margin:-8px 0 14px;font-size:13px}
+.delete-confirm .delete-error,.rename-confirm .rename-error{color:var(--ui-danger);margin:-8px 0 14px;font-size:13px}
 .asset-context-menu{position:fixed;z-index:80;width:252px;padding:8px;border:1px solid var(--line-soft);border-radius:14px;background:var(--panel);color:var(--ink);box-shadow:var(--wb-float-shadow,0 18px 48px #0005);font:13px/1.45 'Segoe UI','Microsoft YaHei',sans-serif}
 .asset-context-head{padding:5px 7px 9px;border-bottom:1px solid var(--line-soft);min-width:0}
 .asset-context-head strong{display:flex;align-items:baseline;gap:7px;min-width:0;font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -417,7 +433,7 @@ onBeforeUnmount(() => {
 .asset-context-head dt{flex:none;color:var(--muted)}
 .asset-context-head dd{margin:0;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .asset-context-head dd.is-loading{color:var(--muted)}
-.asset-context-head dd.is-missing{color:#b45309}
+.asset-context-head dd.is-missing{color:var(--ui-warning)}
 .asset-context-actions{display:grid;gap:2px;padding-top:6px}
 .asset-context-actions button{display:flex;align-items:center;min-height:34px;width:100%;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
 .asset-context-actions button:hover,.asset-context-actions button:focus-visible{background:var(--field-hover)}
@@ -425,8 +441,8 @@ onBeforeUnmount(() => {
 .rename-field{display:flex;flex-direction:column;gap:6px;margin:0 0 16px}
 .rename-label{font-size:12px;color:var(--muted)}
 .rename-control{display:flex;align-items:center;min-height:40px;padding:0 0 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--field);overflow:hidden}
-.rename-field.invalid .rename-control{border-color:#b42318;box-shadow:0 0 0 1px #b42318}
-.rename-control:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 28%,transparent)}
+.rename-field.invalid .rename-control{border-color:var(--ui-danger)}
+.rename-control:focus-within{outline:2px solid var(--ui-focus);outline-offset:2px}
 .rename-control input{flex:1;min-width:0;height:38px;padding:0;border:0;background:transparent;color:var(--ink);font:inherit;outline:none}
 .rename-extension{flex:none;align-self:stretch;display:flex;align-items:center;padding:0 12px;border-left:1px solid var(--line-soft);background:var(--soft,color-mix(in srgb,var(--ink) 5%,transparent));color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;user-select:none}
 .rename-note{margin:8px 0 14px!important;font-size:12px;line-height:1.6!important}

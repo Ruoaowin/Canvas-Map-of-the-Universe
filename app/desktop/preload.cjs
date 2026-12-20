@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
   checkUpdate: force => invoke('check-update', force === true),
   downloadUpdate: version => invoke('download-update', version),
   pauseUpdate: () => invoke('pause-update'),
+  cancelUpdate: () => invoke('cancel-update'),
   updateState: () => invoke('update-state'),
   installUpdate: version => invoke('install-update', version),
   onUpdateState: callback => {

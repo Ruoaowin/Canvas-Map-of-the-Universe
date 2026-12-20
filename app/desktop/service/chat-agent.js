@@ -7,10 +7,10 @@ const validId = id => typeof id === 'string' && /^[\w-]{1,160}$/.test(id);
 const check = (ok, message) => { if (!ok) throw desktopError(message, 'DESKTOP_AGENT_PROPOSAL'); };
 
 // Index only the material in this turn's UI snapshot. Tool calls never contain local IDs, URLs or paths.
-export function sourceBook(body, references, { tasks, assets, store }) {
+export function sourceBook(body, references, { tasks, assets, store, scopedImages }) {
   check(references.length <= 8, '一次最多使用 8 张附件图片。');
   const context = body.turnContext || {};
-  const entries = references.map((input,i) => ({input, label:`本次附件 ${i+1}`, attached:true}));
+  const entries = references.map((input,i) => ({input, label:`${scopedImages?.continued ? '同一任务原图' : '本次附件'} ${i+1}`, attached:true}));
   const results = [];
   function include(assetId, label, task) {
     if (!validId(assetId)) return;
@@ -46,7 +46,7 @@ export function sourceBook(body, references, { tasks, assets, store }) {
     }
   }
   // Rebind old uploads via the active project's stored messages, never via a model-provided asset ID.
-  if (stored.length && context.history !== false) {
+  if (!scopedImages && stored.length && context.history !== false) {
     const history = new Map(stored.filter(m=>m.role==='user' && !m.studioCreationThreadId && (!m.ownerUserId || m.ownerUserId==='desktop')).map(m=>[m.id,m]));
     for (const [i,id] of list(context.uploadTurns,4).entries()) {
       const row=history.get(id);
@@ -65,7 +65,8 @@ export function sourceBook(body, references, { tasks, assets, store }) {
     check(Array.isArray(numbers) && numbers.length<=max && new Set(numbers).size===numbers.length && numbers.every(n=>Number.isInteger(n) && n>0 && n<=entries.length), '请只选择工具目录中存在的图片编号，不能重复。');
     return numbers.map(n=>entries[n-1]);
   };
-  return {input, picked, results, selection, earlier, hasUnseen:entries.some(entry=>!entry.attached)};
+  return {input, picked, results, selection, earlier, scoped:!!scopedImages, continued:scopedImages?.continued === true, attachedCount:references.length,
+    hasUnseen:entries.some(entry=>!entry.attached)};
 }
 
 const title = {type:'string'};
@@ -73,6 +74,7 @@ const indices = {type:'array', items:{type:'integer',minimum:1},description:'当
 const goal = {type:'string',description:'简短描述本轮交付目标，非分析过程'};
 const media = {goal, prompt:{type:'string',description:'完整可执行提示词，结合此次要求、相关历史约束，忽略无关历史'},sources:indices,ratio:title,resolution:title};
 const tool = (name,description,properties={},required=[]) => ({name,description,parameters:{type:'object',properties,required}});
+const askImageDetails = tool('ask_image_details','当前创作尚未完成、需要用户补充参数时，询问一个问题并保留当前任务原图；不进行生成。',{question:{type:'string'}},['question']);
 const readTools = tool('read_tools','查看当前可用工具、各功能的可用模型数量和限制，不执行。');
 const readContext = tool('read_context','按需读取所选节点、本会话较早消息（旧到新）与真实任务回执（新到旧），无副作用。');
 const readImages = tool('read_images','需要看清选中的画布图或历史成图时，按编号请求视觉输入。',{sources:indices},['sources']);
@@ -88,6 +90,7 @@ const video = tool('generate_video','准备视频确认卡，不提交。按实�
 
 export function availableTools({canvas, capabilities, book, vision, organize}) {
   const tools = [readTools];
+  if (book.scoped && book.attachedCount > 0) tools.push(askImageDetails);
   if (book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
   if (vision && book.hasUnseen) tools.push(readImages);
   if (canvas) tools.push(plan);
@@ -105,6 +108,8 @@ export function agentGuide({tools,native,book,capabilities,organize,hasMask}) {
     tools.includes(plan) && '画布允许混合节点图（最多 56 节点、24 项出图）。先列依赖再列子节点，id 用短英文。image_input 绑定 source，image_prompt 的 action 是实际提示词，可引用信息、原图和前序结果，每项接一个 image_output。文字说明用 info。自由选择节点数和结构。',
     organize && '本次来自用户点击的「编排」操作，限画布计划、澄清或答复，不准备付费任务。',
     hasMask && '本轮含用户选区，编辑时第一来源必须是选区底图。',
+    tools.includes(askImageDetails) && '如果当前有原图的创作尚未完成、缺少必要参数，请使用 ask_image_details；一般问题或已完成的答复仍直接写文字。',
+    book.continued && book.attachedCount > 0 && '用户正在继续同一待澄清任务。目录中的「同一任务原图」已读取，延续该任务时请引用相应的原图编号，不得改为无参考图生成。',
     `可用操作：${Object.keys(capabilities).filter(f=>capabilities[f]).join(', ') || '无已配置媒体模型'}。可读取 ${book.earlier.length} 条早期对话、${book.results.length} 条历史任务、${book.selection.length} 个选中节点。来源目录：${JSON.stringify(book.input)}`,
     native ? '用原生工具调用。纯文字只用于答复或提问。' : `普通答复、提问直接写文本。仅在调用工具时返回一个 JSON 对象 {"walangx":1,"calls":[{"name":"工具名","args":{}}]}。工具声明：${JSON.stringify(tools)}`,
   ].filter(Boolean).join('\n');
@@ -143,12 +148,14 @@ function proposal(call,book,body) {
   const video = name==='generate_video';
   const source = book.picked(args.sources ?? []);
   const images = source.map(e=>e.input);
+  if (book.continued && book.attachedCount) check(source.some(entry => entry.attached), '同一任务仍有原图，请选择本轮来源或请用户先移除');
   const previous = source.length===1 ? source[0].task?.parameters : null;
   check(typeof args.prompt==='string' && args.prompt.trim(), '缺少任务提示词');
   check(!args.operation || ['edit','compose'].includes(args.operation), '未知编辑操作');
   check(!args.operation || images.length >= (args.operation==='compose'?2:1), '编辑或融合任务缺少参考图');
   if (body.editSelection) check(!video && images.length && images[0]===book.picked([1])[0].input && images[0].assetId===body.editSelection.assetId, '选区未匹配第一张底图');
-  const common = {chatSession:body.sessionId,prompt:args.prompt,ratio:args.ratio ?? previous?.ratio};
+  const common = {chatSession:body.sessionId,prompt:args.prompt,ratio:args.ratio ?? previous?.ratio,
+    ...(book.scoped && source.some(entry => entry.attached) ? { useAgentOriginals:true } : {})};
   if (video) return {kind:'video',body:{...common,imageUrls:images,duration:args.duration,resolution:args.resolution}};
   return {kind:images.length?'edit':'image',body:{...common,referenceImages:images,count:args.count,resolution:args.resolution ?? previous?.resolution,
     operation:args.operation,editSelection:body.editSelection}};
@@ -179,6 +186,11 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       for(const c of calls) {
         check(c && tools.some(t=>t.name===c.name) && c.args && typeof c.args==='object' && !Array.isArray(c.args),'工具不在本次目录内或参数无效');
         check(!['assetId','url','modelId','autoRun','confirm','path','sessionId','taskId'].some(key=>Object.hasOwn(c.args,key)),'请仅使用本次提供的素材编号和工具参数');
+      }
+      if (calls.some(c => c.name === askImageDetails.name)) {
+        const question = calls.length === 1 && clip(calls[0].args.question,1000);
+        check(question, '请仅询问待确认的创作参数，不得同时执行其他操作');
+        return { content:question, tasks:[], imageClarification:true };
       }
       if(calls.some(c=>reads.has(c.name))) {
         check(calls.every(c=>reads.has(c.name)),'请先读取，再使用返回结果决定后续动作');

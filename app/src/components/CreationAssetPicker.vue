@@ -3,15 +3,15 @@
     v-if="open"
     ref="dialogEl"
     class="cap"
-    aria-label="从资产库选择"
+    :aria-labelledby="titleId"
     @cancel.prevent="cancel"
     @click="onBackdrop"
   >
     <section class="cap-panel" :class="{ light: isLight }" @click.stop>
       <header class="cap-head">
         <div class="cap-title">
-          <strong>从资产库选择</strong>
-          <span>选择后追加到当前输入框 · 还可添加 {{ remainingSlots }} 项</span>
+          <h2 :id="titleId">从资产库选择</h2>
+          <span>已有 {{ plan.existing }} 项 · 还可添加 {{ plan.remaining }} 项<span v-if="usage"> · 图库 {{ usage }}</span></span>
         </div>
         <button type="button" class="cap-close" aria-label="关闭资产库" title="关闭" @click="cancel">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
@@ -19,24 +19,26 @@
       </header>
       <div class="cap-body">
         <DesktopStorageSettings
-          ref="gallery"
-          title="资产库"
-          :suspended="false"
+          title="资产库素材"
+          embedded
           :selection="selected"
+          :original-checks="checks"
+          :existing-ids="usedIds"
+          @usage="usage = $event"
           @toggle-item="toggleItem"
           @reset-selection="clearSelection"
         >
           <template #selection="{ ready, total, selectAll }">
             <footer class="cap-actions" aria-label="已选素材操作">
               <div class="cap-actions-row">
-                <strong role="status">{{ collecting ? '正在全选…' : `已选 ${selected.size} 项` }}</strong>
+                <strong role="status">{{ collecting ? '正在全选…' : `已选 ${selected.size} 项 · ${canConfirm ? `将新增 ${plan.additions.length} 项` : '将新增 0 项'}` }}</strong>
                 <button type="button" :disabled="collecting || confirming || !ready || selected.size >= total" :title="`选择当前筛选的 ${total} 项素材`" @click="selectMatches(selectAll)">全选</button>
                 <button type="button" :disabled="collecting || confirming || !selected.size" @click="clearSelection">清空选择</button>
                 <span class="cap-actions-spacer"></span>
-                <button type="button" :disabled="confirming || collecting" @click="cancel">取消</button>
+                <button type="button" @click="cancel">取消</button>
                 <button type="button" class="primary" :disabled="!canConfirm" @click="confirmSelection">{{ confirming ? '正在检查素材…' : '添加到输入框' }}</button>
               </div>
-              <p v-if="selectionHint || error" :role="selectionHint || error ? 'alert' : 'status'" :class="{ alert: Boolean(selectionHint || error) }">{{ error || selectionHint }}</p>
+              <p v-if="notice" :role="noticeAlert ? 'alert' : 'status'" :class="{ alert: noticeAlert }">{{ notice }}</p>
             </footer>
           </template>
         </DesktopStorageSettings>
@@ -46,12 +48,13 @@
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, useId, watch } from 'vue'
 import DesktopStorageSettings from './DesktopStorageSettings.vue'
 import { assetUrl } from '../utils/galleryBudget.js'
 import {
   CREATION_ATTACHMENT_LIMIT,
   assetSelectionHint,
+  planAssetSelection,
 } from '../utils/creationAttachments.js'
 
 const props = defineProps({
@@ -65,117 +68,125 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'confirm'])
 
-const dialogEl = ref(null)
-const gallery = ref(null)
-const selected = shallowReactive(new Map())
-const unavailable = reactive(new Map())
-const collecting = ref(false)
-const confirming = ref(false)
-const error = ref('')
-const isLight = ref(false)
-let controller
-
-const selectedItems = computed(() => [...selected.values()])
-const usedIds = computed(() => new Set((props.existingIds || []).map(String)))
-const newItems = computed(() => selectedItems.value.filter(item => !usedIds.value.has(String(item.id))))
-const remainingSlots = computed(() => Math.max(0, Number(props.limit) - Number(props.existingCount || 0)))
-const missingItem = computed(() => selectedItems.value.find(item => unavailable.has(String(item.id))))
-const selectionHint = computed(() => {
-  if (!selectedItems.value.length) return ''
-  if (missingItem.value) return `「${missingItem.value.name || '素材'}」原文件不可用，请取消选择后再添加。`
-  return assetSelectionHint({
-    items: selectedItems.value,
-    mode: props.mode,
-    videoReferencesAllowed: props.videoReferencesAllowed,
-    publicVideoRequired: props.publicVideoRequired,
-    existingIds: props.existingIds,
-    existingCount: props.existingCount,
-    limit: props.limit,
-  })
+const dialogEl = ref(null), titleId = useId(), usage = ref('')
+const selected = shallowReactive(new Map()), checks = shallowReactive(new Map())
+const requests = new Map()
+const collecting = ref(false), confirming = ref(false), error = ref(''), isLight = ref(false)
+let collection, submission
+const key = item => String(item.id)
+const usedIds = computed(() => new Set(props.existingIds.map(String)))
+const plan = computed(() => planAssetSelection({ items: [...selected.values()], existingIds: props.existingIds, existingCount: props.existingCount, limit: props.limit }))
+const issue = computed(() => assetSelectionHint({
+  items: [...selected.values()], mode: props.mode, videoReferencesAllowed: props.videoReferencesAllowed,
+  publicVideoRequired: props.publicVideoRequired, existingIds: props.existingIds, existingCount: props.existingCount, limit: props.limit,
+}))
+const failed = computed(() => plan.value.additions.find(item => ['missing', 'error'].includes(checks.get(key(item)))))
+const checking = computed(() => plan.value.additions.some(item => !checks.has(key(item)) || checks.get(key(item)) === 'pending'))
+const noticeAlert = computed(() => Boolean(error.value || issue.value || failed.value))
+const notice = computed(() => {
+  if (error.value) return error.value
+  if (failed.value) {
+    const problem = checks.get(key(failed.value)) === 'missing' ? '原文件不可用，请取消选择后再添加。' : '原文件检查失败，请取消后重选。'
+    return '「' + (failed.value.name || '素材') + '」' + problem
+  }
+  if (issue.value) return issue.value
+  if (checking.value || confirming.value) return '正在检查原文件…'
+  if (plan.value.duplicates) return '已在输入框中的 ' + plan.value.duplicates + ' 项不会重复添加。'
+  return ''
 })
-const canConfirm = computed(() => (
-  !confirming.value && !collecting.value && newItems.value.length > 0 && !selectionHint.value
-))
+const canConfirm = computed(() => props.open && !collecting.value && !confirming.value && !noticeAlert.value &&
+  plan.value.additions.length > 0 && !checking.value)
 
+async function originalStatus(item, signal) {
+  try {
+    const response = await fetch(assetUrl(item), { method: 'HEAD', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) })
+    return response.ok ? 'ready' : response.status === 404 || response.status === 410 ? 'missing' : 'error'
+  } catch { return 'error' }
+}
+function abortItem(id) {
+  requests.get(id)?.abort()
+  requests.delete(id)
+  checks.delete(id)
+}
+function checkItem(item) {
+  const id = key(item), request = new AbortController()
+  requests.set(id, request)
+  checks.set(id, 'pending')
+  void originalStatus(item, request.signal).then(status => {
+    if (requests.get(id) !== request || !props.open) return
+    requests.delete(id)
+    checks.set(id, status)
+  })
+}
 function clearSelection() {
-  controller?.abort()
-  controller = null
-  collecting.value = false
-  selected.clear()
-  unavailable.clear()
-  error.value = ''
+  collection?.abort(); collection = null
+  submission?.abort(); submission = null
+  for (const request of requests.values()) request.abort()
+  requests.clear(); checks.clear(); selected.clear()
+  collecting.value = false; confirming.value = false; error.value = ''
 }
 function cancel() {
-  if (confirming.value || collecting.value) return
+  clearSelection()
   emit('close')
 }
 function onBackdrop(event) {
   if (event.target === dialogEl.value) cancel()
 }
+function addItem(item) {
+  selected.set(key(item), item)
+  if (!usedIds.value.has(key(item))) checkItem(item)
+}
 function toggleItem(item) {
   if (collecting.value || confirming.value) return
-  const id = String(item.id)
+  const id = key(item)
   error.value = ''
-  unavailable.delete(id)
-  if (selected.has(id)) selected.delete(id)
-  else selected.set(id, item)
+  if (selected.delete(id)) abortItem(id)
+  else addItem(item)
 }
 async function selectMatches(selectAll) {
   if (collecting.value || confirming.value || typeof selectAll !== 'function') return
   const request = new AbortController()
-  controller = request
-  collecting.value = true
-  error.value = ''
+  collection = request; collecting.value = true; error.value = ''
   try {
     const matches = await selectAll(request.signal)
-    if (request.signal.aborted) return
+    if (collection !== request || !props.open) return
+    // Keep bulk selection semantics without firing one HEAD for an entire over-capacity gallery.
     for (const row of matches.values()) {
-      const id = String(row.id)
-      if (!selected.has(id)) selected.set(id, row)
+      if (!selected.has(key(row))) selected.set(key(row), row)
     }
   } catch (reason) {
-    if (!request.signal.aborted) error.value = reason?.message || '全选失败，请重试。'
+    if (collection === request) error.value = reason?.message || '全选失败，请重试。'
   } finally {
-    if (controller === request) controller = null
-    collecting.value = false
+    if (collection === request) { collection = null; collecting.value = false }
   }
 }
+watch(() => [plan.value.additions, plan.value.available], ([items, available]) => {
+  if (!props.open || items.length > available || confirming.value) return
+  for (const item of items) if (!checks.has(key(item))) checkItem(item)
+})
 async function confirmSelection() {
   if (!canConfirm.value) return
-  const additions = newItems.value.slice()
-  if (!additions.length) return
-  confirming.value = true
-  error.value = ''
+  const additions = plan.value.additions.slice(), request = new AbortController()
+  submission = request; confirming.value = true
   try {
-    const checks = await Promise.all(additions.map(async item => {
-      try {
-        const response = await fetch(assetUrl(item), { method: 'HEAD', cache: 'no-store' })
-        return { item, ok: response.ok }
-      } catch {
-        return { item, ok: false }
-      }
-    }))
-    const missing = checks.filter(row => !row.ok)
-    if (missing.length) {
-      for (const row of missing) unavailable.set(String(row.item.id), '原文件不可用')
-      return
-    }
-    emit('confirm', additions)
+    const checked = await Promise.all(additions.map(async item => [key(item), await originalStatus(item, request.signal)]))
+    if (submission !== request || !props.open) return
+    const now = plan.value.additions
+    if (issue.value || now.length !== additions.length || now.some((item, i) => key(item) !== key(additions[i]))) return
+    for (const [id, status] of checked) checks.set(id, status)
+    if (checked.every(([, status]) => status === 'ready')) emit('confirm', additions)
   } finally {
-    confirming.value = false
+    if (submission === request) { submission = null; confirming.value = false }
   }
 }
-
 watch(() => props.open, async open => {
-  if (open) {
-    clearSelection()
-    isLight.value = typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light'
-    await nextTick()
-    if (dialogEl.value && !dialogEl.value.open) dialogEl.value.showModal()
-  } else if (dialogEl.value?.open) {
-    dialogEl.value.close()
-  }
+  clearSelection(); usage.value = ''
+  if (!open) return
+  isLight.value = document.documentElement.dataset.theme === 'light'
+  await nextTick()
+  if (props.open && dialogEl.value && !dialogEl.value.open) dialogEl.value.showModal()
 }, { flush: 'post' })
+onBeforeUnmount(clearSelection)
 </script>
 
 <style scoped>
@@ -191,7 +202,7 @@ watch(() => props.open, async open => {
   color: var(--ink);
   overflow: visible;
 }
-.cap::backdrop { background: rgba(4, 8, 18, .52); }
+.cap::backdrop { background: var(--wb-scrim, rgba(4, 8, 18, .52)); }
 .cap-panel {
   --bg: var(--ui-surface-sunken, #191e27);
   --panel: var(--ui-surface-raised, #242d3b);
@@ -222,7 +233,7 @@ watch(() => props.open, async open => {
   height: 100%;
   min-height: 0;
   padding: 18px 20px 14px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-soft);
   border-radius: 20px;
   background: var(--bg);
   color: var(--ink);
@@ -250,7 +261,7 @@ watch(() => props.open, async open => {
 .cap-panel *, .cap-panel *::before, .cap-panel *::after { box-sizing: border-box; }
 .cap-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding-bottom: 12px; }
 .cap-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.cap-title strong { font-size: 18px; font-weight: 650; }
+.cap-title h2 { margin: 0; font-size: 18px; font-weight: 650; }
 .cap-title span { font-size: 12px; color: var(--muted); }
 .cap-close { display: grid; place-items: center; width: 34px; height: 34px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
 .cap-close:hover { background: var(--field-hover); color: var(--ink); }
@@ -261,7 +272,7 @@ watch(() => props.open, async open => {
 .cap-actions-row strong { font-weight: 600; font-variant-numeric: tabular-nums; margin-inline-end: 4px; }
 .cap-actions-row button { min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--field); color: var(--ink); font: inherit; cursor: pointer; white-space: nowrap; }
 .cap-actions-row button:hover:enabled { background: var(--field-hover); }
-.cap-actions-row button:disabled { opacity: .45; cursor: default; }
+.cap-actions-row button:disabled { opacity: .55; cursor: default; }
 .cap-actions-row button.primary { background: var(--primary); border-color: transparent; color: var(--on-primary); padding-inline: 14px; font-weight: 600; }
 .cap-actions-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cap-actions-spacer { flex: 1; }
@@ -270,7 +281,7 @@ watch(() => props.open, async open => {
 @media (max-width: 760px) {
   .cap { width: calc(100vw - 12px); height: calc(100dvh - 12px); }
   .cap-panel { padding: 14px 12px 10px; border-radius: 16px; }
-  .cap-title strong { font-size: 16px; }
+  .cap-title h2 { font-size: 16px; }
   .cap-actions-row button { padding-inline: 10px; }
 }
 </style>

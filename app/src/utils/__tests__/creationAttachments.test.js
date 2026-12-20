@@ -10,6 +10,8 @@ import {
   creationAttachmentIssue,
   creationAttachmentKind,
   mergeCreationAttachments,
+  planAssetSelection,
+  uniqueCreationAttachments,
 } from '../creationAttachments.js'
 
 const imageAsset = (overrides = {}) => ({
@@ -81,6 +83,26 @@ describe('资产库素材转成输入框附件', () => {
     expect(result.skipped).toBe(1)
     expect(result.limitReached).toBe(true)
     expect(result.files).toHaveLength(CREATION_ATTACHMENT_LIMIT)
+  })
+})
+
+describe('资产库计数与合并口径一致', () => {
+  const rows = Array.from({ length: 6 }, (_, i) => imageAsset({ id: String(i + 1) }))
+  it.each([[0, 0, 0, 5], [0, 4, 4, 1], [0, 5, 5, 0], [4, 0, 0, 1], [4, 4, 0, 1], [4, 5, 1, 0]])('已有 %i 选择 %i 时仅新增 %i、剩余 %i', (existingCount, selectedCount, added, remaining) => {
+    const existingIds = rows.slice(0, existingCount).map(x => x.id)
+    const items = rows.slice(0, selectedCount)
+    const plan = planAssetSelection({items: [...items, ...items], existingCount, existingIds: [...existingIds, ...existingIds]})
+    expect(plan).toMatchObject({existing: existingCount, remaining, duplicates: selectedCount - added})
+    expect(plan.additions).toHaveLength(added)
+    const existing = rows.slice(0, existingCount).map(assetToCreationAttachment)
+    const result = mergeCreationAttachments([...existing, ...existing], plan.additions.map(assetToCreationAttachment))
+    expect(result.files).toHaveLength(existingCount + added)
+    expect(result.limitReached).toBe(false)
+  })
+  it('同名不同资产并存，重复的本地附件与库内附件仅占各自一个槽位', () => {
+    const local = {name:'参考图.png', size:1024, type:'image/png'}
+    const a = assetToCreationAttachment(rows[0]), b = assetToCreationAttachment(rows[1])
+    expect(uniqueCreationAttachments([local, local, a, b, a])).toEqual([local, a, b])
   })
 })
 

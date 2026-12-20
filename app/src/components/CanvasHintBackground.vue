@@ -12,8 +12,8 @@
               <line class="canvas-empty-hint-wheel" x1="12" y1="7" x2="12" y2="10" stroke-width="2" />
             </svg>
           </div>
-          <strong>双击空白处</strong>
-          <span>选择图片、视频、产品信息或提示词</span>
+          <strong>右键添加节点</strong>
+          <span>双击空白处可聚焦画布</span>
         </div>
 
         <span class="canvas-empty-hint-divider"></span>

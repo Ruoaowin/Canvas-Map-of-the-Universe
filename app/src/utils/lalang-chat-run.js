@@ -181,6 +181,7 @@ export function createLalangChatRun({ message, isCurrent = () => true, ownerUser
         const failure = new Error(body.error || body.message || `请求失败（${response.status}）`)
         failure.code = String(body.code || `HTTP_${response.status}`)
         if (body.detail) failure.detail = String(body.detail)
+        if (failure.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE' && typeof body.unavailableEntry === 'string') failure.unavailableEntry = body.unavailableEntry
         throw failure
       }
       message.status = 'sending'

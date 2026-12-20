@@ -54,6 +54,8 @@ export async function fetchLatestRelease(currentVersion, { force = false } = {})
       notes: String(result.notes || ''),
       installed: result.installed === true,
       size: Number(result.size) || 0,
+      coverage: result.coverage,
+      mirrorAvailable: result.mirrorAvailable === true,
       newer: isNewerVersion(result.version, currentVersion),
     }
   } catch (error) {
@@ -74,7 +76,8 @@ export function updateRemaining(seconds) {
 }
 
 export function updatePhaseLabel(state) {
-  return ({ connecting: '正在连接', downloading: '正在下载', retrying: `正在重连（${state.attempt}/3）`,
-    verifying: '正在校验安装包', ready: '校验通过', paused: '已暂停', failed: '下载未完成',
+  return ({ connecting: '正在连接', downloading: ({ slow: '下载较慢，正在继续', probing: '下载较慢，正在验证备用线路' })[state.linkHealth] || '正在下载',
+    retrying: state.reason === 'slow-transfer' ? '已验证更快的官方线路，正在切换' : '正在尝试另一条官方线路',
+    verifying: '正在校验安装包', ready: '校验通过', paused: '已暂停', cancelled: '已取消下载', failed: '下载未完成',
     waiting: '等待重启', installing: '正在准备安装' })[state.phase] || '发现新版本'
 }

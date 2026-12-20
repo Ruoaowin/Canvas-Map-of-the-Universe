@@ -10,6 +10,7 @@ import { createDesktopPlatform } from '../platform/platform.mjs';
 import { createSyncRouter } from '../platform/sync.mjs';
 import { createAssetsRouter, dataMedia } from './assets.js';
 import { registerChat } from './chat.js';
+import { registerMessageImageLookup } from './agent-image-context.js';
 import { connectionForModel, createModelService, normalizeBase } from './models.js';
 import { createPromptLibrary } from './prompts.js';
 import { createPromptCovers } from './prompt-covers.js';
@@ -330,7 +331,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     const state = row.status === 'completed' ? 'finished' : row.status === 'submitting' ? 'processing' : row.status;
     res.json({ ok: !['failed', 'cancelled'].includes(state), status: state, progress: row.progress || 0, item: row.outputs?.[0], error: row.error?.message, pollError: row.pollError });
   });
-  registerChat(app, { store, models, upstream, platform, tasks, assets });
+  registerChat(app, { store, models, upstream, platform, tasks, assets, projects });
+  registerMessageImageLookup(app, { store, assets, projects });
   app.post('/api/media/describe', async (req, res) => {
     const body = req.body || {};
     const selected = await models.select('vision', body.modelId);
@@ -389,7 +391,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   app.use((reason, _req, res, next) => {
     if (res.headersSent) return next(reason);
     const status = Number(reason.status || reason.httpStatus) || 500;
-    return res.status(status).json({ ok: false, code: reason.code || 'DESKTOP_ERROR', error: status === 500 ? '本地处理失败' : reason.message });
+    return res.status(status).json({ ok: false, code: reason.code || 'DESKTOP_ERROR', error: status === 500 ? '本地处理失败' : reason.message,
+      ...(status === 409 && reason.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE' && reason.unavailableEntry ? { unavailableEntry:reason.unavailableEntry } : {}) });
   });
 
   const server = app.listen(0, '127.0.0.1');

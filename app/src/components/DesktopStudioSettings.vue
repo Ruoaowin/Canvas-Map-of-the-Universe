@@ -20,6 +20,10 @@ import DesktopSettingsIcon from './DesktopSettingsIcon.vue'
 import DesktopStorageSettings from './DesktopStorageSettings.vue'
 import DesktopVersionPane from './DesktopVersionPane.vue'
 import StudioRelayBanner from './StudioRelayBanner.vue'
+import {
+  CANVAS_CONTROL_MIN, CANVAS_CONTROL_MAX, CANVAS_CONTROL_STEP,
+  canvasControlMinimum, formatCanvasControlMinimum, parseCanvasControlMinimum, setCanvasControlMinimum,
+} from '../utils/canvasControlPreferences.js'
 import DesktopCloudPane from './DesktopCloudPane.vue'
 import {
   applyOptionPrefs,
@@ -44,6 +48,31 @@ const props = defineProps({
   updateState: { type: Object, default: () => ({ checking: false, text: '', latest: '' }) },
 })
 const emit = defineEmits(['close', 'changed', 'project-changed', 'platform-status', 'theme', 'appearance', 'toggle-plugin', 'prompt-source', 'open-prompts', 'check-update', 'canvas-results'])
+
+const controlScaleDraft = ref(formatCanvasControlMinimum(canvasControlMinimum.value))
+const controlScaleError = ref('')
+const controlScaleRange = `${formatCanvasControlMinimum(CANVAS_CONTROL_MIN)}–${formatCanvasControlMinimum(CANVAS_CONTROL_MAX)}`
+
+function commitControlScale(value, input) {
+  if (value == null) controlScaleError.value = `请输入 ${controlScaleRange}，从 1.0× 起每次增加 0.2×，保留一位小数。未更改。`
+  else if (!setCanvasControlMinimum(value)) controlScaleError.value = '未能保存控制条偏好，原设置未更改。'
+  else controlScaleError.value = ''
+  controlScaleDraft.value = formatCanvasControlMinimum(canvasControlMinimum.value)
+  if (input) input.value = controlScaleDraft.value
+}
+
+function confirmControlScale(event) {
+  if (event.isComposing) return
+  const input = event.currentTarget
+  if (input.value !== formatCanvasControlMinimum(canvasControlMinimum.value)) {
+    commitControlScale(parseCanvasControlMinimum(input.value), input)
+  }
+}
+
+function stepControlScale(direction) {
+  const next = canvasControlMinimum.value + direction * CANVAS_CONTROL_STEP
+  if (next >= CANVAS_CONTROL_MIN && next <= CANVAS_CONTROL_MAX) commitControlScale(next)
+}
 
 const tabs = [
   ['channels', '渠道', 'channel'], ['routes', '功能路由', 'route'], ['plugins', '插件', 'plugin'],
@@ -647,6 +676,23 @@ onUnmounted(() => { destroyed = true; clearTimeout(pollId) })
                 <button type="button" class="studio-secondary" @click="guarded(() => window.walangxDesktop.showTerms())">查看使用条款</button>
               </div>
             </section>
+            <section class="prefs-card" aria-labelledby="studio-control-scale-label">
+              <header class="prefs-card-head">
+                <h4><label id="studio-control-scale-label" for="studio-control-scale">控制条最小缩放比</label></h4>
+                <span id="studio-control-scale-help" class="prefs-head-hint">立即应用到所有画布，不改变节点与画布倍率</span>
+              </header>
+              <div class="prefs-control-scale">
+                <button type="button" class="studio-secondary" aria-label="减小控制条缩放比" :disabled="canvasControlMinimum <= CANVAS_CONTROL_MIN" @click="stepControlScale(-1)">−</button>
+                <input id="studio-control-scale" v-model="controlScaleDraft" type="text" inputmode="decimal" maxlength="24"
+                  aria-describedby="studio-control-scale-help studio-control-scale-status" :aria-invalid="!!controlScaleError"
+                  @input="controlScaleError = ''" @focus="$event.target.select()" @blur="confirmControlScale"
+                  @keydown.enter.prevent.stop="confirmControlScale" @keydown.up.prevent="stepControlScale(1)"
+                  @keydown.down.prevent="stepControlScale(-1)" />
+                <button type="button" class="studio-secondary" aria-label="增大控制条缩放比" :disabled="canvasControlMinimum >= CANVAS_CONTROL_MAX" @click="stepControlScale(1)">+</button>
+                <button type="button" class="studio-secondary" aria-label="恢复控制条默认设置" @click="commitControlScale(CANVAS_CONTROL_MIN)">恢复默认</button>
+              </div>
+              <span id="studio-control-scale-status" role="status" class="prefs-head-hint" :class="{ 'studio-error': controlScaleError }">{{ controlScaleError || `${controlScaleRange}（每步 0.2×）` }}</span>
+            </section>
             <form class="prefs-card prefs-reference" aria-labelledby="studio-refs-title" novalidate @submit.prevent="saveReferences()" @input="referenceEdited">
               <header class="prefs-card-head">
                 <h4 id="studio-refs-title">参考图发送</h4>
@@ -1097,6 +1143,9 @@ onUnmounted(() => { destroyed = true; clearTimeout(pollId) })
 .prefs-card-head h4, .prefs-prompt-copy h4 { margin: 0; color: var(--ink); font-size: 15px; font-weight: 650; line-height: 1.4; }
 .prefs-head-hint { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .prefs-close-options { display: flex; flex-wrap: wrap; gap: 10px; }
+.prefs-control-scale { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.prefs-control-scale input { width: 7ch; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--pill); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
+.prefs-control-scale input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .studio-settings button.prefs-choice { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; justify-content: start; flex: 1 1 210px; gap: 11px; min-width: 0; min-height: 66px; padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--bg); color: var(--ink); text-align: left; white-space: normal; transition: background-color .15s ease, border-color .15s ease; }
 .studio-settings button.prefs-choice:hover:not(:disabled) { border-color: var(--line); background: var(--field-hover); }
 .prefs-choice-mark { display: grid; place-items: center; width: 22px; height: 22px; margin-top: 0; border: 1.5px solid color-mix(in srgb, var(--muted) 55%, var(--bg)); border-radius: 50%; color: transparent; }

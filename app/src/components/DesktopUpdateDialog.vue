@@ -4,7 +4,7 @@ import { updateBytes, updatePhaseLabel, updateRemaining } from '../utils/updateN
 import DesktopSettingsIcon from './DesktopSettingsIcon.vue'
 
 const props = defineProps({ notice: Object, state: Object, version: String, theme: String, pending: Boolean, draftSource: String })
-const emit = defineEmits(['download', 'pause', 'install', 'continue-install', 'later', 'manual', 'cancel-wait'])
+const emit = defineEmits(['download', 'pause', 'cancel', 'install', 'continue-install', 'later', 'manual', 'cancel-wait'])
 const modal = ref(null)
 const phase = computed(() => props.state.phase)
 const askingDraft = computed(() => phase.value === 'ready' && Boolean(props.draftSource))
@@ -20,16 +20,21 @@ const resources = [
   { id: 'mirror', label: '国内镜像', url: 'https://walangx.cn/downloads/studio/windows-x64', title: '从官网直接下载最新版安装包' },
   { id: 'checksum', label: '校验值', url: 'https://walangx.cn/downloads/studio/SHA256SUMS.txt', title: '查看官网最新版 SHA-256 校验值' },
 ]
-const links = computed(() => props.notice.liveId ? [] : resources.filter(item => props.notice.notes.includes(item.url)))
+const links = computed(() => props.notice.liveId || !props.notice.mirrorAvailable ? [] : resources.filter(item => props.notice.notes.includes(item.url)))
 const notes = computed(() => props.notice.notes.split(/\r?\n/).map(line => {
-  for (const item of links.value) {
+  for (const item of resources) {
     line = line.replace(/\[([^\]]+)\]\((https:\/\/[^)]+)\)/g, (full, label, url) => url === item.url ? '' : full)
     if (line.trim() === item.url) line = ''
   }
   return line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').replace(/^[·|•\s]+|[·|•\s]+$/g,'')
 }).filter(line => line && line !== '本次更新'))
 const label = computed(() => props.state.rollback ? `回滚包 v${props.state.rollback} · ${updatePhaseLabel(props.state)}` : updatePhaseLabel(props.state))
-const showProgress = computed(() => total.value && !['idle', 'ready', 'installing', 'waiting'].includes(phase.value))
+const routeLabel = computed(() => {
+  const { source, route } = props.state
+  if (!source) return ''
+  return `${source === 'mirror' ? '官网镜像' : 'GitHub 官方源'} · ${route === 'direct' ? '直连' : '按系统网络设置'}`
+})
+const showProgress = computed(() => total.value && !['idle', 'ready', 'installing', 'waiting', 'cancelled'].includes(phase.value))
 onMounted(() => modal.value.showModal())
 watch([phase, askingDraft], () => {
   if (askingDraft.value) modal.value?.querySelector('[data-update-action="return"]')?.focus()
@@ -70,6 +75,7 @@ onBeforeUnmount(() => modal.value?.close())
           <span v-if="state.speed">{{ updateBytes(state.speed) }}/s</span>
           <span v-if="state.eta">{{ updateRemaining(state.eta) }}</span>
         </div>
+        <p v-if="routeLabel && phase !== 'cancelled'">{{ routeLabel }}</p>
         <p v-if="state.error" class="problem" role="alert">{{ state.error }}</p>
         <p v-else-if="state.waitReason">{{ state.waitReason }}</p>
         <p v-else-if="phase === 'ready'">立即更新会先保存画布和对话，退出旧版后自动启动新版。稍后更新可继续使用当前版本。</p>
@@ -81,10 +87,11 @@ onBeforeUnmount(() => modal.value?.close())
         <button v-else-if="phase === 'ready'" type="button" class="primary" :disabled="pending" data-update-action="install" @click="$emit('install')">
           <DesktopSettingsIcon name="refresh" />立即更新
         </button>
-        <button v-else-if="notice.size && ['idle', 'paused', 'failed'].includes(phase)" type="button" class="primary" data-update-action="download" :disabled="pending" @click="$emit('download')">
+        <button v-else-if="notice.size && ['idle', 'paused', 'failed', 'cancelled'].includes(phase)" type="button" class="primary" data-update-action="download" :disabled="pending" @click="$emit('download')">
           <DesktopSettingsIcon name="download" />{{ phase === 'paused' ? '继续下载' : phase === 'failed' ? '重试下载' : '下载新版' }}
         </button>
-        <button v-if="!notice.liveId && (!notice.size || (state.error && !state.waitReason && phase !== 'installing'))" type="button" :class="{primary: !notice.size}" data-update-action="manual" :disabled="pending" @click="$emit('manual', links.some(item=>item.id==='mirror') ? 'release' : 'manual')">手动下载</button>
+        <button v-if="busy || ['paused','failed','verifying'].includes(phase)" type="button" data-update-action="cancel" :disabled="pending" @click="$emit('cancel')">取消下载</button>
+        <button v-if="!notice.liveId && (!notice.size || (state.error && !state.waitReason && phase !== 'installing'))" type="button" :class="{primary: !notice.size}" data-update-action="manual" :disabled="pending" @click="$emit('manual', !notice.mirrorAvailable || links.some(item=>item.id==='mirror') ? 'release' : 'manual')">手动下载</button>
         <template v-if="!busy && !['installing','waiting','verifying'].includes(phase)">
           <button v-for="item in links" :key="item.id" type="button" :title="item.title" :data-update-action="item.id" :disabled="pending" @click="$emit('manual', item.id)">{{ item.label }}</button>
         </template>
