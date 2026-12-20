@@ -1529,6 +1529,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-home:not(.is-conversation) .ch-attach {
   --ch-attach-tint: color-mix(in srgb, var(--ch-card) 86%, var(--ch-text));
   --ch-attach-mask: 100%;
+  --ch-attach-tilt: -9deg;
   position: relative;
   place-items: start center;
   width: 54px;
@@ -1540,21 +1541,22 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   color: var(--ch-text);
   pointer-events: auto;
   isolation: isolate;
-  /* The angled card extends downwards, but paint and pointer hits stop at the composer rim. */
-  clip-path: inset(-10px -9px 0 -9px);
+  /* Leave room for the wider card; paint and pointer hits still stop at the composer rim. */
+  clip-path: inset(-10px -16px 0);
 }
 .ch-home:not(.is-conversation) .ch-attach::before {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 1px 1px auto;
+  /* 52px × 1.25 = 65px, centered on the unchanged 54px button. */
+  inset: 1px -5.5px auto;
   height: 65px;
   border: 1px solid color-mix(in srgb, var(--ch-text) 28%, transparent);
   border-radius: 13px;
   background-color: color-mix(in srgb, var(--ch-attach-tint) var(--ch-attach-mask), transparent);
   background-image: linear-gradient(150deg, var(--ch-chip-hover), transparent 60%);
   box-shadow: inset 0 1px 0 var(--ch-chip-hover), 0 4px 12px rgb(0 0 0 / .16);
-  transform: rotate(-9deg);
+  transform: rotate(var(--ch-attach-tilt));
   pointer-events: none;
 }
 .ch-home:not(.is-conversation) .ch-attach:hover:not(.is-disabled),
@@ -1562,7 +1564,12 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   --ch-attach-tint: color-mix(in srgb, var(--ch-card) 77%, var(--ch-text));
   background: none;
 }
-.ch-home:not(.is-conversation) .ch-attach svg { width: 20px; height: 20px; stroke-width: 2; }
+.ch-home:not(.is-conversation) .ch-attach svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+  transform: rotate(var(--ch-attach-tilt));
+}
 .ch-home:not(.is-conversation) .ch-attach:focus-visible { outline-offset: -4px; border-radius: 12px; }
 .ch-home:not(.is-conversation) .ch-attach.is-disabled { pointer-events: none; }
 .ch-home:not(.is-conversation) .ch-attach-menu {
