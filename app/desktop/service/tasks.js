@@ -438,7 +438,9 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     if (task.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : task;
     if (stopping) throw busy();
     const submissionLimit = taskRuntimeConfig(runtimePreferences()).maxConcurrentTasks;
-    const backlogLimit = Math.max(16, submissionLimit * 4);
+    // Plans may be much larger than the worker pool. Queue overflow waits for
+    // a worker instead of rejecting the plan or asking the user to split it.
+    const backlogLimit = waitForImageSlot ? Math.max(256, submissionLimit * 4) : Math.max(16, submissionLimit * 4);
     if (submissions.size >= submissionLimit) {
       if (!waitForImageSlot) throw busy();
       const existing = imageAdmission.get(id);

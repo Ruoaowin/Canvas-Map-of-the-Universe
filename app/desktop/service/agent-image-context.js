@@ -56,7 +56,7 @@ export async function resolveAgentTurnImages(req, body, deps) {
   const saved = await projectChat(req, deps, projectId);
   const current = scopedMessage(req, saved, scope, messageId);
   const task = selectAgentImageTask({ messages:saved.messages, scope, current, history:body.turnContext.history !== false });
-  if (task.entries.length > AGENT_IMAGE_LIMIT) throw desktopError('一次最多使用 8 张参考图，请分批处理。');
+  if (task.entries.length > AGENT_IMAGE_LIMIT) throw desktopError('当前对话可用素材超过 32 张，请移除部分引用或开启新任务。');
   const committed = current.agentImageTask;
   if (committed?.id !== task.id || !Array.isArray(committed.keys) || committed.keys.length !== task.entries.length
       || task.entries.some((entry,i) => entry.key !== committed.keys[i])) throw unavailable();
@@ -69,7 +69,7 @@ export async function resolveAgentTurnImages(req, body, deps) {
       await imageRecord({ ...entry, kind:'image' },deps.assets);
       if (!sha256 || deps.assets.get(entry.assetId)?.sha256 !== sha256) throw unavailable();
     } catch (error) { if (error.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE') error.unavailableEntry = entry.key; throw error; }
-    references.push({assetId:entry.assetId, expectedOriginalSha256:sha256, entryKey:entry.key});
+    references.push({assetId:entry.assetId, expectedOriginalSha256:sha256, entryKey:entry.key, origin:entry.origin || (task.continued ? 'history' : 'current')});
   }
   const roots = saved.messages.filter(row => row.id === task.id && row.role === 'user' && agentMessageMatches(row,scope));
   const trustedRoot = roots.length === 1 && saved.messages.indexOf(roots[0]) <= saved.messages.indexOf(current);
@@ -79,7 +79,10 @@ export async function resolveAgentTurnImages(req, body, deps) {
     brief: roots[0].accountOperationText || roots[0].c,
     choice: current.accountOperationText || current.c,
   } : null;
-  return { references, continued:task.continued, taskContext, ...(trustedRoot ? {taskId:task.id} : {}), scope, messageId, message:current };
+  const direct = references.length <= 8 ? references : [...references.filter(ref=>ref.origin==='current'),...references.filter(ref=>ref.origin!=='current')].slice(0,8);
+  const directIds = new Set(direct.map(ref=>ref.assetId));
+  const overflow = references.filter(ref=>!directIds.has(ref.assetId));
+  return { references:direct, overflow, continued:task.continued, taskContext, ...(trustedRoot ? {taskId:task.id} : {}), scope, messageId, message:current };
 }
 
 export function registerMessageImageLookup(app, deps) {

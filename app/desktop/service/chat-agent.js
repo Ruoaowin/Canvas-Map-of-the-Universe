@@ -1,7 +1,7 @@
 import { compilePlan } from '../../shared/workflow-planner.js';
 import { desktopError } from './store.js';
 import { parseTextToolReply } from './chat-tool-protocol.js';
-import { compileMediaPlan, mediaTasksTool } from './batch-image-plan.js';
+import { compileMediaPlan, mediaTasksTool, IMAGE_BATCH_LIMIT } from './batch-image-plan.js';
 
 const clip = (s, n) => typeof s === 'string' ? s.trim().slice(0,n) : '';
 const list = (items, max) => Array.isArray(items) ? items.slice(0,max) : [];
@@ -13,7 +13,13 @@ const check = (ok, message, code = 'DESKTOP_AGENT_PROPOSAL') => { if (!ok) throw
 export function sourceBook(body, references, { tasks, assets, store, scopedImages }) {
   check(references.length <= 8, '一次最多使用 8 张附件图片。');
   const context = body.turnContext || {};
-  const entries = references.map((input,i) => ({input, label:`${scopedImages?.continued ? '对话上下文原图' : '本次附件'} ${i+1}`, attached:true, usable:true}));
+  const labelCounts={current:0,history:0,other:0};
+  const entries = references.map(input => {
+    const group=input.origin==='current'?'current':input.origin==='history'?'history':scopedImages?.continued?'history':'other';
+    const title=group==='current'?'本轮新增素材':group==='history'?'历史上下文素材':'本次附件';
+    return {input,label:`${title} ${++labelCounts[group]}`,attached:true,usable:true};
+  });
+  for (const input of list(scopedImages?.overflow,32)) entries.push({input,label:`历史可检索素材 ${++labelCounts.history}`,attached:false,usable:true});
   const results = [];
   function include(assetId, label, task) {
     if (!validId(assetId)) return;
@@ -64,7 +70,7 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
       .sort((a,b) => (a.createdAt || 0) - (b.createdAt || 0)).slice(-4);
     for (const batch of plans) {
       const items = [];
-      for (const item of list(batch.items,16)) {
+      for (const item of list(batch.items,IMAGE_BATCH_LIMIT)) {
         const task = tasks.get(item.taskId);
         const outputs = [];
         for (const [i, output] of list(task?.outputs,4).entries()) {
@@ -108,7 +114,7 @@ const tool = (name,description,properties={},required=[]) => ({name,description,
 const askUser = tool('ask_user','仅在缺少影响执行的关键信息或确实需要用户选择时，提出最少、明确的问题；不执行生成。已有信息可从对话、素材或任务记录中获得时不要重复询问。',{question:{type:'string'}},['question']);
 const readTools = tool('read_tools','查看当前可用工具、各功能的可用模型数量和限制，不执行。');
 const readContext = tool('read_context','按需读取选中节点、本会话较早消息、已核验素材来源、历史任务/计划和真实执行回执，无副作用。');
-const readImages = tool('read_images','需要看清选中的画布图、历史任务成图或可复用的历史素材时，按编号请求视觉输入。',{sources:indices},['sources']);
+const readImages = tool('read_images','需要看清未随本轮直接提供的目录素材、历史成图或可复用素材时，按编号请求视觉输入。每次最多 8 张，可在一轮内分页读取多个批次；超出直接输入容量的素材仍保留在目录中。',{sources:{...indices,items:{type:'integer',minimum:1},maxItems:8}},['sources']);
 const plan = tool('plan_canvas_workflow','仅当需要在画布编排时使用。按实际交付关系组织可编辑节点，不执行生成。可传 nodes 依赖图，或用 items 紧凑表达一组出图任务。',{
   goal,title,count:{type:'integer',description:'预计出图项数，含中间出图，不含原图。使用 items 时必填'},
   nodes:{type:'array',items:{type:'object',properties:{id:title,kind:{type:'string',enum:['info','image_input','image_prompt','image_output']},title,goal:title,action:title,output:title,source:{type:'integer',description:'仅 image_input 使用，指向一个来源编号'},dependsOn:{type:'array',items:title}},required:['id','kind','title','goal','action','output','dependsOn']}},
@@ -191,6 +197,15 @@ function proposal(call,book,body) {
 const MAX_ROUNDS=10, MAX_REPAIRS=3;
 const NON_RECOVERABLE=new Set(['DESKTOP_AGENT_ACCOUNT_CHANGED','DESKTOP_AGENT_ACCOUNT_UNAVAILABLE','DESKTOP_AGENT_ORIGINAL_UNAVAILABLE']);
 const recoveryFailure='我还没有整理出可执行的方案，尚未创建任务或提交生成。请补充或调整要求后再试。';
+const factAuditGuide='[EXECUTION_FACT_AUDIT] 你是独立的执行事实审计器。比较 draft（模型准备给用户的回复）与 receipts（本轮真实工具调用、确认卡和任务回执）。只有回执里真实存在、且状态允许的结果才能被表述成已创建、已确认、已提交、正在执行或已经完成。待确认方案不是已提交；仅有读取回执时不存在新生成产物。普通知识问答、分析、建议、提问、计划说明和明确尚未执行的表述可以接受；不要只凭某个词机械判断，要结合整句语义和实际状态。若 draft 与事实冲突，给出忠于事实、自然且有帮助的修正。只输出一个 JSON 对象，不要 Markdown：{"verdict":"accept"或"revise","reason":"简短依据","correction":"verdict 为 revise 时给用户的修正文本"}';
+const planAuditGuide='[PLAN_COMPLETENESS_AUDIT] 你是独立的交付计划复核器。根据原始用户要求和待执行任务，判断这份计划是否覆盖用户真正要求的所有交付物，参考素材与任务是否匹配，输出数量、工具、依赖或范围是否明显不符。不要附加款式、配色、商品等业务字段要求，也不要求一图一任务或固定拆分方式；同一素材复用于多个任务、多素材合并、多个候选都是合法设计。只检查可察觉的遗漏、错配或偏离。若计划完整且合理返回 accept；若能从上下文判断遗漏或错误，返回 revise 并给模型简短可执行修正意见；只有确实缺少关键信息才返回 clarify 并说明需要问用户什么。只输出 JSON：{"verdict":"accept"或"revise"或"clarify","reason":"依据"}';
+function reviewJSON(content) {
+  try {
+    const text=String(content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+    const value=JSON.parse(text);
+    return value && ['accept','revise','clarify'].includes(value.verdict) ? value : null;
+  } catch { return null; }
+}
 
 // A model turn may read, repair and retry within a bounded budget. Program
 // validation errors become structured observations for the model, not final
@@ -200,15 +215,28 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
     [readTools.name, () => ({available:capabilities, tools:tools.map(t=>t.name), sources:book.input})],
     [readContext.name, () => ({selection:book.selection, tasks:book.results, earlier:book.earlier, sources:book.input})],
     [readImages.name, args => {
-      const chosen=book.picked(args?.sources,4);
+      const chosen=book.picked(args?.sources,8);
       check(chosen.length,'请指明要查看的图片编号');
       check(chosen.every(entry=>entry.usable !== false && entry.input?.assetId), '所选图片无法从资产库读取');
       return {images:chosen.map(e=>e.input), numbers:args.sources};
     }],
   ]);
   let tools, repairs=0;
+  const receipts={readTools:[],createdPlans:[],createdTasks:[],failedToolAttempts:[]};
   const prose=[];
   const withProse=content=>[...prose,content].filter(value=>value?.trim()).join('\n');
+  const reviewed=async draft=>{
+    if (!body.turnContext?.taskAttachments || organize) return draft;
+    try {
+      const reviewReply=await ask({turn:'audit-facts',review:{system:factAuditGuide,evidence:{draft,receipts}}});
+      const verdict=reviewJSON(reviewReply.content);
+      if (!verdict) throw Error('invalid audit receipt');
+      return verdict.verdict==='revise' && typeof verdict.correction==='string' && verdict.correction.trim() ? verdict.correction.trim() : draft;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return '我暂时无法核验这条回复对应的执行状态，本轮没有提交任何新任务。请稍后重试。';
+    }
+  };
   for(let turn=0;turn<MAX_ROUNDS;turn++) {
     signal.throwIfAborted();
     const reply=await ask({turn,book,capabilities,canvas,organize,hasMask:!!body.editSelection,batchTurn:body.editSelection ? null : batchTurn});
@@ -219,7 +247,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       ({calls,content:proseText}=parseDecision(reply));
       if (!calls.length) {
         check(proseText.trim(), '模型未给出答案或工具调用');
-        return {content:withProse(proseText),tasks:[]};
+        return {content:await reviewed(withProse(proseText)),tasks:[]};
       }
       check(calls.length<=4,'一次最多调用四个工具');
       for(const c of calls) {
@@ -237,6 +265,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         check(calls.every(c=>reads.has(c.name)),'请先读取，再使用返回结果决定后续动作');
         check(new Set(calls.map(c=>c.name)).size===calls.length,'请合并重复的读取请求');
         const values=calls.map(c=>reads.get(c.name)(c.args));
+        for(let i=0;i<calls.length;i++) receipts.readTools.push({name:calls[i].name,ok:true,...(values[i]?.images?{images:values[i].images.length}:{})});
         const labels=calls.map(c=>({read_tools:'工具目录',read_context:'素材与历史任务',read_images:'参考图'})[c.name]).join('、');
         stage('inspect','running',labels);
         await feedback(reply,calls,values);
@@ -247,9 +276,14 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       if (calls.some(c=>c.name===mediaTasksTool.name)) {
         check(calls.length===1 && imageBatches && batchTurn?.taskId, '请用一份完整的任务计划提交所有待执行项，并且只使用本轮已核验的素材');
         const plan=compileMediaPlan(calls[0].args,book,body,book.taskContext);
+        const auditReply=await ask({turn:'audit-plan',review:{system:planAuditGuide,evidence:{request:book.taskContext||{},goal:plan.goal,tasks:plan.rows.map(row=>({tool:row.tool,title:row.title,prompt:row.prompt,count:row.count,references:row.bindings.map(binding=>binding.number),dependsOn:row.dependsOn})),availableSources:book.input,workspaceState:book.stateSummary||null}}});
+        const audit=reviewJSON(auditReply.content);
+        check(audit && audit.verdict==='accept', audit?.reason ? `计划复核未通过：${audit.reason}。请对照原始目标和上下文补全或修正后再提交计划；若确实缺少关键信息，先向用户提出具体问题。` : '暂时无法完成计划完整性复核，请重新检查任务与原始要求。', audit?.verdict==='clarify'?'DESKTOP_PLAN_REVIEW_CLARIFY':'DESKTOP_PLAN_REVIEW_REQUIRED');
         const {batch}=await imageBatches.stage(batchTurn,plan,signal);
+        receipts.createdPlans.push({batchProposalId:batch.batchProposalId,itemCount:batch.items.length,status:batch.status,submitted:false});
         keepProse();
-        return {batch,tasks:[],imageTerminal:true,content:withProse(`已准备 ${batch.confirmedTargetCount} 项任务，请在确认卡中核对，尚未提交生成。`)};
+        const factual=`已准备 ${batch.confirmedTargetCount} 项任务，请在确认卡中核对，尚未提交生成。`;
+        return {batch,tasks:[],imageTerminal:true,content:prose.length?await reviewed(withProse(factual)):factual};
       }
       const goals=calls.map(c=>clip(c.args.goal || c.args.title || c.args.prompt,100)).filter(Boolean);
       if(calls.some(c=>c.name===plan.name)) {
@@ -257,7 +291,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         const canvasPlan=canvasProposal(calls[0].args,book);
         stage('purpose','completed',goals.join(' · '));
         keepProse();
-        return {...canvasPlan,content:withProse(canvasPlan.content),tasks:[]};
+        return {...canvasPlan,content:prose.length?await reviewed(withProse(canvasPlan.content)):canvasPlan.content,tasks:[]};
       }
       check(calls.every(c=>['generate_image','generate_video'].includes(c.name)),'当前写入工具暂不支持该类型，请改用目录内的媒体工具');
       const prepared=calls.map(c=>proposal(c,book,body));
@@ -267,7 +301,9 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       const ok=cards.length===prepared.length && cards.every(c=>c.id && c.status==='confirmation_required');
       check(ok,'任务回执不完整，请检查任务列表');
       if (!reply.native && proseText.trim()) prose.push(proseText);
-      return {tasks:cards,content:withProse(`已准备 ${cards.length} 个任务，尚未提交。请核对素材、模型和参数后确认。`)};
+      receipts.createdTasks.push(...cards.map(card=>({taskId:card.id,status:card.status,submitted:false})));
+      const factual=`已准备 ${cards.length} 个任务，尚未提交。请核对素材、模型和参数后确认。`;
+      return {tasks:cards,content:prose.length?await reviewed(withProse(factual)):factual};
     } catch (err) {
       if(signal.aborted)throw signal.reason;
       const reason=err instanceof SyntaxError ? '工具参数格式不完整' : (typeof err?.message==='string' && err.message.trim() ? err.message : '工具调用未通过校验');
@@ -275,6 +311,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       if (NON_RECOVERABLE.has(code)) return {error:reason};
       if (repairs>=MAX_REPAIRS || turn===MAX_ROUNDS-1) return {error:recoveryFailure};
       repairs++;
+      receipts.failedToolAttempts.push({code,ok:false});
       stage('inspect','running','核对并修正方案');
       await feedback(reply,null,[{ok:false,error:{code,message:reason},recovery:{attempt:repairs,maxAttempts:MAX_REPAIRS,remaining:MAX_REPAIRS-repairs,instruction:'根据错误修正参数后重试；读取已有上下文能补齐的信息，不要假设任务已创建或已提交。若确实无法从上下文修正，再向用户询问关键缺口。'}}]);
       stage('inspect','completed','已返回校验意见');

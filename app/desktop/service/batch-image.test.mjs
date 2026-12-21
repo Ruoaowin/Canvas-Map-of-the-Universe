@@ -55,7 +55,8 @@ test('generic plan: same asset may serve several tasks, several assets may serve
   assert.deepEqual(plan.rows[1].bindings.map(row=>row.number),[1]);
   assert.deepEqual(plan.rows[2].bindings.map(row=>row.number),[1,2,3,4]);
   assert.equal(plan.rows[5].draft.kind,'video');
-  assert.match(plan.rows[1].prompt,/右侧/);
+  assert.equal(plan.rows[1].prompt,'提取第二个对象并保持外观');
+  assert.equal(plan.rows[1].region,'右侧');
   assert.equal(plan.rows[0].draft.body.referenceImages[0].assetId,'asset_1');
   assert.equal(mediaTasksTool.name,'plan_media_tasks');
   assert.ok(!JSON.stringify(mediaTasksTool).match(/styleKey|colorKey|requestedProductCount|白底|服装/));
@@ -87,8 +88,8 @@ async function makeFiles() {
     .map(async ([name,rgb]) => { const bytes = await png(...rgb); return { name,rgb,bytes,sha256:SHA(bytes) }; }));
 }
 
-function mockOutbound(t,{decision,failure=()=>false,pause=()=>0}={}) {
-  const realFetch = globalThis.fetch, wires = [], finishes = [], chats = [], output = new Map();
+function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanceReview}={}) {
+  const realFetch = globalThis.fetch, wires = [], finishes = [], chats = [], reviews = [], acceptanceReviews = [], output = new Map();
   let appOrigin, generationCount = 0, peak = 0, inFlight = 0;
   globalThis.fetch = async (url, init) => {
     const address = new URL(url);
@@ -96,6 +97,20 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0}={}) {
     assert.equal(address.origin, mockOrigin, `Blocked non-fixture network: ${address.origin}`);
     if (address.pathname === '/v1/chat/completions') {
       const chat = JSON.parse(init.body); chats.push(chat);
+      const auditSystem=String(chat.messages?.[0]?.content||'');
+      if (auditSystem.startsWith('[BATCH_ACCEPTANCE_REVIEW]')) {
+        chats.pop();
+        const evidence=JSON.parse(chat.messages[1].content);
+        const result=acceptanceReview?.(evidence) || {verdict:evidence.counts.failed?'partial':'complete',summary:`真实回执：计划 ${evidence.counts.planned} 项，完成 ${evidence.counts.completed} 项，失败 ${evidence.counts.failed} 项，取得 ${evidence.counts.returned} 个结果。`,retryTaskIds:evidence.tasks.filter(item=>item.status==='failed').map(item=>item.taskId)};
+        acceptanceReviews.push({evidence,result});
+        return Response.json({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]});
+      }
+      if (auditSystem.startsWith('[EXECUTION_FACT_AUDIT]') || auditSystem.startsWith('[PLAN_COMPLETENESS_AUDIT]')) {
+        chats.pop();
+        const verdict=review?.(chat) || {verdict:'accept',reason:'grounded'};
+        reviews.push({chat,verdict});
+        return Response.json({choices:[{message:{content:JSON.stringify(verdict)},finish_reason:'stop'}]});
+      }
       const answer = decision(chat);
       if (typeof answer === 'string') return Response.json({choices:[{message:{content:answer},finish_reason:'stop'}]});
       if (answer == null) return Response.json({choices:[{message:{content:'好的。'},finish_reason:'stop'}]});
@@ -113,14 +128,15 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0}={}) {
     try {
       const delay = pause(row);
       if (delay) await postpone(delay);
-      if (failure(row)) return Response.json({error:{message:'fixture provider rejected item'}},{status:422});
+      const rejected=failure(row);
+      if (rejected) return Response.json({error:{message:'fixture provider rejected item'}},{status:typeof rejected==='number'?rejected:422});
       const result=[];
       for(let i=0;i<row.candidateCount;i++) { const bytes=await png((sequence*17+i)%256,(sequence*29+i)%256,115); result.push({b64_json:bytes.toString('base64')}); output.set(`${row.requestId}/${i+1}`,SHA(bytes)); }
       return Response.json({data:result});
     } finally { row.finishedAt=Date.now(); finishes.push(sequence); inFlight--; }
   };
   t.after(()=>{ globalThis.fetch=realFetch; });
-  return {wires,finishes,chats,output,setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
+  return {wires,finishes,chats,reviews,acceptanceReviews,output,setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
 }
 
 async function serviceFixture(t,{mock,assets=[],account=authority()}={}) {
@@ -197,6 +213,9 @@ test('partial failures preserve completed outputs, retry only the failed task, a
   await fixture.mutate(batch,'confirm');
   const first=await fixture.wait(batch);
   assert.equal(first.status,'partial');assert.equal(first.completed,3);assert.equal(first.failed,2);
+  assert.equal(first.acceptance.status,'ready');assert.equal(first.acceptance.source,'agent');assert.match(first.acceptance.summary,/计划 5 项，完成 3 项，失败 2 项/);
+  assert.deepEqual(first.acceptance.failedTaskIds.sort(),first.items.filter(item=>item.status==='failed').map(item=>item.taskId).sort());
+  assert.ok(first.acceptance.retryTaskIds.every(id=>first.items.find(item=>item.taskId===id)?.status==='failed'));
   const byTitle=title=>first.items.find(item=>item.title===title);
   const a=byTitle('原始成图'), b=byTitle('依赖海报'), c=byTitle('独立图'), flaky=byTitle('会失败的图'), child=byTitle('恢复后的依赖项');
   assert.equal(a.status,'completed');assert.equal(b.status,'completed');assert.equal(c.status,'completed');assert.equal(flaky.status,'failed');assert.equal(child.status,'failed');
@@ -220,6 +239,8 @@ test('partial failures preserve completed outputs, retry only the failed task, a
   await fixture.mutate(batch,'retry',{targetId:child.targetId,attempt:child.attempt});
   const complete=await fixture.wait(batch);
   assert.equal(complete.status,'completed',JSON.stringify(complete.items.map(item=>({title:item.title,status:item.status,attempt:item.attempt,error:item.error}))));assert.equal(complete.completed,5);assert.equal(mock.wires.length,failsBefore+2);
+  assert.equal(complete.acceptance.verdict,'complete');assert.match(complete.acceptance.summary,/计划 5 项，完成 5 项，失败 0 项，取得 5 个结果/);assert.deepEqual(complete.acceptance.retryTaskIds,[]);
+  assert.ok(mock.acceptanceReviews.length>=3,'review reruns after a retry changes the receipts');
   const wireChild=mock.wires.at(-1);assert.ok(wireChild.prompt.startsWith('步骤E'));assert.deepEqual(wireChild.refs.map(row=>row.sha256),[files[3].sha256,flakyResult.outputs[0].sha256]);
   assert.equal(new Set(complete.items.map(item=>item.outputs[0].sha256)).size,5);
 });
@@ -262,4 +283,74 @@ test('native tool validation errors go back to the model as structured tool rece
   const done=await fixture.wait((await fixture.mutate(result.batch,'confirm')).batch);
   assert.equal(done.status,'completed');assert.equal(done.completed,5);
   assert.equal(new Set(done.items.map(item=>item.outputs[0].sha256)).size,5);
+});
+
+test('a claim of completed generation without any tool receipt is semantically revised before it can reach the user',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const mock=mockOutbound(t,{decision:()=> '已生成 7 张白底图。',review:({messages})=>{
+    const evidence=JSON.parse(messages[1].content);
+    assert.match(evidence.draft,/已生成/);
+    assert.deepEqual(evidence.receipts.createdTasks,[]);assert.deepEqual(evidence.receipts.createdPlans,[]);
+    return {verdict:'revise',reason:'没有任何写入工具或产物回执',correction:'目前还没有创建或提交生成任务，所以尚未生成图片。请确认可用素材与需求，我先为你准备待确认方案。'};
+  }});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const answer=await fixture.chat();
+  assert.match(answer.content,/尚未生成图片/);assert.doesNotMatch(answer.content,/已生成 7/);
+  assert.equal(answer.tasks.length,0);assert.equal(answer.batch,undefined);assert.equal(mock.wires.length,0);assert.equal(mock.reviews.length,1);
+});
+
+test('independent semantic plan review catches omitted deliverables and reference omissions, then accepts the repaired plan',async t=>{
+  const files=await makeFiles();
+  let proposal=0,audits=0;
+  const seven=Array.from({length:7},(_,i)=>({id:`item_${i+1}`,tool:'generate_image',title:`交付 ${i+1}`,prompt:`完成交付 ${i+1} 并保留参考对象`,references:[1],count:1}));
+  const mock=mockOutbound(t,{decision:()=>{
+    proposal++;
+    return call('plan_media_tasks',{goal:'逐项完成用户要求的七个成品',tasks:proposal===1?seven.slice(0,3):seven});
+  },review:({messages})=>{
+    const evidence=JSON.parse(messages[1].content);audits++;
+    if(proposal===1){assert.equal(evidence.tasks.length,3);return {verdict:'revise',reason:'用户明确需要七个独立成品，计划只有三项，遗漏四项'};}
+    assert.equal(evidence.tasks.length,7);assert.ok(evidence.tasks.every(task=>task.references.includes(1)));return {verdict:'accept',reason:'七项均已覆盖且引用匹配'};
+  }});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const answer=await fixture.chat();
+  assert.equal(proposal,2);assert.equal(audits,2);assert.equal(answer.batch.items.length,7);
+  assert.equal(mock.wires.length,0);
+  const feedback=mock.chats[1].messages.at(-1);
+  assert.match(feedback.content,/计划复核未通过/);assert.match(feedback.content,/遗漏四项/);
+  const done=await fixture.wait((await fixture.mutate(answer.batch,'confirm')).batch);
+  assert.equal(done.status,'completed');assert.equal(done.completed,7);
+  assert.ok(mock.wires.every(row=>row.refs.length===1&&row.refs[0].sha256===files[0].sha256));
+});
+
+test('a single plan can contain thirty independent deliverables without asking the user to split them',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'连续完成三十个独立交付',tasks:Array.from({length:30},(_,i)=>({id:`delivery_${i+1}`,tool:'generate_image',title:`交付 ${i+1}`,prompt:`为第 ${i+1} 个目标生成独立图片`,references:[1],count:1}))};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan)});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  await fixture.req('/api/desktop/settings/runtime',{maxConcurrentTasks:4},'PUT');
+  const answer=await fixture.chat();
+  assert.equal(answer.batch.items.length,30);assert.equal(answer.batch.status,'confirmation_required');
+  const done=await fixture.wait((await fixture.mutate(answer.batch,'confirm')).batch);
+  assert.equal(done.status,'completed',JSON.stringify(done.items.filter(item=>item.status!=='completed').map(item=>({title:item.title,status:item.status,error:item.error}))));assert.equal(done.completed,30);assert.equal(mock.wires.length,30);assert.equal(mock.peak(),4);
+  assert.equal(done.acceptance.verdict,'complete');assert.match(done.acceptance.summary,/计划 30 项，完成 30 项/);assert.deepEqual(done.acceptance.retryTaskIds,[]);
+});
+
+test('post-execution acceptance automatically retries one transient failed item only, preserves successes and re-reviews the new receipts',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'自动恢复一次暂时故障',tasks:[
+    {id:'stable',tool:'generate_image',title:'稳定成功项',prompt:'稳定成功',references:[1],count:1},
+    {id:'transient',tool:'generate_image',title:'暂时失败项',prompt:'暂时失败一次',references:[1],count:1},
+  ]};
+  let transientAttempts=0;
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:row=>{if(row.prompt.startsWith('暂时失败一次')){transientAttempts++;if(transientAttempts===1)return 503;}return false;}});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');
+  const done=await fixture.wait(created.batch);
+  assert.equal(done.status,'completed');assert.equal(done.completed,2);assert.equal(transientAttempts,2);
+  assert.equal(mock.wires.filter(row=>row.prompt.startsWith('稳定成功')).length,1,'successful item is never executed again');
+  assert.equal(mock.wires.filter(row=>row.prompt.startsWith('暂时失败一次')).length,2);
+  assert.equal(done.autoRetries.length,1);assert.equal(done.autoRetries[0].fromAttempt,1);
+  assert.equal(done.items.find(item=>item.title==='暂时失败项').attempt,2);
+  assert.equal(done.acceptance.verdict,'complete');assert.match(done.acceptance.summary,/计划 2 项，完成 2 项，失败 0 项，取得 2 个结果/);
+  assert.equal(mock.acceptanceReviews.length,2,'fresh receipts are reviewed after automatic recovery');
 });

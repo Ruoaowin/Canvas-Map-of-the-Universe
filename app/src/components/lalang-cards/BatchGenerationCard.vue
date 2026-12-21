@@ -7,6 +7,7 @@
       <strong v-else>{{ stateLabel[batch.status] }}</strong>
     </header>
     <div class="batch-progress" role="status"><progress :value="batch.progress" max="100" aria-label="总进度" /> {{ batch.completed }}/{{ batch.confirmedTargetCount }} 项完成<span v-if="batch.failed"> · {{ batch.failed }} 项失败</span></div>
+    <p v-if="batch.acceptance?.status === 'ready'" class="batch-acceptance" role="status" aria-label="批次验收结果">{{ batch.acceptance.summary }}</p>
     <p v-if="error" class="batch-error" role="alert">{{ error }}</p>
     <ol>
       <li v-for="item in batch.items" :key="item.targetId">

@@ -1,6 +1,8 @@
 import { desktopError } from './store.js';
 
-export const IMAGE_BATCH_LIMIT = 16;
+// One model-authored plan stays unified in the UI. Execution queues items
+// internally under the configured worker limit; no user-side splitting is needed.
+export const IMAGE_BATCH_LIMIT = 128;
 export const TASK_PLAN_TOOLS = Object.freeze(['generate_image', 'generate_video']);
 const text = (value, max) => typeof value === 'string' && value.trim().length <= max ? value.trim() : '';
 const validCount = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
@@ -74,8 +76,10 @@ export function compileMediaPlan(args, book, body = {}, context = {}) {
     const bindings = task.references.map((entry, i) => ({ number: task.referenceNumbers[i], assetId: entry.input.assetId, sha256: entry.input.expectedOriginalSha256 || null, role: 'reference' }));
     const markerInputs = task.dependsOn.map(id => ({ dependencyPlanId: id }));
     const inputs = [...task.references.map(entry => entry.input), ...markerInputs];
-    const contextual = [task.description && `任务说明：${task.description}`, task.region && `参考图定位：${task.region}`, context.brief && `对话背景：${String(context.brief).slice(0, 1000)}`, context.choice && `本轮要求：${String(context.choice).slice(0, 500)}`].filter(Boolean).join('\n');
-    const prompt = contextual ? `${task.prompt}\n\n${contextual}` : task.prompt;
+    // Prompts stay task-local. The model decides which shared constraints are
+    // applicable and writes them into each task instead of a global tail being
+    // copied blindly onto every independent deliverable.
+    const prompt = task.prompt;
     const bodyForTask = task.kind === 'video'
       ? { chatSession: body.sessionId, prompt, count: task.count, ...(inputs.length ? { imageUrls: inputs } : {}), ...(task.ratio ? { ratio: task.ratio } : {}), ...(task.resolution ? { resolution: task.resolution } : {}), ...(task.duration === undefined ? {} : { duration: task.duration }), ...(inputs.length ? { useAgentOriginals: true } : {}) }
       : { chatSession: body.sessionId, prompt, count: task.count, ...(inputs.length ? { referenceImages: inputs } : {}), ...(task.ratio ? { ratio: task.ratio } : {}), ...(task.resolution ? { resolution: task.resolution } : {}), ...(task.operation ? { operation: task.operation } : {}), ...(inputs.length ? { useAgentOriginals: true } : {}) };
@@ -101,7 +105,7 @@ export const mediaTasksTool = {
         tool: { type: 'string', enum: TASK_PLAN_TOOLS, description: '执行此任务的实际工具' },
         title: { type: 'string', description: '面向用户的简要任务名' },
         description: { type: 'string', description: '可选的具体交付说明' },
-        prompt: { type: 'string', description: '可直接执行的完整提示词，写清要保留、修改或生成的内容' },
+        prompt: { type: 'string', description: '这条任务自包含的完整提示词；只写本目标需要的对象、参考、限制和适用的公共风格，不要把无关的全局要求复制给所有任务' },
         references: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 8, description: '来源目录里的参考图编号；可复用、可多图合并；空数组表示纯文本生成' },
         count: { type: 'integer', minimum: 1, maximum: 4, description: '此任务希望生成的候选结果数，默认 1；各任务独立，不代表识别了多少对象' },
         dependsOn: { type: 'array', items: { type: 'string' }, description: '必须先完成的同计划任务 id；这些任务的成图会作为本任务的参考输入' },

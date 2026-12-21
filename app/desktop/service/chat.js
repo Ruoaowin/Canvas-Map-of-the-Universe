@@ -204,19 +204,22 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         let started=false;
         while (true) {
           signal.throwIfAborted();
-          const native=!cloud && selection.model.tools===true && !selection.callScript;
-          const vision=cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
-          const tools=availableTools({...options,vision});
-          const guide=agentGuide({...options,tools,native});
+          const review=options.review;
+          const native=!review && !cloud && selection.model.tools===true && !selection.callScript;
+          const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
+          const tools=review ? [] : availableTools({...options,vision});
+          const guide=review ? '' : agentGuide({...options,tools,native});
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
-          const scanner=body.stream!==false && !native ? createTextToolScanner() : null;
+          const factualReview=Boolean(body.turnContext?.taskAttachments && !organize);
+          const scanner=body.stream!==false && !native && !review && !factualReview ? createTextToolScanner() : null;
           preview={shown:''};
           let leading='', deltaText='';
           const onEvent=event=>{
             attachmentAccount?.assertCurrent();
             started=true;
             if (event._cost) emit({_cost:event._cost});
+            if (review) return;
             if (!scanner || typeof event.content!=='string' || signal.aborted) return;
             deltaText+=event.content;
             const part=scanner.push(event.content);
@@ -231,7 +234,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
               throw desktopError('上游结束快照与已显示的回复冲突，未执行工具。','CUSTOM_API_STREAM_INVALID',502);
             }
             let textDecision;
-            if (!native) {
+            if (review) textDecision={content,calls:[]};
+            else if (!native) {
               if (scanner && content===deltaText) {
                 const tail=scanner.finish();
                 textDecision={content:preview.shown+leading+tail.content,calls:tail.calls};
@@ -240,20 +244,36 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             return {...result,native,tools,textDecision};
           };
           try {
+            if (review) {
+              const evidence=JSON.stringify(review.evidence);
+              const turns=[{role:'system',content:review.system},{role:'user',content:evidence}];
+              if (cloud) {
+                const response=await cloudRequest(turns,options.turn || 'review');
+                const result=await cloudReply(response,onEvent);
+                attachmentAccount?.assertCurrent();
+                return completed(result);
+              }
+              const result=await upstream.agent(selection,turns,{signal,tools:[],onEvent,assertAttachmentAccount:attachmentAccount?.assertCurrent});
+              attachmentAccount?.assertCurrent();
+              return completed(result);
+            }
             const remembered=memoryTurn?.forReply(clean,inputLength-1,accountId) || { messages:clean, guide:'' };
+            const summary=turnContext?.history===false ? '' : String(body.summary||'').trim().slice(0,16000);
+            const systemText=guide+remembered.guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'');
             if (cloud) {
-              const turns=remembered.messages.slice(-6);
+              // Both transports receive the same budgeted dialogue, current
+              // task state, source catalogue and summary. Tool receipts stay in
+              // their original order; do not cut by a fixed message count.
+              const turns=[{role:'system',content:systemText},...remembered.messages];
               const scopedUser = scopedImages && remembered.messages[inputLength - 1];
-              if (scopedUser && !turns.includes(scopedUser)) turns.unshift(scopedUser);
-              turns.unshift({role:'system',content:guide+remembered.guide});
+              if (scopedUser && !turns.includes(scopedUser)) turns.splice(1,0,scopedUser);
               const response=await cloudRequest(turns,options.turn);
               if (response.ok && !options.turn) tasks.queueUsage(`agent-${requestId}`);
               const result=await cloudReply(response,onEvent);
               attachmentAccount?.assertCurrent();
               return completed(result);
             }
-            const summary=turnContext?.history===false ? '' : String(body.summary||'').trim().slice(0,16000);
-            const system={role:'system',content:guide+remembered.guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'')};
+            const system={role:'system',content:systemText};
             attachmentAccount?.assertCurrent();
             const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent,assertAttachmentAccount:attachmentAccount?.assertCurrent});
             attachmentAccount?.assertCurrent();

@@ -9,10 +9,15 @@ const category = 'imageBatch';
 const scopeKey = scope => JSON.stringify([scope.account, scope.project, scope.session, scope.thread]);
 const active = new Set(['submitting', 'processing']);
 const inFlight = new Set(['queued', 'submitting', 'processing']);
+const autoRetryCodes = new Set([
+  'CUSTOM_API_CONNECTION_FAILED','DESKTOP_UPSTREAM_CONNECTION','EAI_AGAIN','ENOTFOUND','ECONNRESET','ETIMEDOUT',
+  'CUSTOM_API_UPSTREAM_408','CUSTOM_API_UPSTREAM_429','CUSTOM_API_UPSTREAM_500','CUSTOM_API_UPSTREAM_502','CUSTOM_API_UPSTREAM_503','CUSTOM_API_UPSTREAM_504','CUSTOM_API_UPSTREAM_529',
+]);
 
-export function createImageBatchService({ store, tasks, resolveAccount }) {
+export function createImageBatchService({ store, tasks, resolveAccount, reviewCompletion }) {
   // Account guards are live closures. Persist only immutable scope metadata.
   const running = new Map();
+  const reviews = new Map();
   const guards = new Map();
   const authorize = async account => {
     const principal = await resolveAccount();
@@ -63,6 +68,8 @@ export function createImageBatchService({ store, tasks, resolveAccount }) {
     return { batchProposalId: batch.id, goal: batch.goal || '', version: batch.version || 2, scope: { project: batch.scope.project, session: batch.scope.session, thread: batch.scope.thread },
       requestedCount: items.length, confirmedTargetCount: items.length, completed, failed, status,
       progress: items.length ? Math.round(items.reduce((sum, item) => sum + item.progress, 0) / items.length) : 0, items,
+      ...(batch.acceptance ? { acceptance:batch.acceptance } : {}),
+      ...(batch.autoRetries?.length ? { autoRetries:batch.autoRetries } : {}),
       ...(tasks.runtimeInfo ? { concurrency: tasks.runtimeInfo() } : {}) };
   };
   async function prepare(turn, plan, signal) {
@@ -193,7 +200,39 @@ export function createImageBatchService({ store, tasks, resolveAccount }) {
       finally { if (tasks.get(item.taskId)?.status !== 'processing') guards.delete(item.taskId); }
     }));
     principal.assertCurrent();
-    return view(get(batchProposalId));
+    const current = get(batchProposalId);
+    const snapshot = view(current);
+    if (reviewCompletion && !current.acceptance && ['completed','partial','failed'].includes(snapshot.status)) {
+      if (!reviews.has(current.id)) {
+        const pending = (async () => {
+          store.write(category,current.id,{ ...get(current.id), acceptance:{status:'reviewing',startedAt:Date.now()} });
+          let result;
+          try { result = await reviewCompletion(current,snapshot); }
+          catch { result = { status:'ready',source:'receipts',summary:`计划共 ${snapshot.confirmedTargetCount} 项，完成 ${snapshot.completed} 项，失败 ${snapshot.failed} 项。`,failedTaskIds:snapshot.items.filter(item=>item.status==='failed').map(item=>item.taskId),retryTaskIds:[] }; }
+          store.write(category,current.id,{ ...get(current.id), acceptance:{ ...result, reviewedAt:Date.now() } });
+        })().finally(()=>reviews.delete(current.id));
+        reviews.set(current.id,pending);
+      }
+      await reviews.get(current.id);
+    }
+    const reviewed=get(batchProposalId);
+    if (reviewed.acceptance?.status==='ready' && Array.isArray(reviewed.acceptance.retryTaskIds)) {
+      // One automatic recovery attempt only for reviewer-selected failures that
+      // never produced a result or an accepted upstream job. Completed items
+      // are never eligible; ambiguous/paid outcomes stay for explicit retry.
+      const eligible=reviewed.acceptance.retryTaskIds.map(id=>reviewed.items.find(item=>item.taskId===id)).filter(item=>{
+        if(!item)return false;
+        const task=tasks.get(item.taskId);
+        return task?.status==='failed' && task.batchAttempt===1 && !task.outputs?.length && !task.upstreamTaskId && autoRetryCodes.has(task.error?.code);
+      });
+      if (eligible.length) {
+        const retryLog=[...(reviewed.autoRetries||[]),...eligible.map(item=>({taskId:item.taskId,fromAttempt:1,at:Date.now()}))];
+        store.write(category,reviewed.id,{ ...reviewed, acceptance:undefined, autoRetries:retryLog });
+        for(const item of eligible) launch(item,get(reviewed.id),principal,1);
+        return view(get(batchProposalId));
+      }
+    }
+    return view(reviewed);
   }
   async function retry(batchProposalId, scope, targetId, attempt) {
     const principal = await scoped(batchProposalId, scope);
@@ -208,6 +247,7 @@ export function createImageBatchService({ store, tasks, resolveAccount }) {
       return attempt === task.batchAttempt && !running.has(item.taskId) && ['failed','cancelled'].includes(task.status);
     };
     if (!currentFailure()) return view(batch);
+    store.write(category,batch.id,{ ...get(batch.id), acceptance:undefined });
     await tasks.verifyBatchSources([item.taskId], principal.assertCurrent);
     if (!currentFailure()) return view(batch);
     launch(item, batch, principal, attempt);
@@ -222,6 +262,6 @@ export function createImageBatchService({ store, tasks, resolveAccount }) {
     const status = tasks.get(item.taskId)?.status;
     if (status === 'confirmation_required') tasks.failBatchAdmission(item.taskId, batch.id, fail('上次任务未提交，请核对后逐项重试', 'DESKTOP_BATCH_INTERRUPTED'));
   }
-  return { authorize, startTurn, stage, confirm, status, retry, hasWork: () => running.size > 0,
-    close: () => Promise.allSettled(running.values()) };
+  return { authorize, startTurn, stage, confirm, status, retry, hasWork: () => running.size > 0 || reviews.size > 0,
+    close: () => Promise.allSettled([...running.values(),...reviews.values()]) };
 }

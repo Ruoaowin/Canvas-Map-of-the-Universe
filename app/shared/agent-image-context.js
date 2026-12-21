@@ -16,7 +16,9 @@ export function agentImageId(file) {
 export const agentOriginalUrl = id => `/api/canvas/images/${encodeURIComponent(id)}`
 export const agentThumbnailUrl = id => `${agentOriginalUrl(id)}/thumbnail`
 export const supportedAgentImage = mime => imageTypes.has(mime)
-export const AGENT_IMAGE_LIMIT = 8
+// A conversation catalogue may hold a larger working set; the executor sends
+// at most eight pixels directly per model request and pages the rest on demand.
+export const AGENT_IMAGE_LIMIT = 32
 export const AGENT_IMAGE_MISSING = '参考原图已失效、不可访问或仅有缩略图。请移除不可用图片，或重新添加原图后再发送。'
 
 export function agentMessageImageEntries(files, messageId) {
@@ -135,14 +137,14 @@ export function bindAgentImageTask(prior, current) {
   // captured for one pending task cannot remove/activate attachments in another.
   const matchedChoice = Boolean(prior && choice.taskId === prior.id)
   const explicitContinuation = choice.mode === 'continue' && matchedChoice
-  const own = normalizeImageEntries(current.files, current.id)
+  const own = normalizeImageEntries(current.files, current.id).map(entry => ({ ...entry, origin:'current' }))
   const continued = Boolean(prior) && choice.mode !== 'new' &&
-    (explicitContinuation || (choice.mode !== 'continue' && !own.length && (!choice.taskId || matchedChoice)))
+    (explicitContinuation || (choice.mode !== 'continue' && (!choice.taskId || matchedChoice)))
   // Explicit continuation adds submitted attachments in order. Removing the old
   // chip and submitting a replacement is atomic; a new task never sees old chips.
   const dropped = new Set(matchedChoice && Array.isArray(choice.omit) ? choice.omit.slice(0, AGENT_IMAGE_LIMIT) : [])
   const seen = new Set()
-  const entries = [...(continued ? prior.entries.filter(row => !dropped.has(row.key)) : []), ...own]
+  const entries = [...(continued ? prior.entries.filter(row => !dropped.has(row.key)).map(entry => ({ ...entry, origin:'history' })) : []), ...own]
     .filter(({key, assetId}) => { const id = assetId || key; return !seen.has(id) && seen.add(id) })
   return { id: continued ? prior.id : current.id, entries, continued }
 }

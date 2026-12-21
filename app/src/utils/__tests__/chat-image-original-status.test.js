@@ -14,7 +14,7 @@ describe('same-name original status', () => {
     const parent = {...row,id:'m1',role:'user',files}
     const reply = {...row,id:'r1',role:'assistant',status:'completed',parentMessageId:'m1',agentImageClarification:true}
     const current = {...row,id:'m2',role:'user',c:'用剩下的图',agentImageChoice:{taskId:'m1',mode:'continue',omit:['m1:B']}}
-    expect(selectAgentImageTask({messages:[parent,reply,current],current,scope}).entries).toEqual([entries[0]])
+    expect(selectAgentImageTask({messages:[parent,reply,current],current,scope}).entries).toEqual([{...entries[0],origin:'history'}])
     expect(agentMessageImageEntries(parent.files,'m1')).toEqual(entries)
   })
 

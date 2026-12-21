@@ -12,6 +12,7 @@ import { createAssetsRouter, dataMedia } from './assets.js';
 import { registerChat } from './chat.js';
 import * as agentImages from './agent-image-context.js';
 import { createImageBatchService } from './batch-image-service.js';
+import { createBatchAcceptanceReviewer } from './batch-acceptance.js';
 import { connectionForModel, createModelService, normalizeBase } from './models.js';
 import { createPromptLibrary } from './prompts.js';
 import { createPromptCovers } from './prompt-covers.js';
@@ -148,7 +149,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const runtimePreferences = () => taskRuntimeConfig(store.read('preferences', 'runtime'));
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
   // Task 1 supplies this shared production contract. No inferred account or offline fallback.
-  const imageBatches = createImageBatchService({ store, tasks, resolveAccount: () => {
+  const imageBatches = createImageBatchService({ store, tasks, reviewCompletion: createBatchAcceptanceReviewer({ models, upstream }), resolveAccount: () => {
     if (typeof agentImageContracts.resolveAgentAccount !== 'function') throw error('批量任务账号核验暂不可用', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
     return agentImageContracts.resolveAgentAccount(platform);
   } });

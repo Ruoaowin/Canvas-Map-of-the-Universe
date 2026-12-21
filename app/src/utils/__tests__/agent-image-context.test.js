@@ -39,9 +39,13 @@ describe('Agent image context boundaries', () => {
     }
     expect(ids(task(next,[a,reply(a.id,{agentImageTerminal:true,c:'模型暂未取得方案，请补充要求。'})]))).toEqual(['A','B'])
   })
-  test('new uploads start their own set; adding to the old set needs explicit continue; removals persist', () => {
+  test('new uploads remain marked as current while recent history stays available to the model; explicit new/omit win', () => {
     const appended={...next,files:[img('C'),img('A'),img('C')]}
-    expect(ids(task(appended))).toEqual(['C','A'])
+    const mixed=task(appended)
+    expect(ids(mixed)).toEqual(['A','B','C'])
+    expect(mixed.continued).toBe(true)
+    expect(mixed.entries.map(entry=>entry.origin)).toEqual(['history','history','current'])
+    expect(ids(task({...appended,agentImageChoice:{mode:'new'}}))).toEqual(['C','A'])
     expect(ids(task({...appended,agentImageChoice:{mode:'continue',taskId:a.id}}))).toEqual(['A','B','C'])
     const reduced=task({...next,agentImageChoice:{mode:'continue',taskId:a.id,omit:['reqA:A']}})
     expect(ids(reduced)).toEqual(['B'])

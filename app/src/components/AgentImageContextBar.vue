@@ -424,10 +424,10 @@ function confirmCount() {
 }
 
 const hintText = computed(() => {
-  if (props.hasExplicit) return '当前仅用本次新增的原图；要连同上面的原图一起发送，请选择「继续任务」。'
+  if (props.hasExplicit) return '本轮新增和以上历史素材会一起提供给模型，由模型结合当前语义决定采用、替换或忽略；需要完全隔离时请选择「新任务」。'
   if (props.mode === 'new') return '开始新任务：不沿用以上原图；已添加的待发送附件保留。'
-  if (props.mode === 'continue') return '继续任务：按顺序连同以上原图与新增附件发送，由模型结合本轮意思处理。'
-  return '原图会随对话交给模型理解意图；也可手动移除或选择开始新任务。'
+  if (props.mode === 'continue') return '继续任务：以上历史素材与本轮新增素材按顺序提供给模型判断。'
+  return '历史素材会随对话供模型理解上下文；本轮新增素材单独标明，明确移除或选择新任务始终优先。'
 })
 
 function updateRailFade() {

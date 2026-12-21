@@ -396,6 +396,7 @@ test('home chat: natural reply after five library originals reaches the model an
   const plan={goal:'逐款输出纯白底图',tasks:sources.map((source,i)=>({id:`look_${i+1}`,tool:'generate_image',title:`第 ${i+1} 款`,description:`提取并处理第 ${i+1} 个交付目标`,prompt:`保留第 ${i+1} 个对象的外观，生成纯白底图`,references:[source],count:1,region:`位置${i+1}`}))};
   const answers=[JSON.stringify({walangx:1,calls:[{name:'ask_user',args:{question}}]}),JSON.stringify({walangx:1,calls:[{name:'plan_media_tasks',args:plan}]})];
   const {service,start,dir,request,saveModels,calls}=await setup(t,res=>{
+    if(/^\[(PLAN_COMPLETENESS_AUDIT|EXECUTION_FACT_AUDIT)\]/.test(calls.at(-1)?.body?.messages?.[0]?.content||'')){calls.pop();res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:'{"verdict":"accept","reason":"grounded"}'}}]}));return true;}
     res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:answers.shift()}}]}));return true;
   },{...platform,captureAttachmentAccount:async()=>({account:'home-account',assertCurrent(){}})});
   await saveModels([{id:'text',model:'text',adapter:'chat_completions',capabilities:['agent']},
@@ -439,13 +440,18 @@ test('home chat: natural reply after five library originals reaches the model an
   assert.equal(result.batch?.status,'confirmation_required',result.content);
   assert.equal(result.batch.goal,plan.goal);
   assert.deepEqual(result.batch.items.map(row=>row.bindings[0].assetId),sources.map(source=>items[source-1].id));
-  assert.ok(result.batch.items.every(row=>row.count===1 && row.prompt.includes(first.c)));
+  assert.ok(result.batch.items.every(row=>row.count===1 && row.prompt.startsWith('保留第') && row.prompt.includes('纯白底图')));
+  assert.ok(result.batch.items.every(row=>!row.prompt.includes('对话背景') && !row.prompt.includes('本轮要求')));
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,0);
 });
 
 test('an upstream 404 leaves library originals in context for the next natural follow-up',async t=>{
   const observed=[];
   const {service,request,saveModels,calls}=await setup(t,(res,req)=>{
+    if(calls.at(-1).body.messages?.[0]?.content?.startsWith('[EXECUTION_FACT_AUDIT]')) {
+      calls.pop();
+      res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:'{"verdict":"accept","reason":"grounded"}'}}]}));return true;
+    }
     if(calls.at(-1).body.model==='missing-vision') {
       res.writeHead(404,{'content-type':'application/json'});
       res.end(JSON.stringify({error:{message:'The model does not exist or you do not have access to it.',type:'invalid_request_error',code:'model_not_found'}}));
