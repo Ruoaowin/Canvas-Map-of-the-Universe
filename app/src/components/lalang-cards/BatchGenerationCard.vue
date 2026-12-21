@@ -2,17 +2,16 @@
   <section v-if="isCurrentContext" class="batch-card" aria-label="批量图片生成总卡" :aria-busy="busy">
     <template v-if="batch">
     <header>
-      <div><h3>批量图片生成</h3><p>{{ batch.recognizedCount }} 个款色 · 本次确认 {{ batch.confirmedTargetCount }}/{{ batch.requestedCount }} 个目标</p></div>
+      <div><h3>任务计划</h3><p>{{ batch.goal || '媒体生成' }} · 共 {{ batch.confirmedTargetCount }} 项任务</p></div>
       <button v-if="batch.status === 'confirmation_required'" type="button" :disabled="busy || disabled" @click="mutate('confirm')">确认这 {{ batch.confirmedTargetCount }} 项</button>
       <strong v-else>{{ stateLabel[batch.status] }}</strong>
     </header>
     <div class="batch-progress" role="status"><progress :value="batch.progress" max="100" aria-label="总进度" /> {{ batch.completed }}/{{ batch.confirmedTargetCount }} 项完成<span v-if="batch.failed"> · {{ batch.failed }} 项失败</span></div>
-    <p v-if="batch.confirmedTargetCount < batch.requestedCount">未纳入的目标不会提交。</p>
     <p v-if="error" class="batch-error" role="alert">{{ error }}</p>
     <ol>
       <li v-for="item in batch.items" :key="item.targetId">
-        <div class="batch-row"><strong>{{ item.product }} · {{ item.title }}</strong><span>{{ stateLabel[item.status] }}<template v-if="item.progress && item.status !== 'completed'"> {{ item.progress }}%</template></span></div>
-        <p>{{ item.model }}<template v-if="item.count > 1"> · {{ item.count }} 个同目标候选</template> · {{ item.bindings.map(x => `${x.number} ${x.role === 'detail' ? '近照' : '主体'}`).join(' → ') }}</p>
+        <div class="batch-row"><strong>{{ item.tool === 'generate_video' ? '视频' : '图片' }} · {{ item.title }}</strong><span>{{ stateLabel[item.status] }}<template v-if="item.progress && item.status !== 'completed'"> {{ item.progress }}%</template></span></div>
+        <p>{{ item.model }}<template v-if="item.count > 1"> · {{ item.count }} 个候选</template> · {{ item.bindings.length ? item.bindings.map(x => `参考 ${x.number}`).join('、') : '无参考图' }}<template v-if="item.dependsOn?.length"> · 依赖 {{ item.dependsOn.join('、') }}</template></p>
         <details><summary>提示词</summary><p>{{ item.prompt }}</p></details>
         <div v-if="item.outputs.length" class="batch-results">
           <button v-for="(output, index) in item.outputs" :key="output.id" type="button" @click="emit('open', output, $event.currentTarget)">{{ item.count > 1 ? `候选 ${index + 1}` : '打开结果' }}</button>

@@ -19,7 +19,7 @@ import { downloadRemoteMedia } from './media-proxy.js';
 import { saveVisibleOriginal } from './image-original-file.js';
 import { exportAssetOriginals } from './asset-export.mjs';
 import { desktopError, openAssets, openStore } from './store.js';
-import { createTaskService } from './tasks.js';
+import { createTaskService, taskRuntimeConfig, TASK_CONCURRENCY_MAX } from './tasks.js';
 import { createUpstream } from './upstream.js';
 import { createReferenceHost } from './reference-host.js';
 import { prepareReferences } from './reference-images.js';
@@ -145,7 +145,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     const saved = store.read('preferences', 'canvasResults');
     return resultPreferenceError(saved) ? defaultResultPreferences() : { transport: 'auto', autoExpandSvgLayers: false, ...saved };
   };
-  const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs });
+  const runtimePreferences = () => taskRuntimeConfig(store.read('preferences', 'runtime'));
+  const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
   // Task 1 supplies this shared production contract. No inferred account or offline fallback.
   const imageBatches = createImageBatchService({ store, tasks, resolveAccount: () => {
     if (typeof agentImageContracts.resolveAgentAccount !== 'function') throw error('批量任务账号核验暂不可用', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
@@ -199,6 +200,13 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   app.post('/api/desktop/platform/logout', async (_req, res) => { cachedCatalog = undefined; res.json(await platform.disconnect()); });
   const referenceState = () => ({ referenceImages: readReferencePrefs(), referenceHost: referenceHost.status() });
   app.get('/api/desktop/settings', (_req, res) => res.json({ ok: true, ...models.settings(), canvasResults: resultPreferences(), ...referenceState() }));
+  app.get('/api/desktop/settings/runtime', (_req, res) => res.json({ ok: true, ...tasks.runtimeInfo(), limits: { maxConcurrentTasks: TASK_CONCURRENCY_MAX } }));
+  app.put('/api/desktop/settings/runtime', (req, res) => {
+    const value = req.body?.maxConcurrentTasks;
+    if (!Number.isInteger(value) || value < 1 || value > TASK_CONCURRENCY_MAX) throw error(`并发任务数需为 1–${TASK_CONCURRENCY_MAX} 的整数`, 'DESKTOP_TASK_SETTINGS_INVALID', 400);
+    store.write('preferences', 'runtime', { maxConcurrentTasks: value });
+    res.json({ ok: true, ...tasks.runtimeInfo(), limits: { maxConcurrentTasks: TASK_CONCURRENCY_MAX } });
+  });
   app.put('/api/desktop/settings/reference-images', async (req, res) => {
     const issue = referencePreferenceError(req.body);
     if (issue) throw error(issue, 'DESKTOP_REFERENCE_SETTINGS', 400);

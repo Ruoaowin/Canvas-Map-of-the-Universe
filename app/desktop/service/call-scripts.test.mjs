@@ -347,13 +347,17 @@ test('non-native assistant can repair invalid sources, declines loops, cannot us
   await saveModels([{id:'llm',model:'text',adapter:'chat_completions',capabilities:['agent']},{id:'paint',model:'image',adapter:'openai-images'}]);
   const action=(name,args)=>JSON.stringify({walangx:1,calls:[{name,args}]});
   const ask=()=>request('/api/chat',{stream:false,sessionId:'a',messages:[{role:'user',content:'Use the same layout in another season.'}]});
-  replies.push(action('generate_image',{prompt:'出图',sources:[9]}),'你指的是哪一张图？');
+  replies.push(action('generate_image',{prompt:'出图',sources:[9]}),action('ask_user',{question:'你指的是哪一张图？'}));
   const clarification=await ask();assert.equal(clarification.tasks.length,0);assert.match(clarification.content,/哪一张/);
-  assert.match(calls[1].body.messages.at(-1).content,/编号/);
-  replies.push(action('generate_image',{prompt:'x',modelId:'override'}),action('confirm',{taskId:'q'}));
-  const blocked=await ask();assert.deepEqual(blocked.tasks,[]);assert.match(blocked.content,/未执行/);
-  replies.push(...Array(4).fill(action('read_tools',{})));
-  const exhausted=await ask();assert.match(exhausted.content,/停止/);assert.equal(calls.length,8);
+  assert.match(calls[1].body.messages.at(-1).content,/"ok":false/);assert.match(calls[1].body.messages.at(-1).content,/编号/);
+  replies.push(action('generate_image',{prompt:'x',modelId:'override'}),action('confirm',{taskId:'q'}),action('generate_image',{prompt:'x',path:'C:\\outside'}),action('generate_image',{prompt:'x',modelId:'again'}));
+  const beforeForbidden=calls.length;
+  const blocked=await ask();assert.deepEqual(blocked.tasks,[]);assert.match(blocked.content,/还没有整理出可执行/);
+  assert.doesNotMatch(blocked.content,/DESKTOP_AGENT|modelId|taskId/);
+  assert.equal(calls.length,beforeForbidden+4);
+  replies.push(...Array(10).fill(action('read_tools',{})));
+  const beforeLoop=calls.length,exhausted=await ask();assert.match(exhausted.content,/还没有整理出可执行/);assert.equal(calls.length,beforeLoop+10);
+  assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,0);
   assert.ok(calls.every(c=>c.url==='/v1/chat/completions' && !JSON.stringify(c.body).includes(secret)));
 });
 
@@ -379,7 +383,8 @@ test('read_images is opt-in, rebinds by scope, and can combine prior outputs wit
   const result=await ask('alpha',scope);
   assert.equal(result.tasks[0].feature,'image-to-image');assert.equal(result.tasks[0].status,'confirmation_required');
   const turns=calls.slice(-3).map(c=>c.body.messages);
-  assert.doesNotMatch(JSON.stringify(turns[0]),/original illustration|data:image/);
+  assert.doesNotMatch(JSON.stringify(turns[0]),/data:image/);
+  assert.match(turns[0][0].content,/当前会话的可核验工作状态/);
   assert.match(JSON.stringify(turns[1]),/original illustration/);assert.match(JSON.stringify(turns[1]),/earlier scope/);
   assert.equal(turns[2].at(-1).content[1].image_url.url,image);
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,1);
@@ -387,10 +392,9 @@ test('read_images is opt-in, rebinds by scope, and can combine prior outputs wit
 
 test('home chat: natural reply after five library originals reaches the model and prepares seven targets without executing',async t=>{
   const question='看到了！这 5 张原图目前能确认 7 个款色。第 8 款是哪件？如果在这几张图里，告诉我第几张、哪个位置；如果没拍到，补一张原图就行。';
-  const observations=[1,1,2,3,3,4,5].map((source,i)=>({source,region:`位置${i}`,styleKey:`款${i}`,colorKey:`色${i}`,role:'subject',evidence:`纹理${i}`}));
-  const targets=observations.map(({source,region,styleKey})=>({source,region,sources:[source],title:styleKey,prompt:`${styleKey}纯白底`,targetKey:'hero'}));
-  const plan={requestedCount:7,observations,targets};
-  const answers=[JSON.stringify({walangx:1,calls:[{name:'ask_image_details',args:{question}}]}),JSON.stringify({walangx:1,calls:[{name:'generate_image_batch',args:plan}]})];
+  const sources=[1,1,2,3,3,4,5];
+  const plan={goal:'逐款输出纯白底图',tasks:sources.map((source,i)=>({id:`look_${i+1}`,tool:'generate_image',title:`第 ${i+1} 款`,description:`提取并处理第 ${i+1} 个交付目标`,prompt:`保留第 ${i+1} 个对象的外观，生成纯白底图`,references:[source],count:1,region:`位置${i+1}`}))};
+  const answers=[JSON.stringify({walangx:1,calls:[{name:'ask_user',args:{question}}]}),JSON.stringify({walangx:1,calls:[{name:'plan_media_tasks',args:plan}]})];
   const {service,start,dir,request,saveModels,calls}=await setup(t,res=>{
     res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:answers.shift()}}]}));return true;
   },{...platform,captureAttachmentAccount:async()=>({account:'home-account',assertCurrent(){}})});
@@ -430,10 +434,11 @@ test('home chat: natural reply after five library originals reaches the model an
   assert.equal(wire.at(-2).content,question);
   assert.equal(wire.at(-1).content[0].text,'不用，7款就7款吧');
   assert.match(calls[1].body.messages[0].content,/不用，7款就7款吧/);
-  assert.match(calls[1].body.messages[0].content,/generate_image_batch/);
+  assert.match(calls[1].body.messages[0].content,/plan_media_tasks/);
   assert.deepEqual(wire.at(-1).content.slice(1).map(p=>p.image_url.url),images.map(i=>`data:image/png;base64,${i.base64}`));
   assert.equal(result.batch?.status,'confirmation_required',result.content);
-  assert.deepEqual(result.batch.items.map(row=>row.bindings[0].assetId),targets.map(row=>items[row.source-1].id));
+  assert.equal(result.batch.goal,plan.goal);
+  assert.deepEqual(result.batch.items.map(row=>row.bindings[0].assetId),sources.map(source=>items[source-1].id));
   assert.ok(result.batch.items.every(row=>row.count===1 && row.prompt.includes(first.c)));
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,0);
 });

@@ -6,8 +6,6 @@ import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.j
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
-import { hasScopedClarification, beginClarification, isLatestClarificationMessage } from './agent-clarification.js';
-import { requestedProductCount } from '../../shared/agent-clarification.js';
 
 // Only text and cost metadata are forwarded. The platform cannot supply local execution receipts.
 async function cloudReply(response, onEvent) {
@@ -45,12 +43,17 @@ async function cloudReply(response, onEvent) {
 
 // Preserve the provider's tool_call_id / thoughtSignature across read-only tool turns.
 function observations(reply, calls, values) {
-  if (!calls) return [{role:'user',content:JSON.stringify({validation:values[0]})}];
   const data=values.map(({images,...value})=>value);
+  if (reply?.native && (reply.toolCalls?.length || calls?.length)) {
+    const protocol=calls?.every(call=>call?.call?.id) ? calls.map(call=>call.call) : reply.toolCalls || [];
+    return [{role:'assistant',content:'',tool_calls:protocol},
+      ...protocol.map((call,i)=>({role:'tool',name:call.function?.name || calls?.[i]?.name || '',tool_call_id:call.id,content:JSON.stringify({ok:true,...(typeof data[i]==='object' && data[i] ? data[i] : {result:data[i] ?? data[0]})})}))];
+  }
+  if (!calls) return [{role:'user',content:JSON.stringify({validation:data[0] ?? data})}];
   if (!reply.native) return [{role:'assistant',content:JSON.stringify({walangx:1,calls:calls.map(({name,args})=>({name,args}))})},
     {role:'user',content:JSON.stringify({observations:calls.map((c,i)=>({name:c.name,result:data[i]}))})}];
   return [{role:'assistant',content:'',tool_calls:calls.map(c=>c.call)},
-    ...calls.map((c,i)=>({role:'tool',name:c.name,tool_call_id:c.call.id,content:JSON.stringify(data[i])}))];
+    ...calls.map((c,i)=>({role:'tool',name:c.name,tool_call_id:c.call.id,content:JSON.stringify({ok:true,...(typeof data[i]==='object' && data[i] ? data[i] : {result:data[i]})})}))];
 }
 
 // The HTTP status exposed by the desktop bridge is 502 even for invalid keys and input.
@@ -64,7 +67,7 @@ function fallbackReason(error) {
 }
 
 export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
-  imageBatches, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages, prepareClarifiedRange }) {
+  imageBatches, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -120,7 +123,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       res.end();
     }
     try {
-      let clarification, batchTurn;
+      let batchTurn;
       if (body.turnContext?.taskAttachments) {
         attachmentAccount = await resolveAccount(platform);
         scopedImages = await resolveTurnImages(req, body, {store, assets, projects, platform, attachmentAccount});
@@ -133,27 +136,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         }
         references = last.images = scopedImages.references;
       }
-      const action = body.turnContext?.clarificationAction;
-      if (action !== undefined && (!scopedImages?.taskId || !action)) throw desktopError('此动作没有可校验的当前任务。','DESKTOP_AGENT_CLARIFICATION_STALE',409);
-      const scopedText = scopedImages?.message?.accountOperationText || scopedImages?.message?.c;
-      if (scopedImages?.scope && !isLatestClarificationMessage(store,scopedImages)) throw desktopError('当前任务已有新一轮。','DESKTOP_AGENT_CLARIFICATION_STALE',409);
       const once=store.once('agent',requestId,requestId,()=>store.write('agent',requestId,{id:requestId}));
       if (!once.created) throw desktopError('此对话已提交','IDEMPOTENT_REQUEST_REUSED',409);
-      if (scopedImages && (action || (references.length && requestedProductCount(scopedText) !== null)
-        || hasScopedClarification(store,scopedImages))) {
-        clarification = beginClarification({store,...scopedImages,batchEnabled:Boolean(imageBatches)},attachmentAccount,action);
-        if (clarification.early) {
-          clarification.assertCurrent();
-          const approval = clarification.authorizedScope;
-          if (approval?.pendingPlanId && imageBatches) {
-            const batch = await imageBatches.prepareKnown(approval,signal,attachmentAccount,clarification.assertCurrent);
-            clarification.assertCurrent();
-            return finish({ ...clarification.early, batch });
-          }
-          if (approval && prepareClarifiedRange) return finish(await prepareClarifiedRange(approval,{signal,assertCurrent:clarification.assertCurrent}));
-          return finish(clarification.early);
-        }
-      }
       if (imageBatches && attachmentAccount) {
         const {projectId:project, thread}=body.turnContext.taskAttachments;
         batchTurn=imageBatches.startTurn({project,session:body.sessionId,thread},scopedImages.taskId ?? null,attachmentAccount);
@@ -226,12 +210,11 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const guide=agentGuide({...options,tools,native});
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
-          const scanner=body.stream!==false && !native && !clarification ? createTextToolScanner() : null;
+          const scanner=body.stream!==false && !native ? createTextToolScanner() : null;
           preview={shown:''};
           let leading='', deltaText='';
           const onEvent=event=>{
             attachmentAccount?.assertCurrent();
-            clarification?.assertCurrent();
             started=true;
             if (event._cost) emit({_cost:event._cost});
             if (!scanner || typeof event.content!=='string' || signal.aborted) return;
@@ -316,7 +299,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             : {role:'user',content:[{type:'text',text:content},...images.map(url=>({type:'image_url',image_url:{url}}))]});
           if (queue.length) portableReads.push(clean.at(-1));
         }
-        if (!clarification && body.stream!==false && calls && !reply.native) {
+        if (body.stream!==false && calls && !reply.native) {
           const prose=reply.textDecision.content;
           if (prose.trim()) {
             const shown=preview.shown;
@@ -325,9 +308,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }
         }
       };
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,clarification,imageBatches,batchTurn});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn});
       attachmentAccount?.assertCurrent();
-      clarification?.assertCurrent();
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
       if (!result.error && !signal.aborted && memoryTurn && !cloud && !selection.callScript) {

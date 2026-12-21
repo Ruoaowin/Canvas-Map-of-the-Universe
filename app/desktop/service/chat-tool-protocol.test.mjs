@@ -224,7 +224,7 @@ test('escaped tools still require allowlist, sources and write-only generation r
   }
   answers.push(escaped(envelope(call('read_tools'),call('generate_image',{prompt:'不可混合'}))),'请补充');
   assert.deepEqual((await ask()).tasks,[]);
-  assert.match(JSON.parse(modelCalls.at(-1).messages.at(-1).content).validation.error,/请先读取/);
+  assert.match(JSON.parse(modelCalls.at(-1).messages.at(-1).content).validation.error.message,/请先读取/);
   assert.equal(modelCalls.length,8);
   assert.equal(mediaCalls.length,0);
 });

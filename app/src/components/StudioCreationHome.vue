@@ -103,7 +103,6 @@
                 @keydown.up.prevent="openAttachMenu(-1)"
               >
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
-                <span>补图</span>
               </button>
             </div>
             <button v-if="!conversationTitle" type="button" class="ch-library" data-ch="open-library" @click="emit('open-cases')">提示词库</button>
@@ -1405,6 +1404,11 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 </script>
 
 <style scoped>
+@property --ch-thumb-flow-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
 .ch-home {
   --ch-dock: 96px;
   --ch-bg: #15171b;
@@ -1417,6 +1421,11 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   --ch-chip-hover: rgba(255, 255, 255, .12);
   --ch-selected: rgba(94, 143, 255, .18);
   --ch-accent: #6f9dff;
+  --ch-edge-a: #8bd8ff;
+  --ch-edge-b: #7c9cff;
+  --ch-edge-c: #b08aff;
+  --ch-edge-d: #f0a3de;
+  --ch-edge-e: #82e9de;
   --ch-danger: #ff9a92;
   --ch-shadow: 0 18px 48px rgba(0, 0, 0, .34);
   position: relative;
@@ -1449,6 +1458,11 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   --ch-chip-hover: rgba(15, 23, 42, .1);
   --ch-selected: rgba(29, 78, 216, .12);
   --ch-accent: #1d4ed8;
+  --ch-edge-a: #24b4e8;
+  --ch-edge-b: #4b7bea;
+  --ch-edge-c: #8762e0;
+  --ch-edge-d: #d95ab8;
+  --ch-edge-e: #1eabb2;
   --ch-danger: #b42318;
   --ch-shadow: 0 16px 40px rgba(15, 23, 42, .1);
 }
@@ -1700,21 +1714,41 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file-remove { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ch-muted); cursor: pointer; }
 .ch-file-remove svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-file-remove:hover { background: var(--ch-chip-hover); color: var(--ch-text); }
-/* 图片附件直接展示画面：蓝色矩形缩略图卡，名称和编号仅留在预览/移除的无障碍标签与悬停标题中。 */
+/* 图片附件直接展示画面：细流光勾出矩形卡，名称和编号仅留在预览/移除的无障碍标签与悬停标题中。 */
 .ch-file.is-image {
   position: relative;
   display: block;
+  isolation: isolate;
   width: 72px;
   height: 54px;
   max-width: none;
   padding: 0;
   overflow: hidden;
-  border: 2px solid var(--ch-accent);
+  border: 0;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--ch-accent) 10%, var(--ch-bg));
+  background: color-mix(in srgb, var(--ch-edge-b) 10%, var(--ch-bg));
+  box-shadow: 0 0 7px color-mix(in srgb, var(--ch-edge-b) 24%, transparent);
 }
-.ch-file.is-image:hover { background: color-mix(in srgb, var(--ch-accent) 16%, var(--ch-bg)); }
+.ch-file.is-image::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  --ch-thumb-flow-angle: 0deg;
+  background: conic-gradient(from var(--ch-thumb-flow-angle), var(--ch-edge-a) 0deg, var(--ch-edge-b) 60deg, var(--ch-edge-c) 120deg, var(--ch-edge-d) 180deg, var(--ch-edge-e) 240deg, var(--ch-edge-b) 300deg, var(--ch-edge-a) 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: ch-thumb-edge-flow 4.8s linear infinite;
+}
+.ch-file.is-image:hover { box-shadow: 0 0 11px color-mix(in srgb, var(--ch-edge-b) 36%, transparent); }
 .ch-file.is-image .ch-file-open {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
@@ -1734,6 +1768,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file.is-image .ch-file-thumb img { object-fit: cover; }
 .ch-file.is-image .ch-file-remove {
   position: absolute;
+  z-index: 3;
   top: 3px;
   right: 3px;
   width: 22px;
@@ -1741,19 +1776,24 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   border: 1px solid rgb(255 255 255 / .58);
   background: rgb(15 20 30 / .72);
   color: #fff;
-  opacity: .86;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .14s ease, background-color .14s ease;
 }
+.ch-file.is-image:hover .ch-file-remove,
+.ch-file.is-image:focus-within .ch-file-remove { opacity: 1; pointer-events: auto; }
 .ch-file.is-image .ch-file-remove:hover,
-.ch-file.is-image .ch-file-remove:focus-visible { background: #172c50; opacity: 1; }
+.ch-file.is-image .ch-file-remove:focus-visible { background: #172c50; }
 .ch-file.is-image .ch-file-remove:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: 1px; }
 .ch-file-add {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   align-self: center;
-  gap: 4px;
   flex: none;
+  width: 26px;
   min-height: 26px;
-  padding: 2px 10px 2px 7px;
+  padding: 0;
   border: 1px dashed color-mix(in srgb, var(--ch-text) 30%, transparent);
   border-radius: 999px;
   background: transparent;
@@ -1767,6 +1807,12 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file-add svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-file-add:hover { background: var(--ch-chip-hover); color: var(--ch-text); border-color: color-mix(in srgb, var(--ch-text) 45%, transparent); }
 .ch-file-add[aria-expanded="true"] { background: var(--ch-selected); color: var(--ch-text); border-color: var(--ch-accent); }
+@media (hover: none) {
+  .ch-file.is-image .ch-file-remove { opacity: 1; pointer-events: auto; }
+}
+@keyframes ch-thumb-edge-flow {
+  to { --ch-thumb-flow-angle: 360deg; }
+}
 .ch-library {
   margin-inline-start: auto;
   padding: 4px 10px;

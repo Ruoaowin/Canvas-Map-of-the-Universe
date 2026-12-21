@@ -15,6 +15,12 @@ const active = new Set(['submitting', 'processing']);
 const keyPattern = /^[A-Za-z0-9_-]{1,160}$/;
 export const taskRequestId = task => task.batchAttempt > 1 ? `${task.id}-attempt-${task.batchAttempt}` : task.id;
 const array = value => Array.isArray(value) ? value.filter(Boolean) : [];
+export const TASK_CONCURRENCY_DEFAULT = 4;
+export const TASK_CONCURRENCY_MAX = 16;
+export function taskRuntimeConfig(input = {}) {
+  const requested = Number(input?.maxConcurrentTasks);
+  return { maxConcurrentTasks: Number.isInteger(requested) && requested >= 1 && requested <= TASK_CONCURRENCY_MAX ? requested : TASK_CONCURRENCY_DEFAULT };
+}
 
 export function referenceInputs(body) {
   const structured = array(body.referenceImages);
@@ -83,7 +89,7 @@ async function cloudJson(response) {
   return data;
 }
 
-export function createTaskService({ store, assets, models, upstream, platform, recordUsage = () => {}, resultPreferences = defaultResultPreferences, referencePreferences = () => null }) {
+export function createTaskService({ store, assets, models, upstream, platform, recordUsage = () => {}, resultPreferences = defaultResultPreferences, referencePreferences = () => null, runtimePreferences = () => null }) {
   const submissions = new Map();
   const imageAdmission = new Map();
   const polls = new Map();
@@ -132,7 +138,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     }
     const platformAccount = route.source === 'platform' ? route.accountId || await account() : '';
     if (route.source === 'platform' && !platformAccount) throw desktopError('请先连接平台账号', 'PLATFORM_LOGIN_REQUIRED', 401);
-    const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
+    const title = typeof body.title==='string' && body.title.trim() ? body.title.trim().slice(0,120) : '';
+    const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), ...(title?{title}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
     if (canvas && task.kind === 'image') task.canvasResult = true;
     if (useAgentOriginals) task.useAgentOriginals = true;
     return task;
@@ -149,12 +156,34 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   }
   async function verifyBatchSources(ids, assertCurrent) {
     const refs = new Map();
-    for (const id of ids) for (const row of requireTask(id).references) refs.set(row.assetId, row);
+    for (const id of ids) for (const row of requireTask(id).references) if (!row?.dependencyTaskId) refs.set(row.assetId, row);
     for (const row of refs.values()) {
       assertCurrent();
       await upstream.readMedia(row, undefined, 'image');
     }
     assertCurrent();
+  }
+  // Replace dependency markers in a confirmed-but-not-yet-submitted task with
+  // the immutable asset-library records produced by its prerequisite tasks.
+  function bindDependencyOutputs(id, dependencyOutputs) {
+    const row = requireTask(id);
+    if (!['confirmation_required','failed','cancelled'].includes(row.status)) throw desktopError('任务已提交，不能更改依赖素材', 'DESKTOP_TASK_ALREADY_STARTED', 409);
+    const references = [];
+    for (const input of row.references || []) {
+      if (!input?.dependencyTaskId) {
+        if (!references.some(ref=>ref.assetId===input?.assetId)) references.push(input);
+        continue;
+      }
+      const outputs = dependencyOutputs.get(input.dependencyTaskId) || [];
+      if (!outputs.length) throw desktopError('前置任务没有可用的成图', 'DESKTOP_TASK_DEPENDENCY_OUTPUT', 409);
+      for (const output of outputs) {
+        if (!output?.id) continue;
+        if (!references.some(ref=>ref.assetId===output.id)) references.push({ assetId:output.id, name:output.name || '前置任务结果' });
+      }
+    }
+    if (references.length > 8) throw desktopError('前置结果与参考图合计超过 8 张，请拆分此任务', 'DESKTOP_TASK_REFERENCE_LIMIT', 422);
+    if (!row.references?.some(input=>input?.dependencyTaskId)) return row;
+    return update(row, { references });
   }
   function guardBatch(task, batchProposalId, assertCurrent) {
     if (!task.batchProposalId) return;
@@ -396,8 +425,6 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     submissions.set(task.id, running);
     return running;
   }
-  const submissionLimit = 4;
-  const backlogLimit = 16;
   const busy = () => desktopError('执行任务过多，请稍后重试', 'DESKTOP_TASK_LIMIT', 429);
   async function confirm(id, wait = false, { waitForImageSlot = false, batchProposalId, assertCurrent } = {}) {
     const before = requireTask(id);
@@ -410,6 +437,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const task = requireTask(id);
     if (task.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : task;
     if (stopping) throw busy();
+    const submissionLimit = taskRuntimeConfig(runtimePreferences()).maxConcurrentTasks;
+    const backlogLimit = Math.max(16, submissionLimit * 4);
     if (submissions.size >= submissionLimit) {
       if (!waitForImageSlot) throw busy();
       const existing = imageAdmission.get(id);
@@ -485,5 +514,6 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     for (const controller of controllers.values()) controller.abort();
     await Promise.allSettled([...submissions.values(), ...imageAdmission.values(), ...polls.values()]);
   }
-  return { create, draftBatch, prepareBatchImages, verifyBatchSources, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, view, close, queueUsage };
+  const runtimeInfo = () => ({ ...taskRuntimeConfig(runtimePreferences()), active: submissions.size, queued: imageAdmission.size });
+  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, view, close, queueUsage, runtimeInfo };
 }

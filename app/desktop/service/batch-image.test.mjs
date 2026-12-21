@@ -1,363 +1,265 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { startDesktopService } from './index.mjs';
-import { openStore, openAssets, desktopError } from './store.js';
 import { sourceBook } from './chat-agent.js';
-import { compileImageBatch } from './batch-image-plan.js';
-import { createImageBatchService } from './batch-image-service.js';
-import { createTaskService } from './tasks.js';
-import { createUpstream } from './upstream.js';
+import { compileMediaPlan, mediaTasksTool } from './batch-image-plan.js';
 
 const SHA = bytes => createHash('sha256').update(bytes).digest('hex');
-const signal = new AbortController().signal;
-const scope = { project:'batch-project', session:'batch-session', thread:'' };
-const token = 'fixture-session-for-isolated-desktop';
+const token = 'fixture-session-for-autonomous-task-orchestrator';
 const mockOrigin = 'http://127.0.0.1:17351';
 const postpone = ms => new Promise(resolve => setTimeout(resolve, ms));
 const png = (r,g,b) => sharp({ create:{width:8,height:8,channels:3,background:{r,g,b}} }).png().toBuffer();
-const makeEvidence = async (name, value) => {
-  const dir = process.env.BATCH_EVIDENCE_DIR;
-  if (!dir) return;
-  await mkdir(dir, { recursive:true });
-  await writeFile(join(dir, name), JSON.stringify(value, null, 2) + '\n');
-};
+const call = (name,args) => ({name,args});
+const scope = { project:'orchestrator-project', session:'orchestrator-session', thread:'' };
+
 function authority() {
   let current = '', generation = 0, unavailable = false;
   function change(account, unhealthy = false) { current = account; unavailable = unhealthy; generation++; }
   async function resolveAgentAccount() {
-    if (unavailable) throw desktopError('fixture: account verification unavailable','DESKTOP_AGENT_ACCOUNT_UNAVAILABLE',503);
+    if (unavailable) throw desktopErrorFixture('当前账号暂时无法核验','DESKTOP_AGENT_ACCOUNT_UNAVAILABLE',503);
     const account = current, epoch = generation;
     return { account, assertCurrent() {
-      if (current !== account || generation !== epoch || unavailable) throw desktopError('fixture: account changed','DESKTOP_AGENT_ACCOUNT_CHANGED',409);
+      if (current !== account || generation !== epoch || unavailable) throw desktopErrorFixture('账号已切换','DESKTOP_AGENT_ACCOUNT_CHANGED',409);
     } };
   }
   return { change, resolveAgentAccount };
 }
-const observation = (source, role, styleKey, colorKey, label) => ({source,role,styleKey,colorKey,label,evidence:`fixture sight observation for ${styleKey}/${colorKey}/${role}`});
-const target = (source, targetKey, title, prompt, sources, count = 1) => ({source,targetKey,title,prompt,sources,count});
-const twoColor = () => ({ requestedCount:8,
-  observations:[observation(1,'subject','拼接衫','珊瑚红','珊瑚红'),observation(2,'subject','拼接衫','海军蓝','海军蓝')],
-  targets:[1,2].flatMap((source, color) => [ ['hero','白底主图','正面整件平铺于纯白背景'], ['collar','领口','只拍领口和针线细节'],
-    ['body-seam','衣身拼接','近拍衣身拼接的走线和面料交界'], ['cuff-hem','袖口下摆','聚焦袖口与下摆的收边'] ]
-    .map(([key,title,direction]) => target(source,key,title,`${color ? '海军蓝' : '珊瑚红'}拼接衫：${direction}，保持原配色`,[source]))) });
-const fiveAsset = () => ({ requestedProductCount:3, requestedCount:8,
-  observations:[observation(1,'subject','罗纹衫','红','红色罗纹衫'), observation(2,'subject','罗纹衫','红','红色罗纹衫侧视'),
-    observation(3,'detail','罗纹衫','红','红色针脚近照'),observation(4,'subject','罗纹衫','蓝','蓝色罗纹衫'),observation(5,'subject','缝线衫','米','米色缝线衫')],
-  targets:[target(1,'hero','白底主图','红衣白底',[1],2),target(1,'seam','针脚近照','红衣针脚，[近照, 主体]',[3,1]),
-    target(2,'hem','下摆','红衣下摆',[2]),target(4,'hero','白底主图','蓝衣白底',[4]),target(4,'hem','下摆','蓝衣下摆',[4]),
-    target(5,'hero','白底主图','米衣白底',[5]),target(5,'collar','领口','米衣领口',[5])] });
+function desktopErrorFixture(message,code,status) { return Object.assign(new Error(message),{code,status}); }
+
+function catalog(count) {
+  const entries = Array.from({length:count},(_,i)=>({ input:{assetId:`asset_${i+1}`,expectedOriginalSha256:SHA(Buffer.from(`source-${i+1}`))},label:`原图 ${i+1}`,attached:true,usable:true }));
+  return { book:{ scoped:true,attachedCount:count,continued:true,input:entries.map((entry,i)=>({number:i+1,label:entry.label})),picked:numbers=>numbers.map(number=>{if(!Number.isInteger(number)||number<1||number>count||new Set(numbers).size!==numbers.length)throw desktopErrorFixture('请只选择工具目录中存在的图片编号，不能重复。','DESKTOP_AGENT_PROPOSAL',400);return entries[number-1];}) } };
+}
+
+test('generic plan: same asset may serve several tasks, several assets may serve one task, counts and tools are independent', () => {
+  const {book} = catalog(4);
+  const tasks = [
+    { id:'extract_1', tool:'generate_image', title:'对象一', prompt:'提取第一个对象并保持外观', references:[1], count:1, region:'左侧' },
+    { id:'extract_2', tool:'generate_image', title:'对象二', prompt:'提取第二个对象并保持外观', references:[1], count:3, region:'右侧' },
+    { id:'merge', tool:'generate_image', title:'多图主图', prompt:'融合四个来源形成主视觉', references:[1,2,3,4], count:2, operation:'compose' },
+    { id:'scene_a', tool:'generate_image', title:'场景 A', prompt:'把主体放入场景 A', references:[2], count:1 },
+    { id:'scene_b', tool:'generate_image', title:'场景 B', prompt:'把主体放入场景 B', references:[2], count:1 },
+    { id:'video', tool:'generate_video', title:'动态展示', prompt:'生成主体缓慢旋转的展示视频', references:[2,3], count:1, duration:5 },
+  ];
+  // Deliberately identical prompts/references are still separate model decisions.
+  tasks.push({ id:'repeat_scene', tool:'generate_image', title:'再做一次场景 A', prompt:'把主体放入场景 A', references:[2], count:1 });
+  const plan = compileMediaPlan({goal:'把素材组织成多个可独立交付的结果',tasks},book,{sessionId:'s'},{brief:'先理解素材',choice:'按你的方案执行'});
+  assert.equal(plan.rows.length,7);
+  assert.deepEqual(plan.rows.map(row=>row.tool),['generate_image','generate_image','generate_image','generate_image','generate_image','generate_video','generate_image']);
+  assert.deepEqual(plan.rows.map(row=>row.count),[1,3,2,1,1,1,1]);
+  assert.deepEqual(plan.rows[0].bindings.map(row=>row.number),[1]);
+  assert.deepEqual(plan.rows[1].bindings.map(row=>row.number),[1]);
+  assert.deepEqual(plan.rows[2].bindings.map(row=>row.number),[1,2,3,4]);
+  assert.equal(plan.rows[5].draft.kind,'video');
+  assert.match(plan.rows[1].prompt,/右侧/);
+  assert.equal(plan.rows[0].draft.body.referenceImages[0].assetId,'asset_1');
+  assert.equal(mediaTasksTool.name,'plan_media_tasks');
+  assert.ok(!JSON.stringify(mediaTasksTool).match(/styleKey|colorKey|requestedProductCount|白底|服装/));
+  const textOnly=compileMediaPlan({goal:'纯文本生成',tasks:[{tool:'generate_image',title:'海报',prompt:'设计一张原创海报',references:[]}]},catalog(0).book,{sessionId:'s'});
+  assert.equal(textOnly.rows[0].draft.kind,'image');assert.deepEqual(textOnly.rows[0].bindings,[]);
+});
+
+test('generic plan rejects only invalid resources, parameters and dependency graphs', () => {
+  const {book} = catalog(2);
+  const compile = tasks => compileMediaPlan({goal:'测试',tasks},book,{sessionId:'s'});
+  const base = {tool:'generate_image',title:'任务',prompt:'执行',references:[1]};
+  assert.throws(()=>compile([{...base,references:[3]}]),/图片编号/);
+  assert.throws(()=>compile([{...base,references:Array.from({length:9},()=>1)}]),/最多 8/);
+  assert.throws(()=>compile([{...base,id:'a'},{...base,id:'a'}]),/唯一的短标识/);
+  assert.throws(()=>compile([{...base,tool:'shell'}]),/仅支持/);
+  assert.throws(()=>compile([{...base,count:0}]),/count/);
+  assert.throws(()=>compile([{...base,tool:'generate_video',count:2}]),/count/);
+  assert.throws(()=>compile([{...base,dependsOn:['missing']}]),/不存在/);
+  assert.throws(()=>compile([{...base,id:'self',dependsOn:['self']}]),/不存在/);
+  assert.throws(()=>compile([{...base,id:'a',dependsOn:['b']},{...base,id:'b',dependsOn:['a']}]),/循环/);
+  const dependent = compile([{...base,id:'base'},{...base,id:'poster',references:[],dependsOn:['base']}]);
+  assert.equal(dependent.rows[1].draft.kind,'edit');
+  assert.deepEqual(dependent.rows[1].draft.body.referenceImages,[{dependencyPlanId:'base'}]);
+  assert.equal(dependent.rows[1].title,'任务');
+});
 
 async function makeFiles() {
-  return Promise.all([['220.png', [235,60,45]], ['221.png', [15,55,154]], ['另一个视角.png',[242,87,64]], ['针脚近照.png',[206,34,24]], ['第三款.png',[210,199,148]]]
+  return Promise.all([['a.png',[235,60,45]],['b.png',[15,55,154]],['c.png',[242,87,64]],['d.png',[206,34,24]],['e.png',[210,199,148]]]
     .map(async ([name,rgb]) => { const bytes = await png(...rgb); return { name,rgb,bytes,sha256:SHA(bytes) }; }));
 }
-function mockOutbound(t, { decision, newFail = [], beforeGeneration, afterGeneration } = {}) {
-  const realFetch = globalThis.fetch, wires = [], finishes = [], chats = [];
+
+function mockOutbound(t,{decision,failure=()=>false,pause=()=>0}={}) {
+  const realFetch = globalThis.fetch, wires = [], finishes = [], chats = [], output = new Map();
   let appOrigin, generationCount = 0, peak = 0, inFlight = 0;
-  const output = new Map();
   globalThis.fetch = async (url, init) => {
     const address = new URL(url);
     if (address.origin === appOrigin) return realFetch(url,init);
-    assert.equal(address.origin, mockOrigin, `Blocked any non-fixture network: ${address.origin}`);
+    assert.equal(address.origin, mockOrigin, `Blocked non-fixture network: ${address.origin}`);
     if (address.pathname === '/v1/chat/completions') {
       const chat = JSON.parse(init.body); chats.push(chat);
       const answer = decision(chat);
-      const call = { id:'fixture-call',type:'function',function:{ name:answer.name, arguments:JSON.stringify(answer.args) } };
-      return Response.json({choices:[{message:{content:'',tool_calls:[call]},finish_reason:'tool_calls'}]});
+      if (typeof answer === 'string') return Response.json({choices:[{message:{content:answer},finish_reason:'stop'}]});
+      if (answer == null) return Response.json({choices:[{message:{content:'好的。'},finish_reason:'stop'}]});
+      const tool = { id:`fixture-call-${generationCount}-${chats.length}`,type:'function',function:{name:answer.name,arguments:JSON.stringify(answer.args)} };
+      return Response.json({choices:[{message:{content:'',tool_calls:[tool]},finish_reason:'tool_calls'}]});
     }
     assert.ok(['/v1/images/edits','/v1/images/generations'].includes(address.pathname),address.pathname);
-    const request = new Request(address, init);
-    const refs = [], body = address.pathname.endsWith('/edits') ? await request.formData() : await request.json();
+    const request = new Request(address, init), refs = [];
+    const body = address.pathname.endsWith('/edits') ? await request.formData() : await request.json();
     const fields = body instanceof FormData ? Object.fromEntries([...body].filter(([name])=>name !== 'image[]')) : body;
-    if (body instanceof FormData) for (const [index,file] of body.getAll('image[]').entries()) {
-      refs.push({ order:index+1, wireField:'image[]', filename:file.name, mime:file.type, sha256:SHA(Buffer.from(await file.arrayBuffer())) });
-    }
-    const row = { sequence:++generationCount, requestId:request.headers.get('idempotency-key'), path:address.pathname, prompt:fields.prompt, candidateCount:Number(fields.n), refs };
+    if (body instanceof FormData) for (const [index,file] of body.getAll('image[]').entries()) refs.push({order:index+1,filename:file.name,mime:file.type,sha256:SHA(Buffer.from(await file.arrayBuffer()))});
+    const sequence = ++generationCount;
+    const row = {sequence,requestId:request.headers.get('idempotency-key'),path:address.pathname,prompt:fields.prompt,candidateCount:Number(fields.n ?? fields.count ?? 1),refs,startedAt:Date.now()};
     wires.push(row); inFlight++; peak=Math.max(peak,inFlight);
     try {
-      await beforeGeneration?.(row);
-      await postpone((5 - (row.sequence % 4)) * 9);
-      if (newFail.includes(row.sequence)) { row.httpStatus=422; return Response.json({error:{message:'fixture provider rejected item'}},{status:422}); }
+      const delay = pause(row);
+      if (delay) await postpone(delay);
+      if (failure(row)) return Response.json({error:{message:'fixture provider rejected item'}},{status:422});
       const result=[];
-      for (let i=0;i<row.candidateCount;i++) {
-        const bytes = await png((row.sequence*17+i)%256,(row.sequence*29+i)%256,115);
-        result.push({b64_json:bytes.toString('base64')});
-        output.set(`${row.requestId}/${i+1}`,SHA(bytes));
-      }
-      row.httpStatus=200;
+      for(let i=0;i<row.candidateCount;i++) { const bytes=await png((sequence*17+i)%256,(sequence*29+i)%256,115); result.push({b64_json:bytes.toString('base64')}); output.set(`${row.requestId}/${i+1}`,SHA(bytes)); }
       return Response.json({data:result});
-    } finally { finishes.push(row.sequence); inFlight--; await afterGeneration?.(row); }
+    } finally { row.finishedAt=Date.now(); finishes.push(sequence); inFlight--; }
   };
-  t.after(() => { globalThis.fetch = realFetch; });
-  return { wires, finishes, chats, output, setAppOrigin: value => { appOrigin=value; }, inFlight:()=>inFlight, peak:()=>peak };
+  t.after(()=>{ globalThis.fetch=realFetch; });
+  return {wires,finishes,chats,output,setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
 }
 
-async function serviceFixture(t, { account, mock, assets, root = 'verified-root', dataDir: existingDir } = {}) {
-  const base = process.env.BATCH_TEST_TMP || join(import.meta.dirname, '..', '..', 'node_modules', '.cache');
+async function serviceFixture(t,{mock,assets=[],account=authority()}={}) {
+  const base=process.env.BATCH_TEST_TMP || join(import.meta.dirname,'..','..','node_modules','.cache');
   await mkdir(base,{recursive:true});
-  const dataDir = existingDir || await mkdtemp(join(base, '.batch-fixture-'));
-  const binding = { references:[], root, continued:false, error:null, beforeResolve:null };
-  const registered = [];
-  const service = await startDesktopService({dataDir, sessionToken:token, sealSecret:String, openSecret:String,
-    platform:{ status:async()=>({connected:false,account:null}), captureAttachmentAccount:account.resolveAgentAccount,
-      request(){assert.fail('Real platform request forbidden');} },
-    recordCreativeTask: id => registered.push(id),
-    agentImageContracts:{resolveAgentAccount:account.resolveAgentAccount, async resolveAgentTurnImages() {
-      await binding.beforeResolve?.();
-      if (binding.error) throw binding.error;
-      return { references:binding.references, continued:binding.continued, ...(binding.root ? {taskId:binding.root} : {}) };
+  const dataDir=await mkdtemp(join(base,'.orchestrator-fixture-'));
+  const binding={references:[],root:'verified-root',continued:false};
+  const service=await startDesktopService({dataDir,sessionToken:token,sealSecret:String,openSecret:String,
+    platform:{status:async()=>({connected:false,account:null}),captureAttachmentAccount:account.resolveAgentAccount,request(){assert.fail('External platform calls are forbidden');}},
+    agentImageContracts:{resolveAgentAccount:account.resolveAgentAccount,async resolveAgentTurnImages(){
+      return {references:binding.references,continued:binding.continued,taskId:binding.root,scope:{project:scope.project,session:scope.session,thread:scope.thread,account:''}};
     }},
   });
   mock.setAppOrigin(service.origin);
-  t.after(async () => { await service.close(); });
-  const req = async (path, body, method = body === undefined ? 'GET' : 'POST', expected = 200) => {
-    const response = await fetch(service.origin + path,{method, headers:{'x-walangx-desktop-session':token,'Content-Type':'application/json'},
-      body:body === undefined ? undefined : JSON.stringify(body)});
-    const payload = await response.json(); assert.equal(response.status,expected,JSON.stringify(payload)); return payload;
+  t.after(async()=>{await service.close();await rm(dataDir,{recursive:true,force:true});});
+  const req=async(path,body,method=body===undefined?'GET':'POST',expected=200)=>{
+    const response=await fetch(service.origin+path,{method,headers:{'x-walangx-desktop-session':token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+    const payload=await response.json();assert.equal(response.status,expected,JSON.stringify(payload));return payload;
   };
-  await req('/api/desktop/connections/batch-fixture', { baseUrl:mockOrigin, protocol:'openai', models:[
-    {id:'fixture-vision', model:'fixture-vision', adapter:'chat_completions', capabilities:['agent','vision'], tools:true},
-    {id:'fixture-image', model:'fixture-image', adapter:'openai-images', capabilities:['text-to-image','image-to-image']},
-  ]}, 'PUT');
-  for (const feature of ['vision','agent','text-to-image','image-to-image']) {
-    const candidate={source:'custom',modelId:['vision','agent'].includes(feature)?'fixture-vision':'fixture-image'};
-    await req(`/api/desktop/routes/${feature}`,{ candidates:[candidate], default:candidate },'PUT');
-  }
-  const upload = async file => (await req('/api/canvas/images',{images:[{name:file.name,mime:'image/png',base64:file.bytes.toString('base64')}]})).items[0];
-  const entries = await Promise.all((assets || []).map(async file => ({...file, ...await upload(file)})));
-  binding.references = entries.map(file => ({assetId:file.id,expectedOriginalSha256:file.sha256}));
-  const chat = (expected=200, options={}) => req('/api/chat', {stream:false,sessionId:scope.session,idempotencyKey:randomUUID(),
-    turnContext:{ projectId:scope.project, taskAttachments:{projectId:scope.project,thread:'',messageId:'server-verified-turn'} },
-    messages:[{role:'user',content:'合成测试委托'}], ...options}, 'POST', expected);
-  const basePath = id => `/api/desktop/image-batches/${id}`;
-  const status = async batch => (await req(`${basePath(batch.batchProposalId)}?${new URLSearchParams(scope)}`)).batch;
-  const wait = async (batch, until = value => value.status !== 'running') => {
-    for (let count=0;count<150;count++) { const current=await status(batch); if (until(current)) return current; await postpone(15); }
-    assert.fail('batch did not settle');
-  };
-  const mutate = (batch,action,body={},expected=200) => req(`${basePath(batch.batchProposalId)}/${action}`,{scope,...body},'POST',expected);
-  return { service, req, chat, entries, binding, basePath, status, wait, mutate, registered, dataDir };
+  await req('/api/desktop/connections/orchestrator-fixture',{baseUrl:mockOrigin,protocol:'openai',models:[
+    {id:'fixture-vision',model:'fixture-vision',adapter:'chat_completions',capabilities:['agent','vision'],tools:true},
+    {id:'fixture-image',model:'fixture-image',adapter:'openai-images',capabilities:['text-to-image','image-to-image','image-compose']},
+  ]},'PUT');
+  for(const feature of ['vision','agent','text-to-image','image-to-image','image-compose']){const candidate={source:'custom',modelId:['vision','agent'].includes(feature)?'fixture-vision':'fixture-image'};await req(`/api/desktop/routes/${feature}`,{candidates:[candidate],default:candidate},'PUT');}
+  const entries=[];
+  for(const file of assets){const uploaded=(await req('/api/canvas/images',{images:[{name:file.name,mime:'image/png',base64:file.bytes.toString('base64')}]})).items[0];entries.push({...file,...uploaded});}
+  binding.references=entries.map(file=>({assetId:file.id,expectedOriginalSha256:file.sha256}));
+  const chat=async(expected=200,options={})=>req('/api/chat',{stream:false,sessionId:scope.session,idempotencyKey:randomUUID(),turnContext:{projectId:scope.project,taskAttachments:{projectId:scope.project,thread:'',messageId:'server-verified-turn'}},messages:[{role:'user',content:'按我的要求完成'}],...options},'POST',expected);
+  const basePath=id=>`/api/desktop/image-batches/${id}`;
+  const status=async batch=>(await req(`${basePath(batch.batchProposalId)}?${new URLSearchParams(scope)}`)).batch;
+  const wait=async(batch,until=value=>value.status!=='running')=>{for(let count=0;count<240;count++){const current=await status(batch);if(until(current))return current;await postpone(12);}assert.fail('task plan did not settle');};
+  const mutate=(batch,action,body={},expected=200)=>req(`${basePath(batch.batchProposalId)}/${action}`,{scope,...body},'POST',expected);
+  return {service,req,chat,entries,binding,status,wait,mutate};
 }
 
-const call = (name,args) => ({name,args});
+test('confirmed independent tasks use the configured real concurrency (8/4/2), queue overflow automatically and never double-submit',async t=>{
+  const files=(await makeFiles()).slice(0,2), mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',{goal:'七项独立交付',tasks:Array.from({length:7},(_,i)=>({id:`job_${i+1}`,tool:'generate_image',title:`交付 ${i+1}`,prompt:`独立任务 ${i+1}`,references:[i%2+1],count:1}))}),pause:row=>30+(row.sequence%3)*8});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  let generated=0;
+  for(const limit of [8,4,2]){
+    mock.resetPeak();
+    const settings=await fixture.req('/api/desktop/settings/runtime',{maxConcurrentTasks:limit},'PUT');
+    assert.equal(settings.maxConcurrentTasks,limit);
+    const result=await fixture.chat();assert.ok(result.batch,`${JSON.stringify(result)} ${JSON.stringify(mock.chats.at(-1)?.messages?.at(-1)?.content)}`);
+    const batch=result.batch;assert.equal(batch.status,'confirmation_required');assert.equal(batch.items.length,7);assert.equal(mock.wires.length,generated);
+    const started=await fixture.mutate(batch,'confirm');
+    assert.equal(started.batch.concurrency.maxConcurrentTasks,limit);
+    const before=mock.wires.length;
+    const done=await fixture.wait(batch);
+    assert.equal(done.status,'completed');assert.equal(done.completed,7);assert.equal(mock.peak(),Math.min(limit,7),`limit ${limit} must be the observed peak`);
+    assert.equal(mock.wires.length,before+7);
+    generated+=7;
+    await fixture.mutate(batch,'confirm');
+    await postpone(40);
+    assert.equal(mock.wires.length,before+7,'confirm replay is a read and never resubmits');
+  }
+  assert.equal(mock.wires.length,21);
+});
 
-test('eight independent color/target requests: total card, out-of-order partial success and isolated retry at actual multipart boundary', async t => {
-  const account = authority();
-  const spec = twoColor();
-  const mock = mockOutbound(t,{decision:()=>call('generate_image_batch',spec),newFail:[2,6]});
-  const fixture = await serviceFixture(t,{account,mock,assets:(await makeFiles()).slice(0,2)});
-  const response = await fetch(fixture.service.origin + '/api/chat', { method:'POST', headers:{'x-walangx-desktop-session':token,'Content-Type':'application/json'},
-    body:JSON.stringify({sessionId:scope.session,idempotencyKey:randomUUID(),turnContext:{taskAttachments:{projectId:scope.project,messageId:'server-verified-turn'}},
-      messages:[{role:'user',content:'两配色分别做四个目标'}]}) });
-  const events = (await response.text()).split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6)));
-  const batchEvents = events.filter(event=>event._agentBatch);
-  assert.equal(batchEvents.length,1); assert.ok(!events.some(event=>event._customApiTask));
-  const batch = batchEvents[0]._agentBatch;
-  assert.equal(batch.recognizedCount,2); assert.equal(batch.confirmedTargetCount,8); assert.equal(batch.status,'confirmation_required');
-  assert.equal(mock.wires.length,0);
-  assert.equal(fixture.registered.filter(id=>!id.startsWith('agent-')).length,0); // The only callback is an isolated mocked chat receipt.
-  const first = batch.items[0];
-  assert.equal((await fixture.req(`/api/desktop/tasks/${first.taskId}/confirm`,{},'POST',409)).code,'DESKTOP_BATCH_REQUIRED');
-  assert.equal((await fixture.req(`/api/desktop/tasks/${first.taskId}`,undefined,'GET',409)).code,'DESKTOP_BATCH_REQUIRED');
-  assert.equal(mock.wires.length,0);
-  await Promise.all(Array.from({length:4},()=>fixture.mutate(batch,'confirm')));
-  const firstState = await fixture.wait(batch);
+test('partial failures preserve completed outputs, retry only the failed task, and dependency results feed successors',async t=>{
+  const files=await makeFiles();
+  const plan={goal:'先生成独立成图，再基于结果制作海报',tasks:[
+    {id:'source',tool:'generate_image',title:'原始成图',prompt:'步骤A 原始成图',references:[1],count:1},
+    {id:'poster',tool:'generate_image',title:'依赖海报',prompt:'步骤B 海报',references:[],dependsOn:['source'],count:1},
+    {id:'independent',tool:'generate_image',title:'独立图',prompt:'步骤C 独立图',references:[2],count:1},
+    {id:'flaky',tool:'generate_image',title:'会失败的图',prompt:'步骤D 待恢复',references:[3],count:1},
+    {id:'afterFlaky',tool:'generate_image',title:'恢复后的依赖项',prompt:'步骤E 恢复后',references:[4],dependsOn:['flaky'],count:1},
+  ]};
+  let flakyAttempts=0;
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),pause:row=>row.prompt.includes('步骤A')?70:15,failure:row=>{if(row.prompt.includes('步骤D')){flakyAttempts++;return flakyAttempts===1;}return false;}});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  await fixture.req('/api/desktop/settings/runtime',{maxConcurrentTasks:2},'PUT');
+  const created=await fixture.chat();const batch=created.batch;assert.equal(batch.items.length,5);
   await fixture.mutate(batch,'confirm');
-  assert.equal(firstState.status,'partial'); assert.equal(firstState.completed,6); assert.equal(firstState.failed,2);
-  assert.equal(mock.wires.length,8); assert.equal(mock.peak(),4);
-  assert.notDeepEqual(mock.finishes, [1,2,3,4,5,6,7,8]);
-  const firstOrder = mock.finishes.slice();
-  const oldFailures = firstState.items.filter(item=>item.status==='failed');
-  const [retry, untouched] = oldFailures;
-  const retryCall = {targetId:retry.targetId,attempt:retry.attempt};
-  await Promise.all([fixture.mutate(batch,'retry',retryCall),fixture.mutate(batch,'retry',retryCall)]);
-  const afterRetry = await fixture.wait(batch);
-  await fixture.mutate(batch,'retry',retryCall); // delayed replay of original action
-  assert.equal(afterRetry.completed,7); assert.equal(afterRetry.failed,1);
-  assert.equal(mock.wires.length,9);
-  assert.deepEqual(afterRetry.items.find(item=>item.targetId===untouched.targetId),untouched);
-  for (const item of firstState.items.filter(item=>item.status==='completed')) assert.deepEqual(afterRetry.items.find(row=>row.targetId===item.targetId),item);
-  const retried = afterRetry.items.find(item=>item.targetId===retry.targetId);
-  assert.equal(retried.taskId,retry.taskId); assert.equal(retried.attempt,2); assert.equal(retried.outputs[0].id,`${retried.taskId}-output-1`);
-  const firstWire=mock.wires.find(row=>row.requestId===retry.requestId), secondWire=mock.wires.at(-1);
-  for (const key of ['path','prompt','candidateCount','refs']) assert.deepEqual(secondWire[key],firstWire[key]);
-  assert.notEqual(firstWire.requestId,secondWire.requestId);
-  // Explicitly retry the other failed row only after the first snapshot; proves eight separate physical files.
-  await fixture.mutate(batch,'retry',{targetId:untouched.targetId,attempt:untouched.attempt});
-  const done = await fixture.wait(batch);
-  assert.equal(done.status,'completed'); assert.equal(done.items.length,8); assert.equal(mock.wires.length,10);
-  assert.equal(new Set(done.items.map(item=>item.outputs[0].id)).size,8);
-  assert.equal(new Set(done.items.map(item=>item.outputs[0].sha256)).size,8);
-  const last = [];
-  for (const item of done.items) {
-    const reqs = mock.wires.filter(wire=>wire.requestId===item.taskId || wire.requestId.startsWith(`${item.taskId}-attempt-`));
-    const expected = spec.targets.find(row=>row.prompt===item.prompt);
-    for (const wire of reqs) {
-      assert.equal(wire.prompt,item.prompt); assert.equal(wire.candidateCount,1);
-      assert.deepEqual(wire.refs.map(x=>x.sha256),expected.sources.map(n=>fixture.entries[n-1].sha256));
-    }
-    assert.equal(item.outputs[0].sha256,mock.output.get(`${item.requestId}/1`));
-    const response = await fetch(fixture.service.origin + item.outputs[0].url,{headers:{'x-walangx-desktop-session':token}});
-    assert.equal(response.status,200); assert.equal(SHA(Buffer.from(await response.arrayBuffer())),item.outputs[0].sha256);
-    last.push({targetId:item.targetId,taskId:item.taskId,target:item.title,purpose:item.purpose,color:item.colorKey,prompt:item.prompt,candidateCount:item.count,
-      binding:item.bindings, requests:reqs, output:{id:item.outputs[0].id, filename:item.outputs[0].name, physicalContentKey:item.outputs[0].sha256}});
-  }
-  await makeEvidence('two-color-eight-targets.json',{fixture:fixture.entries.map(({id,name,rgb,sha256})=>({id,name,rgb,sha256})),
-    noExternalTraffic:true, zeroBeforeConfirm:true, initialCompletionOrder:firstOrder, concurrencyPeak:mock.peak(),
-    afterFirstPass:{status:firstState.status,completed:6,failedTargetIds:oldFailures.map(x=>x.targetId)},
-    afterSelectedRetry:{completed:7,retriedTargetId:retry.targetId,otherFailureUnchanged:untouched.targetId}, tasks:last});
+  const first=await fixture.wait(batch);
+  assert.equal(first.status,'partial');assert.equal(first.completed,3);assert.equal(first.failed,2);
+  const byTitle=title=>first.items.find(item=>item.title===title);
+  const a=byTitle('原始成图'), b=byTitle('依赖海报'), c=byTitle('独立图'), flaky=byTitle('会失败的图'), child=byTitle('恢复后的依赖项');
+  assert.equal(a.status,'completed');assert.equal(b.status,'completed');assert.equal(c.status,'completed');assert.equal(flaky.status,'failed');assert.equal(child.status,'failed');
+  const wireOf=prompt=>mock.wires.find(row=>row.prompt.startsWith(prompt));
+  const wireA=wireOf('步骤A'),wireB=wireOf('步骤B'),wireC=wireOf('步骤C'),wireD=mock.wires.find(row=>row.prompt.startsWith('步骤D'));
+  assert.ok(wireB.startedAt>=wireA.finishedAt,'dependent task starts only after prerequisite completed');
+  assert.deepEqual(wireB.refs.map(row=>row.sha256),[a.outputs[0].sha256]);
+  assert.equal(wireC.refs[0].sha256,files[1].sha256);
+  assert.equal(mock.wires.filter(row=>row.prompt.startsWith('步骤E')).length,0,'blocked dependent task has no upstream request');
+  assert.match(child.error.message,/会失败的图.*未能完成/);
+  const completedBefore=Object.fromEntries(first.items.filter(item=>item.status==='completed').map(item=>[item.taskId,item]));
+  const failsBefore=mock.wires.length;
+  await Promise.all([fixture.mutate(batch,'retry',{targetId:flaky.targetId,attempt:flaky.attempt}),fixture.mutate(batch,'retry',{targetId:flaky.targetId,attempt:flaky.attempt})]);
+  const afterRetry=await fixture.wait(batch);
+  assert.equal(afterRetry.status,'partial');assert.equal(afterRetry.completed,4);assert.equal(afterRetry.failed,1);
+  assert.equal(mock.wires.length,failsBefore+1);assert.equal(flakyAttempts,2);
+  for(const [id,item] of Object.entries(completedBefore))assert.deepEqual(afterRetry.items.find(row=>row.taskId===id),item);
+  assert.equal(afterRetry.items.find(item=>item.taskId===flaky.taskId).status,'completed');
+  assert.equal(afterRetry.items.find(item=>item.taskId===child.taskId).status,'failed');
+  const flakyResult=afterRetry.items.find(item=>item.taskId===flaky.taskId);
+  await fixture.mutate(batch,'retry',{targetId:child.targetId,attempt:child.attempt});
+  const complete=await fixture.wait(batch);
+  assert.equal(complete.status,'completed',JSON.stringify(complete.items.map(item=>({title:item.title,status:item.status,attempt:item.attempt,error:item.error}))));assert.equal(complete.completed,5);assert.equal(mock.wires.length,failsBefore+2);
+  const wireChild=mock.wires.at(-1);assert.ok(wireChild.prompt.startsWith('步骤E'));assert.deepEqual(wireChild.refs.map(row=>row.sha256),[files[3].sha256,flakyResult.outputs[0].sha256]);
+  assert.equal(new Set(complete.items.map(item=>item.outputs[0].sha256)).size,5);
 });
 
-test('three identities from five verified originals; missing eighth is a Task 4 range choice, never an execution credential', async t => {
-  const spec = fiveAsset(), files = await makeFiles();
-  const ordered = [files[0],files[2],files[3],files[1],files[4]];
-  const base = process.env.BATCH_TEST_TMP || join(import.meta.dirname, '..', '..', 'node_modules', '.cache');
-  await mkdir(base,{recursive:true});
-  const dataDir = await mkdtemp(join(base,'.batch-plan-'));
-  const store = openStore(dataDir), assets = openAssets(dataDir,store);
-  t.after(async()=>{store.close(); await rm(dataDir,{recursive:true,force:true});});
-  const account = authority();
-  const mock = mockOutbound(t);
-  const route = {source:'custom',modelId:'plan-image',model:{model:'plan-image',adapter:'openai-images'},connection:{baseUrl:mockOrigin,protocol:'openai'}};
-  const upstream = createUpstream({assets,store,credentials:{get:async()=>''}});
-  const tasks = createTaskService({store,assets,models:{select:async()=>route},upstream});
-  t.after(()=>tasks.close());
-  const batches = createImageBatchService({store,tasks,resolveAccount:account.resolveAgentAccount});
-  const saved = await Promise.all(ordered.map(file=>assets.save({...file,mime:'image/png'})));
-  const refs = saved.map(file=>({assetId:file.id,expectedOriginalSha256:file.sha256}));
-  const body = {sessionId:scope.session};
-  const book = sourceBook(body,refs,{tasks,assets,store,scopedImages:{}});
-  const plan = compileImageBatch(spec,book,body);
-  assert.equal(plan.recognizedCount,3); assert.equal(plan.requestedProductCount,3); assert.equal(plan.missingProductCount,0);
-  assert.equal(plan.confirmedTargetCount,7); assert.equal(plan.missingCount,1); assert.deepEqual(plan.uncertain,[]);
-  assert.deepEqual(plan.products[0].sourceNumbers,[1,2,3]);
-  assert.deepEqual(plan.rows.find(row=>row.purpose==='seam').bindings.map(row=>row.role),['detail','subject']);
-  assert.equal(plan.rows[0].count,2);
-  const cross = structuredClone(spec);
-  cross.targets[1].sources=[3,4];
-  assert.ok(compileImageBatch(cross,book,body).uncertain.some(row=>row.key==='target-2'));
-  const ambiguous = structuredClone(spec);
-  ambiguous.observations[2].role='uncertain';
-  assert.equal(compileImageBatch(ambiguous,book,body).confirmedTargetCount,6);
-  assert.ok(compileImageBatch(ambiguous,book,body).uncertain.some(row=>row.key==='source-3'));
-  const turn=batches.startTurn(scope,'five-root',await batches.authorize());
-  const {pending,batch} = await batches.stage(turn,plan,signal);
-  assert.ok(!batch); assert.equal(pending.missingCount,1); assert.equal(store.list('task').length,0);
-  assert.equal(mock.wires.length,0);
-  const choose={scope:{...scope,account:''}, taskId:'five-root',pendingPlanId:pending.pendingPlanId,clarificationProposalId:'fixture-explicit-choice'};
-  await assert.rejects(batches.confirm(pending.pendingPlanId,scope),{code:'DESKTOP_BATCH_MISSING'});
-  account.change('another-account');
-  await assert.rejects(batches.prepareKnown(choose,signal),{code:'DESKTOP_AGENT_ACCOUNT_CHANGED'});
-  account.change('');
-  const proposal = await batches.prepareKnown(choose,signal); // Internal Task 4 seam; no public route.
-  assert.notEqual(proposal.batchProposalId,pending.pendingPlanId); assert.equal(proposal.confirmedTargetCount,7);
-  assert.equal(proposal.status,'confirmation_required'); assert.equal(mock.wires.length,0);
-  await assert.rejects(batches.prepareKnown(choose,signal),{code:'DESKTOP_BATCH_STALE'});
-  await Promise.all([batches.confirm(proposal.batchProposalId,scope),batches.confirm(proposal.batchProposalId,scope)]);
-  await batches.close();
-  const result = await batches.status(proposal.batchProposalId,scope);
-  assert.equal(result.completed,7); assert.equal(mock.wires.length,7);
-  const seam=result.items.find(item=>item.purpose==='seam');
-  const seamWire=mock.wires.find(wire=>wire.requestId===seam.taskId);
-  assert.deepEqual(seamWire.refs.map(row=>row.sha256),[ordered[2].sha256,ordered[0].sha256]);
-  const candidates=result.items.find(row=>row.count===2);
-  assert.equal(candidates.outputs.length,2); assert.equal(mock.wires.find(row=>row.requestId===candidates.requestId).candidateCount,2);
-  assert.equal(new Set(candidates.outputs.map(out=>out.id)).size,2);
-  await makeEvidence('five-assets-three-identities.json',{materials:ordered.map(({name,sha256,rgb})=>({name,sha256,rgb})),
-    requested:pending.requestedCount, recognized:pending.recognizedCount, confirmed:proposal.confirmedTargetCount, missing:pending.missingCount,
-    pendingPlanId:pending.pendingPlanId,batchProposalId:proposal.batchProposalId, fixtureExplicitRange:choose.clarificationProposalId,
-    crossColorRejected:true, ambiguousDetailClarification:true, candidateOutputs:candidates.outputs.map(x=>x.id), sameColorOrderedReferences:seamWire.refs,
-    capturedTargets:result.items.map(item=>({targetId:item.targetId,taskId:item.taskId,target:item.title,color:item.colorKey,bindings:item.bindings,
-      request:mock.wires.find(row=>row.requestId===item.requestId),outputs:item.outputs.map(out=>({id:out.id,digest:out.sha256}))}))});
+test('next turn receives verified plan items, failures and reusable result assets instead of only chat text',async t=>{
+  const files=await makeFiles();
+  const plan={goal:'先完成基础成图',tasks:[{id:'base',tool:'generate_image',title:'基础图',prompt:'生成基础图',references:[1],count:2}]};
+  let phase=0;
+  const mock=mockOutbound(t,{decision:()=>phase++===0?call('plan_media_tasks',plan):call('generate_image',{prompt:'基于上一轮成图再创作',sources:[2],count:1})});
+  const fixture=await serviceFixture(t,{mock,assets:files.slice(0,1)});
+  const first=await fixture.chat();await fixture.mutate(first.batch,'confirm');const done=await fixture.wait(first.batch);assert.equal(done.status,'completed');assert.equal(done.items[0].outputs.length,2);
+  const next=await fixture.chat();
+  assert.equal(next.tasks[0].status,'confirmation_required');assert.equal(next.tasks[0].feature,'image-to-image');
+  const prompt=mock.chats.at(-1).messages[0].content;
+  assert.match(prompt,/当前会话的可核验工作状态/);assert.match(prompt,/先完成基础成图/);assert.match(prompt,/基础图/);assert.match(prompt,/"status":"completed"/);assert.match(prompt,/"outputs":\[\{"number":2/);assert.match(prompt,/任务「基础图」的结果 1/);assert.match(prompt,/本次附件 1/);
+  assert.ok(!prompt.includes('styleKey'));
 });
 
-test('known attachment anchor, generation-scoped account fence, and legacy single or same-target candidate requests', async t => {
-  const account=authority();
-  let release, sent = 0;
-  const gate = new Promise(resolve=>{release=resolve;});
-  let outboundMode='batch';
-  const spec = twoColor();
-  const mock = mockOutbound(t, {decision:()=>outboundMode==='batch'?call('generate_image_batch',spec):call('generate_image',{prompt:`旧路径 ${outboundMode}`,sources:[1],count:outboundMode==='single'?1:3}),
-    async beforeGeneration() { if (++sent<=4 && outboundMode==='batch') await gate; }});
-  t.after(release);
-  account.change('account-A');
-  const fixture=await serviceFixture(t,{account,mock,assets:(await makeFiles()).slice(0,2)});
-  const initial = (await fixture.chat()).batch;
-  fixture.binding.beforeResolve=()=>{ account.change('account-B'); account.change('account-A'); };
-  assert.equal((await fixture.chat(409)).code,'DESKTOP_AGENT_ACCOUNT_CHANGED');
-  fixture.binding.beforeResolve=null;
-  fixture.binding.continued=true; // No new attachment; trusted resolver provides only original scope root and its originals.
-  const sustained = (await fixture.chat()).batch;
-  assert.ok(sustained.batchProposalId!==initial.batchProposalId);
-  assert.equal((await fixture.mutate(initial,'confirm',{},409)).code,'DESKTOP_BATCH_STALE');
-  fixture.binding.root='explicit-new-root';
-  const replacement = (await fixture.chat()).batch;
-  assert.equal((await fixture.mutate(sustained,'confirm',{},409)).code,'DESKTOP_BATCH_STALE');
-  account.change('account-B');
-  assert.equal((await fixture.mutate(replacement,'confirm',{},409)).code,'DESKTOP_AGENT_ACCOUNT_CHANGED');
-  assert.equal((await fixture.req(`${fixture.basePath(replacement.batchProposalId)}?${new URLSearchParams(scope)}`,undefined,'GET',409)).code,'DESKTOP_AGENT_ACCOUNT_CHANGED');
-  assert.equal((await fixture.mutate(replacement,'retry',{targetId:replacement.items[0].targetId,attempt:1},409)).code,'DESKTOP_AGENT_ACCOUNT_CHANGED');
-  account.change('account-A',true);
-  assert.equal((await fixture.mutate(replacement,'confirm',{},503)).code,'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE');
-  account.change('account-A');
-  assert.equal((await fixture.mutate(replacement,'confirm',{scope:{...scope,project:'other-project'}},409)).code,'DESKTOP_BATCH_SCOPE');
-  assert.equal(mock.wires.length,0);
-  // Source removal after drafting must prevent any part of that batch from starting.
-  const staleFile=fixture.entries[0];
-  await fixture.req(`/api/canvas/images/${staleFile.id}`,undefined,'DELETE');
-  assert.equal((await fixture.mutate(replacement,'confirm',{},409)).code,'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE');
-  assert.equal(mock.wires.length,0);
-  const replacementFile = (await fixture.req('/api/canvas/images',{images:[{name:staleFile.name,base64:staleFile.bytes.toString('base64'),mime:'image/png'}]})).items[0];
-  fixture.binding.references[0]={assetId:replacementFile.id,expectedOriginalSha256:staleFile.sha256};
-  const next = (await fixture.chat()).batch;
-  assert.equal((await fixture.mutate(next,'confirm')).batch.status,'running');
-  while (mock.wires.length<4) await postpone(5);
-  account.change('account-B'); account.change('account-A'); release();
-  const changed=await fixture.wait(next);
-  assert.equal(changed.failed,8); assert.equal(mock.wires.length,4); assert.equal(changed.completed,0);
-  assert.ok(changed.items.every(row=>row.error.code==='DESKTOP_AGENT_ACCOUNT_CHANGED'));
-  fixture.binding.error=desktopError('fixture: originals unresolved','DESKTOP_AGENT_ORIGINAL_UNAVAILABLE',409);
-  assert.equal((await fixture.chat(409)).code,'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE');
-  fixture.binding.error=null;
-  fixture.binding.root=null;
-  const unbound = await fixture.chat(200,{previousImageTaskId:'verified-root',taskId:'explicit-new-root'});
-  assert.ok(!unbound.batch);
-  assert.equal(mock.wires.length,4);
-  assert.ok(!mock.chats.at(-1).tools.some(row=>row.function.name==='generate_image_batch'));
-  fixture.binding.root='explicit-new-root';
-  for (const [mode,count] of [['single',1],['candidates',3]]) {
-    outboundMode=mode;
-    const result=await fixture.chat(); assert.ok(!result.batch); assert.equal(result.tasks.length,1); assert.equal(result.tasks[0].parameters.count,count);
-    const id=result.tasks[0].id;
-    await fixture.req(`/api/desktop/tasks/${id}/confirm`,{});
-    let task;
-    for (let i=0;i<60;i++) { task=(await fixture.req(`/api/desktop/tasks/${id}`)).task; if (task.status==='completed') break; await postpone(15); }
-    assert.equal(task.status,'completed'); assert.equal(task.outputs.length,count); assert.equal(mock.wires.at(-1).candidateCount,count);
-  }
-  await makeEvidence('scope-and-legacy.json',{scopeGuardFixture:'same resolveAgentAccount contract; no production OAuth exercised',
-    sameRootContinuation:true,newVerifiedRootInvalidatesOldCard:true,crossAccountStatusConfirmRetryRejected:true,unknownRejected:true,scopeMismatchRejected:true,
-    deletedOriginalNoOutbound:true,unresolvedAndUntrustedAnchorNoBatch:true, A_to_B_to_A:{alreadyInFlight:4,queuedNotSent:4,failed:changed.failed,saved:changed.completed},
-    legacy:mock.wires.slice(-2)});
-});
-
-test('same verified account can confirm a stored proposal after a cold service restart', async t => {
-  const account=authority();
-  account.change('persisted-account');
-  const mock=mockOutbound(t,{decision:()=>call('generate_image_batch',twoColor())});
-  const first=await serviceFixture(t,{account,mock,assets:(await makeFiles()).slice(0,2)});
-  const batch=(await first.chat()).batch;
-  await first.service.close();
-  account.change('persisted-account');
-  const second=await serviceFixture(t,{account,mock,dataDir:first.dataDir});
-  assert.equal((await second.status(batch)).status,'confirmation_required');
-  assert.equal(mock.wires.length,0);
-  await second.mutate(batch,'confirm');
-  const result=await second.wait(batch);
-  assert.equal(result.completed,8); assert.equal(mock.wires.length,8);
-  assert.deepEqual(result.items.map(row=>row.taskId),batch.items.map(row=>row.taskId));
-  await makeEvidence('cold-restart.json',{sameVerifiedAccount:true,stableBatchProposalId:batch.batchProposalId,stableTaskIds:result.items.map(row=>row.taskId),completed:8});
+test('native tool validation errors go back to the model as structured tool receipts and it repairs the plan before any task exists',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  let proposal=0;
+  const validTask={id:'scenes',tool:'generate_image',title:'五个不同场景',prompt:'为同一主体生成五个独立场景',references:[1],count:1};
+  const mock=mockOutbound(t,{decision:()=>proposal++===0
+    ? call('plan_media_tasks',{goal:'修复引用',tasks:[{...validTask,references:[99]}]})
+    : call('plan_media_tasks',{goal:'同主体五个场景',tasks:Array.from({length:5},(_,i)=>({...validTask,id:`scene_${i+1}`,title:`场景 ${i+1}`,prompt:`保持主体一致，生成场景 ${i+1}`}))})});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const result=await fixture.chat();
+  assert.ok(result.batch,JSON.stringify(result));
+  assert.equal(result.batch.items.length,5);
+  assert.equal(mock.chats.length,2);
+  const correction=mock.chats[1].messages.at(-1);
+  assert.equal(correction.role,'tool');
+  const receipt=JSON.parse(correction.content);
+  assert.equal(receipt.ok,false);
+  assert.equal(receipt.error.code,'DESKTOP_AGENT_PROPOSAL');
+  assert.match(receipt.error.message,/图片编号/);
+  assert.deepEqual(receipt.recovery,{attempt:1,maxAttempts:3,remaining:2,instruction:'根据错误修正参数后重试；读取已有上下文能补齐的信息，不要假设任务已创建或已提交。若确实无法从上下文修正，再向用户询问关键缺口。'});
+  assert.equal(mock.wires.length,0,'no generation side effects before confirmation');
+  assert.equal(result.batch.items.filter(item=>item.draft).length,0);
+  const done=await fixture.wait((await fixture.mutate(result.batch,'confirm')).batch);
+  assert.equal(done.status,'completed');assert.equal(done.completed,5);
+  assert.equal(new Set(done.items.map(item=>item.outputs[0].sha256)).size,5);
 });
