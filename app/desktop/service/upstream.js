@@ -160,7 +160,9 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       response = undefined;
       const headers = task.batchProposalId ? new Headers(options.headers) : options.headers;
       if (task.batchProposalId) headers.set('Idempotency-Key', taskRequestId(task));
+      task.onSubmission?.({ state:'sent' });
       response = await guardedSend(selection, url, { ...options, headers, deadline });
+      task.onSubmission?.({ state:response.ok ? 'http_ok' : 'http_error', httpStatus:response.status });
       return response;
     };
     try {

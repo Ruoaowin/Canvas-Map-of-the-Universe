@@ -67,7 +67,7 @@ function passiveReply(reply) {
 function replyLeavesContextOpen(reply) {
   return Boolean(reply && !reply.customApiTasks?.length && !reply.action && !reply.generation
     && !reply.agentBatch
-    && !['submitting','preparing','processing'].includes(reply.status))
+    && !['thinking','queued','sending','streaming','submitting','preparing','processing'].includes(reply.status))
 }
 
 // Repair an empty task binding saved by older versions. The explicit task link
@@ -104,6 +104,8 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   const reply = linkedReply(before, previousUser)
   const saved = previousUser.agentImageTask
   if (!reply || reply.customApiTasks?.length || reply.action || reply.generation || reply.agentBatch) return null
+  // The current reply is still being produced; nobody has been asked to act yet.
+  if (['thinking','queued','sending','streaming','submitting','preparing','processing'].includes(reply.status)) return null
   const recovered = recoverBrokenImageTurn(before, previousUser, reply)
   if (recovered) return recovered
   if (!replyLeavesContextOpen(reply)
@@ -120,7 +122,11 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   // Removing every image leaves a binding with no images, not a reason to
   // recreate the old list or silently change the active task ID.
   if (!sourceEntries.length && !(id !== previousUser.id && normalizeImageEntries(byMessage.get(id)?.files, id).length)) return null
-  return { id, entries: sourceEntries,
+  // Only an explicit blocker signal from the model opens the human-action
+  // reminder. Transport failures already have their own error surface.
+  const needsActionReason = reply.needsHumanAction === true || reply.agentImageClarification === true || Boolean(reply.agentClarification)
+    ? 'clarification' : '';
+  return { id, entries: sourceEntries, needsAction:Boolean(needsActionReason), needsActionReason,
     ...(reply.agentClarification?.taskId === id ? {clarification:reply.agentClarification} : {}) }
 }
 

@@ -7,6 +7,8 @@ import sharp from 'sharp';
 import { startDesktopService } from './index.mjs';
 import { sourceBook } from './chat-agent.js';
 import { compileMediaPlan, mediaTasksTool } from './batch-image-plan.js';
+import { openStore } from './store.js';
+import { programAcceptanceFacts } from './batch-acceptance.js';
 
 const SHA = bytes => createHash('sha256').update(bytes).digest('hex');
 const token = 'fixture-session-for-autonomous-task-orchestrator';
@@ -88,10 +90,10 @@ async function makeFiles() {
     .map(async ([name,rgb]) => { const bytes = await png(...rgb); return { name,rgb,bytes,sha256:SHA(bytes) }; }));
 }
 
-function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanceReview}={}) {
+function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanceReview,returnedCount,hangAfterAccept}={}) {
   const realFetch = globalThis.fetch, wires = [], finishes = [], chats = [], reviews = [], acceptanceReviews = [], output = new Map();
   let appOrigin, generationCount = 0, peak = 0, inFlight = 0;
-  globalThis.fetch = async (url, init) => {
+  const handler = async (url, init) => {
     const address = new URL(url);
     if (address.origin === appOrigin) return realFetch(url,init);
     assert.equal(address.origin, mockOrigin, `Blocked non-fixture network: ${address.origin}`);
@@ -101,7 +103,7 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanc
       if (auditSystem.startsWith('[BATCH_ACCEPTANCE_REVIEW]')) {
         chats.pop();
         const evidence=JSON.parse(chat.messages[1].content);
-        const result=acceptanceReview?.(evidence) || {verdict:evidence.counts.failed?'partial':'complete',summary:`真实回执：计划 ${evidence.counts.planned} 项，完成 ${evidence.counts.completed} 项，失败 ${evidence.counts.failed} 项，取得 ${evidence.counts.returned} 个结果。`,retryTaskIds:evidence.tasks.filter(item=>item.status==='failed').map(item=>item.taskId)};
+        const result=acceptanceReview ? await acceptanceReview(evidence) : {analysis:`回执分析：${evidence.facts.counts.failedTasks?'仍有失败项，需要处理。':'所有预期结果均已足额交付。'}`,retryTaskIds:evidence.facts.tasks.filter(item=>item.status==='failed').map(item=>item.taskId)};
         acceptanceReviews.push({evidence,result});
         return Response.json({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]});
       }
@@ -128,21 +130,27 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanc
     try {
       const delay = pause(row);
       if (delay) await postpone(delay);
+      if (hangAfterAccept?.(row)) return await new Promise((resolve,reject)=>{
+        if (init.signal?.aborted) return reject(init.signal.reason);
+        init.signal?.addEventListener('abort',()=>reject(init.signal.reason),{once:true});
+      });
       const rejected=failure(row);
       if (rejected) return Response.json({error:{message:'fixture provider rejected item'}},{status:typeof rejected==='number'?rejected:422});
       const result=[];
-      for(let i=0;i<row.candidateCount;i++) { const bytes=await png((sequence*17+i)%256,(sequence*29+i)%256,115); result.push({b64_json:bytes.toString('base64')}); output.set(`${row.requestId}/${i+1}`,SHA(bytes)); }
+      for(let i=0;i<(returnedCount?.(row) ?? row.candidateCount);i++) { const bytes=await png((sequence*17+i)%256,(sequence*29+i)%256,115); result.push({b64_json:bytes.toString('base64')}); output.set(`${row.requestId}/${i+1}`,SHA(bytes)); }
       return Response.json({data:result});
     } finally { row.finishedAt=Date.now(); finishes.push(sequence); inFlight--; }
   };
-  t.after(()=>{ globalThis.fetch=realFetch; });
-  return {wires,finishes,chats,reviews,acceptanceReviews,output,setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
+  globalThis.fetch=handler;
+  const restore=()=>{if(globalThis.fetch===handler)globalThis.fetch=realFetch;};
+  t.after(restore);
+  return {wires,finishes,chats,reviews,acceptanceReviews,output,restore,setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
 }
 
-async function serviceFixture(t,{mock,assets=[],account=authority()}={}) {
+async function serviceFixture(t,{mock,assets=[],account=authority(),dataDir:existingDir}={}) {
   const base=process.env.BATCH_TEST_TMP || join(import.meta.dirname,'..','..','node_modules','.cache');
   await mkdir(base,{recursive:true});
-  const dataDir=await mkdtemp(join(base,'.orchestrator-fixture-'));
+  const dataDir=existingDir || await mkdtemp(join(base,'.orchestrator-fixture-'));
   const binding={references:[],root:'verified-root',continued:false};
   const service=await startDesktopService({dataDir,sessionToken:token,sealSecret:String,openSecret:String,
     platform:{status:async()=>({connected:false,account:null}),captureAttachmentAccount:account.resolveAgentAccount,request(){assert.fail('External platform calls are forbidden');}},
@@ -151,7 +159,7 @@ async function serviceFixture(t,{mock,assets=[],account=authority()}={}) {
     }},
   });
   mock.setAppOrigin(service.origin);
-  t.after(async()=>{await service.close();await rm(dataDir,{recursive:true,force:true});});
+  t.after(async()=>{await service.close();if(!existingDir)await rm(dataDir,{recursive:true,force:true});});
   const req=async(path,body,method=body===undefined?'GET':'POST',expected=200)=>{
     const response=await fetch(service.origin+path,{method,headers:{'x-walangx-desktop-session':token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
     const payload=await response.json();assert.equal(response.status,expected,JSON.stringify(payload));return payload;
@@ -169,7 +177,7 @@ async function serviceFixture(t,{mock,assets=[],account=authority()}={}) {
   const status=async batch=>(await req(`${basePath(batch.batchProposalId)}?${new URLSearchParams(scope)}`)).batch;
   const wait=async(batch,until=value=>value.status!=='running')=>{for(let count=0;count<240;count++){const current=await status(batch);if(until(current))return current;await postpone(12);}assert.fail('task plan did not settle');};
   const mutate=(batch,action,body={},expected=200)=>req(`${basePath(batch.batchProposalId)}/${action}`,{scope,...body},'POST',expected);
-  return {service,req,chat,entries,binding,status,wait,mutate};
+  return {service,req,chat,entries,binding,status,wait,mutate,dataDir};
 }
 
 test('confirmed independent tasks use the configured real concurrency (8/4/2), queue overflow automatically and never double-submit',async t=>{
@@ -213,7 +221,7 @@ test('partial failures preserve completed outputs, retry only the failed task, a
   await fixture.mutate(batch,'confirm');
   const first=await fixture.wait(batch);
   assert.equal(first.status,'partial');assert.equal(first.completed,3);assert.equal(first.failed,2);
-  assert.equal(first.acceptance.status,'ready');assert.equal(first.acceptance.source,'agent');assert.match(first.acceptance.summary,/计划 5 项，完成 3 项，失败 2 项/);
+  assert.equal(first.acceptance.status,'ready');assert.equal(first.acceptance.source,'program+agent');assert.match(first.acceptance.summary,/计划 5 项，预期 5 个结果；3 项任务结束，实际取得 3 个结果/);assert.match(first.acceptance.summary,/2 项失败/);
   assert.deepEqual(first.acceptance.failedTaskIds.sort(),first.items.filter(item=>item.status==='failed').map(item=>item.taskId).sort());
   assert.ok(first.acceptance.retryTaskIds.every(id=>first.items.find(item=>item.taskId===id)?.status==='failed'));
   const byTitle=title=>first.items.find(item=>item.title===title);
@@ -239,7 +247,7 @@ test('partial failures preserve completed outputs, retry only the failed task, a
   await fixture.mutate(batch,'retry',{targetId:child.targetId,attempt:child.attempt});
   const complete=await fixture.wait(batch);
   assert.equal(complete.status,'completed',JSON.stringify(complete.items.map(item=>({title:item.title,status:item.status,attempt:item.attempt,error:item.error}))));assert.equal(complete.completed,5);assert.equal(mock.wires.length,failsBefore+2);
-  assert.equal(complete.acceptance.verdict,'complete');assert.match(complete.acceptance.summary,/计划 5 项，完成 5 项，失败 0 项，取得 5 个结果/);assert.deepEqual(complete.acceptance.retryTaskIds,[]);
+  assert.equal(complete.acceptance.verdict,'complete');assert.match(complete.acceptance.summary,/计划 5 项，预期 5 个结果；5 项任务完成并足额交付，实际取得 5 个结果/);assert.deepEqual(complete.acceptance.retryTaskIds,[]);
   assert.ok(mock.acceptanceReviews.length>=3,'review reruns after a retry changes the receipts');
   const wireChild=mock.wires.at(-1);assert.ok(wireChild.prompt.startsWith('步骤E'));assert.deepEqual(wireChild.refs.map(row=>row.sha256),[files[3].sha256,flakyResult.outputs[0].sha256]);
   assert.equal(new Set(complete.items.map(item=>item.outputs[0].sha256)).size,5);
@@ -332,7 +340,7 @@ test('a single plan can contain thirty independent deliverables without asking t
   assert.equal(answer.batch.items.length,30);assert.equal(answer.batch.status,'confirmation_required');
   const done=await fixture.wait((await fixture.mutate(answer.batch,'confirm')).batch);
   assert.equal(done.status,'completed',JSON.stringify(done.items.filter(item=>item.status!=='completed').map(item=>({title:item.title,status:item.status,error:item.error}))));assert.equal(done.completed,30);assert.equal(mock.wires.length,30);assert.equal(mock.peak(),4);
-  assert.equal(done.acceptance.verdict,'complete');assert.match(done.acceptance.summary,/计划 30 项，完成 30 项/);assert.deepEqual(done.acceptance.retryTaskIds,[]);
+  assert.equal(done.acceptance.verdict,'complete');assert.match(done.acceptance.summary,/计划 30 项，预期 30 个结果；30 项任务完成并足额交付/);assert.deepEqual(done.acceptance.retryTaskIds,[]);
 });
 
 test('post-execution acceptance automatically retries one transient failed item only, preserves successes and re-reviews the new receipts',async t=>{
@@ -342,7 +350,7 @@ test('post-execution acceptance automatically retries one transient failed item 
     {id:'transient',tool:'generate_image',title:'暂时失败项',prompt:'暂时失败一次',references:[1],count:1},
   ]};
   let transientAttempts=0;
-  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:row=>{if(row.prompt.startsWith('暂时失败一次')){transientAttempts++;if(transientAttempts===1)return 503;}return false;}});
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:row=>{if(row.prompt.startsWith('暂时失败一次')){transientAttempts++;if(transientAttempts===1)return 429;}return false;}});
   const fixture=await serviceFixture(t,{mock,assets:files});
   const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');
   const done=await fixture.wait(created.batch);
@@ -351,6 +359,140 @@ test('post-execution acceptance automatically retries one transient failed item 
   assert.equal(mock.wires.filter(row=>row.prompt.startsWith('暂时失败一次')).length,2);
   assert.equal(done.autoRetries.length,1);assert.equal(done.autoRetries[0].fromAttempt,1);
   assert.equal(done.items.find(item=>item.title==='暂时失败项').attempt,2);
-  assert.equal(done.acceptance.verdict,'complete');assert.match(done.acceptance.summary,/计划 2 项，完成 2 项，失败 0 项，取得 2 个结果/);
+  assert.equal(done.acceptance.verdict,'complete');assert.match(done.acceptance.summary,/计划 2 项，预期 2 个结果；2 项任务完成并足额交付，实际取得 2 个结果/);
   assert.equal(mock.acceptanceReviews.length,2,'fresh receipts are reviewed after automatic recovery');
+});
+
+test('program-owned acceptance ignores a model claiming all succeeded when every real task failed',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'两项都必须交付',tasks:[{id:'a',tool:'generate_image',title:'交付 A',prompt:'失败项 A',references:[1],count:1},{id:'b',tool:'generate_image',title:'交付 B',prompt:'失败项 B',references:[1],count:1}]};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:()=>422,acceptanceReview:()=>({verdict:'partial',summary:'全部成功，已经交付 2 张图片。',analysis:'模型分析：建议查看结果。',retryTaskIds:[]})});
+  const fixture=await serviceFixture(t,{mock,assets:files});const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const done=await fixture.wait(created.batch);
+  assert.equal(done.status,'failed');assert.equal(done.completed,0);assert.equal(done.returnedOutputs,0);assert.equal(done.failed,2);
+  assert.equal(done.acceptance.verdict,'failed');assert.deepEqual(done.acceptance.counts,{plannedTasks:2,expectedOutputs:2,completedTasks:0,failedTasks:2,returnedOutputs:0,deliveredOutputs:0,fulfilledTasks:0,shortfallTasks:0,shortfallOutputs:0});
+  assert.match(done.acceptance.summary,/实际没有取得可交付结果，2 项失败/);assert.doesNotMatch(done.acceptance.summary,/全部成功|已经交付/);assert.ok(!JSON.stringify(done.acceptance).includes('全部成功'));
+  assert.equal(mock.wires.length,2);
+});
+
+test('program-owned partial acceptance does not adopt a model summary that hides one failed task',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'两项中允许部分失败但必须如实报告',tasks:[{id:'ok',tool:'generate_image',title:'成功项',prompt:'成功项',references:[1],count:1},{id:'bad',tool:'generate_image',title:'失败项',prompt:'失败项',references:[1],count:1}]};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:row=>row.prompt.startsWith('失败项')?422:false,acceptanceReview:()=>({verdict:'complete',summary:'两项全部完成，已全部交付。',analysis:'另有 1 项失败，可稍后重试。',retryTaskIds:[]})});
+  const fixture=await serviceFixture(t,{mock,assets:files});const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const done=await fixture.wait(created.batch);
+  assert.equal(done.status,'partial');assert.equal(done.completed,1);assert.equal(done.failed,1);assert.equal(done.fulfilled,1);
+  assert.equal(done.acceptance.verdict,'partial');assert.equal(done.acceptance.counts.returnedOutputs,1);assert.equal(done.acceptance.counts.deliveredOutputs,1);assert.equal(done.acceptance.counts.failedTasks,1);
+  assert.match(done.acceptance.summary,/实际取得 1 个结果。1 项足额交付，0 项数量不足，1 项失败；尚缺 1 个结果/);assert.doesNotMatch(done.acceptance.summary,/全部完成|全部交付/);
+  assert.equal(done.acceptance.analysis,'另有 1 项失败，可稍后重试。');
+});
+
+test('a completed task with only one of four requested results is partial, preserves that output and reports the shortfall',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'同一目标生成四个候选',tasks:[{id:'four',tool:'generate_image',title:'四候选',prompt:'生成四个候选',references:[1],count:4}]};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),returnedCount:()=>1});
+  const fixture=await serviceFixture(t,{mock,assets:files});const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const done=await fixture.wait(created.batch);
+  assert.equal(done.status,'partial');assert.equal(done.completed,1);assert.equal(done.fulfilled,0);assert.equal(done.expectedOutputs,4);assert.equal(done.returnedOutputs,1);assert.equal(done.shortfallOutputs,3);assert.equal(done.items[0].status,'completed');assert.equal(done.items[0].outputs.length,1);
+  assert.equal(done.acceptance.verdict,'partial');assert.deepEqual({expected:done.acceptance.counts.expectedOutputs,returned:done.acceptance.counts.returnedOutputs,delivered:done.acceptance.counts.deliveredOutputs,short:done.acceptance.counts.shortfallOutputs},{expected:4,returned:1,delivered:1,short:3});
+  assert.match(done.acceptance.summary,/预期 4 个结果；1 项任务结束，实际取得 1 个结果。0 项足额交付，1 项数量不足，0 项失败；尚缺 3 个结果/);
+  assert.equal(mock.wires.length,1);assert.equal(done.items[0].attempt,1);assert.equal(done.autoRetries,undefined);
+  assert.equal(done.items[0].outputs[0].sha256,mock.wires[0]?done.items[0].outputs[0].sha256:undefined);
+});
+
+test('an accepted-but-timed-out request is unknown, is not auto-retried, and manual reconciliation keeps the same logical operation id',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'超时先核对不自动重发',tasks:[{id:'slow',tool:'generate_image',title:'慢响应',prompt:'上游已接受但本地超时',references:[1],count:1}]};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),hangAfterAccept:row=>row.sequence===1});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const settings=await fixture.req('/api/desktop/settings');await fixture.req('/api/desktop/settings/canvas-results',{...settings.canvasResults,timeoutSeconds:1},'PUT');
+  const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const failed=await fixture.wait(created.batch);
+  assert.equal(failed.status,'failed');assert.equal(mock.wires.length,1);assert.equal(failed.autoRetries,undefined);assert.equal(failed.items[0].attempt,1);
+  assert.equal(failed.items[0].submission.outcome,'unknown');assert.equal(failed.items[0].submission.state,'unknown');assert.equal(failed.items[0].submission.reason,'DESKTOP_IMAGE_TIMEOUT');assert.match(failed.items[0].error.message,/超时/);assert.equal(failed.acceptance.verdict,'failed');
+  await fixture.req('/api/desktop/settings/canvas-results',{...settings.canvasResults,timeoutSeconds:360},'PUT');
+  await fixture.mutate(created.batch,'retry',{targetId:failed.items[0].targetId,attempt:1});const recovered=await fixture.wait(created.batch);
+  assert.equal(recovered.status,'completed');assert.equal(mock.wires.length,2);assert.equal(mock.wires[0].requestId,mock.wires[1].requestId);assert.equal(recovered.items[0].attempt,1);assert.equal(recovered.items[0].submission.operationId,mock.wires[0].requestId);
+});
+
+test('an uncertain gateway 503 is classified unknown and never automatically resent like an explicit 429 rejection',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'区分不确定网关错误和明确拒绝',tasks:[{id:'gateway',tool:'generate_image',title:'网关错误',prompt:'网关 503',references:[1],count:1},{id:'limited',tool:'generate_image',title:'限流拒绝',prompt:'明确限流 429',references:[1],count:1}]};
+  let limitedRejected=0;
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:row=>row.prompt.startsWith('网关 503')?503:row.prompt.startsWith('明确限流')&&++limitedRejected===1?429:false});
+  const fixture=await serviceFixture(t,{mock,assets:files});const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const done=await fixture.wait(created.batch);
+  const gateway=done.items.find(item=>item.title==='网关错误'),limited=done.items.find(item=>item.title==='限流拒绝');
+  assert.equal(gateway.status,'failed');assert.equal(gateway.submission.outcome,'unknown');assert.equal(gateway.attempt,1);assert.equal(mock.wires.filter(row=>row.prompt.startsWith('网关 503')).length,1);
+  assert.equal(limited.status,'completed');assert.equal(limited.attempt,2);assert.equal(mock.wires.filter(row=>row.prompt.startsWith('明确限流')).length,2);assert.equal(done.autoRetries.length,1);assert.equal(done.autoRetries[0].taskId,limited.taskId);
+  assert.equal(done.status,'partial');assert.equal(done.acceptance.counts.returnedOutputs,1);assert.equal(done.acceptance.counts.failedTasks,1);
+});
+
+test('a persisted reviewing acceptance from a dead instance is reviewed again after restart without regenerating any task',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'验收阶段中断后恢复',tasks:[{id:'only',tool:'generate_image',title:'唯一任务',prompt:'只生成一次',references:[1],count:1}]};
+  let releaseFirst,firstStartedResolve;
+  const firstGate=new Promise(resolve=>{releaseFirst=resolve});
+  const firstStarted=new Promise(resolve=>{firstStartedResolve=resolve});
+  let calls=0;
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),acceptanceReview:async evidence=>{
+    calls++;
+    if(calls===1){firstStartedResolve();return await firstGate;}
+    return {analysis:'新的实例根据原回执重新验收完成。',retryTaskIds:[]};
+  }});
+  const first=await serviceFixture(t,{mock,assets:files});const created=await first.chat();await first.mutate(created.batch,'confirm');
+  await Promise.race([firstStarted,postpone(3000).then(()=>assert.fail('first acceptance never started'))]);
+  const reader=openStore(first.dataDir);assert.equal(reader.read('imageBatch',created.batch.batchProposalId).acceptance.status,'reviewing');
+  const second=await serviceFixture(t,{mock,dataDir:first.dataDir,account:first.binding?undefined:authority()});
+  let recovered;
+  for(let i=0;i<160;i++){recovered=reader.read('imageBatch',created.batch.batchProposalId);if(recovered.acceptance?.status==='ready')break;await postpone(25);}
+  assert.equal(recovered.acceptance.status,'ready',JSON.stringify(recovered.acceptance));assert.equal(recovered.acceptance.verdict,'complete');assert.match(recovered.acceptance.summary,/计划 1 项，预期 1 个结果；1 项任务完成并足额交付/);assert.equal(calls,2);
+  assert.equal(mock.wires.length,1,'restart re-reviews evidence and does not regenerate the finished task');assert.equal(mock.autoRetries,undefined);assert.equal(recovered.autoRetries,undefined);assert.equal(recovered.items.length,1);
+  releaseFirst();await first.service.close();await second.service.close();reader.close();
+});
+
+test('a durable reserved auto-retry survives a crash in the gap before batchAttempt updates, executes once on restart and never repeats',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'重试登记后中断仍能恢复',tasks:[{id:'one',tool:'generate_image',title:'一次恢复',prompt:'只可自动重发一次',references:[1],count:1}]};
+  let firstPoolAttempts=0;
+  const firstMock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),failure:row=>{
+    if(!row.prompt.startsWith('只可自动重发一次'))return false;
+    firstPoolAttempts++;
+    return firstPoolAttempts===1?429:false;
+  }});
+  const first=await serviceFixture(t,{mock:firstMock,assets:files});const created=await first.chat();await first.mutate(created.batch,'confirm');const done=await first.wait(created.batch);
+  assert.equal(done.status,'completed');assert.equal(done.autoRetries.length,1);assert.equal(firstMock.wires.length,2);await first.service.close();
+  const store=openStore(first.dataDir);const taskId=done.items[0].taskId;const task=store.read('task',taskId);const batch=store.read('imageBatch',created.batch.batchProposalId);
+  assert.equal(task.batchAttempt,2);assert.equal(batch.autoRetries[0].state,'started');
+  // Reconstruct the exact interrupted gap: durable recovery reservation exists,
+  // but the task row still has its original attempt and explicit 429 rejection.
+  store.write('task',taskId,{...task,batchAttempt:1,status:'failed',outputs:undefined,upstreamTaskId:undefined,error:{code:'CUSTOM_API_UPSTREAM_429',message:'限流明确拒绝'},submission:{operationId:task.id,state:'rejected',outcome:'rejected',attempt:1,reason:'CUSTOM_API_UPSTREAM_429'}});
+  store.write('imageBatch',batch.id,{...batch,acceptance:undefined,autoRetries:batch.autoRetries.map(entry=>({...entry,state:'reserved',fromAttempt:1,operationId:task.id}))});store.close();
+  firstMock.restore();
+  const secondMock=mockOutbound(t,{decision:()=>{throw Error('unexpected new planning');}});
+  const second=await serviceFixture(t,{mock:secondMock,dataDir:first.dataDir});
+  let recovered;
+  for(let i=0;i<160;i++){const rd=openStore(first.dataDir);recovered=rd.read('task',taskId);rd.close();if(recovered.status==='completed')break;await postpone(25);}
+  assert.equal(recovered.status,'completed');assert.equal(recovered.batchAttempt,2);assert.equal(secondMock.wires.length,1,'only the durable reservation is consumed after restart');
+  assert.equal(secondMock.wires[0].requestId,`${taskId}-attempt-2`);
+  const rd=openStore(first.dataDir);const finalBatch=rd.read('imageBatch',batch.id);rd.close();
+  assert.equal(finalBatch.autoRetries.length,1);assert.notEqual(finalBatch.autoRetries[0].state,'reserved');
+  await postpone(180);assert.equal(secondMock.wires.length,1,'restart recovery is idempotent and cannot resend again');await second.service.close();
+});
+
+test('background monitor completes polling, acceptance and safe recovery with no frontend status poll',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'用户离开后后台也能验收',tasks:[{id:'bg',tool:'generate_image',title:'后台任务',prompt:'后台限流恢复',references:[1],count:1}]};
+  let attempts=0;
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),pause:()=>25,failure:()=>++attempts===1?429:false});
+  const fixture=await serviceFixture(t,{mock,assets:files});const created=await fixture.chat();const started=await fixture.mutate(created.batch,'confirm');
+  assert.match(started.batch.status,/running|partial|queued/);
+  // Deliberately never call status/wait from this point until the raw durable record has converged.
+  let raw;
+  for(let i=0;i<200;i++){const rd=openStore(fixture.dataDir);raw=rd.read('imageBatch',created.batch.batchProposalId);rd.close();if(raw.acceptance?.status==='ready'&&raw.autoRetries?.length)break;await postpone(25);}
+  assert.equal(raw.acceptance.status,'ready');assert.equal(raw.acceptance.verdict,'complete');assert.equal(raw.autoRetries.length,1);assert.equal(mock.wires.length,2);assert.equal(raw.acceptance.counts.returnedOutputs,1);
+  const final=await fixture.status(created.batch);assert.equal(final.status,'completed');assert.equal(final.fulfilled,1);
+});
+
+test('pure receipt facts classify zero delivery as failed and underfilled completions as partial',()=>{
+  const item=(status,count,returned)=>({taskId:`${status}-${returned}`,title:'t',status,count,outputs:Array.from({length:returned},()=> ({}))});
+  assert.equal(programAcceptanceFacts({items:[item('failed',1,0),item('failed',2,0)]}).verdict,'failed');
+  assert.equal(programAcceptanceFacts({items:[item('completed',1,1),item('failed',1,0)]}).verdict,'partial');
+  const short=programAcceptanceFacts({items:[item('completed',4,1)]});assert.equal(short.verdict,'partial');assert.deepEqual(short.counts,{plannedTasks:1,expectedOutputs:4,completedTasks:1,failedTasks:0,returnedOutputs:1,deliveredOutputs:1,fulfilledTasks:0,shortfallTasks:1,shortfallOutputs:3});
+  assert.equal(programAcceptanceFacts({items:[item('completed',4,4)]}).verdict,'complete');
 });

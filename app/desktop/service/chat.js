@@ -109,6 +109,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       }
       if (body.stream===false) return res.json({ok:true,...result});
       if (result.imageClarification || result.imageTerminal || result.workflow) emit({_agentImageState:result.imageClarification ? 'clarification' : 'terminal'});
+      if (result.needsHumanAction) emit({_agentNeedsHumanAction:true});
       if (result.clarification) emit({_agentClarification:result.clarification});
       if (result.batch) emit({_agentBatch:result.batch});
       if (result.workflow) emit({_workflow:result.workflow,_workflowSources:result.sources});

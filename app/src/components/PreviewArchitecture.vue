@@ -304,7 +304,7 @@
           :conversation-title="studioCreationConversation?.title || ''"
           :conversation-history="studioCreationHistory"
           :conversation-busy="chatBusy || projectBusy"
-          :agent-originals="Boolean(homeImageTask?.entries?.length)"
+          :agent-originals="homeNeedsHumanAction && Boolean(homeImageTask?.entries?.length)"
           :inherits-agent-images="inheritsHomeAgentImages"
           :supplement-via-panel="homeClarificationHasSupplement"
           @new-conversation="selectStudioCreationThread('')"
@@ -314,7 +314,7 @@
           @open-settings="showStudioSettings = true"
         >
           <template #agent-image-context="{ hasExplicit, openPicker }">
-            <AgentImageContextBar :task="homeImageTask" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" :clarification="homeAgentClarification" @mode="homeImageChoice.mode = $event" @omit="toggleAgentImageOmit(homeImageChoice,$event)" @clarification-action="applyAgentClarificationAction('home', $event, openPicker)" />
+            <AgentImageContextBar :task="homeNeedsHumanAction ? homeImageTask : null" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" :clarification="homeAgentClarification" @mode="homeImageChoice.mode = $event" @omit="toggleAgentImageOmit(homeImageChoice,$event)" @clarification-action="applyAgentClarificationAction('home', $event, openPicker)" />
           </template>
           <template #conversation>
             <template v-for="message in studioCreationConversation?.messages || []" :key="message.id">
@@ -2019,7 +2019,7 @@
             </div>
           </div>
           <div class="chat-bar agent-workbench-composer" :class="'is-' + assistantComposerMode" @dragover="allowChatImageDrop" @drop="onCanvasChatImageDrop">
-            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasImageTask" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" :clarification="canvasAgentClarification" @mode="canvasImageChoice.mode = $event" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" @clarification-action="applyAgentClarificationAction('canvas', $event)" />
+            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasNeedsHumanAction ? canvasImageTask : null" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" :clarification="canvasAgentClarification" @mode="canvasImageChoice.mode = $event" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" @clarification-action="applyAgentClarificationAction('canvas', $event)" />
             <div v-if="false && workbenchPickList.length" class="agent-workbench-refs" aria-label="已选画布参考图">
               <span class="agent-workbench-refs-label">已选参考</span>
               <div class="agent-workbench-ref-list">
@@ -13087,6 +13087,11 @@ const canvasImageTask = computed(() => priorAgentImageTask(chatMsgs.value,imageS
 }))
 const homeAgentClarification = computed(() => homeImageChoice.mode === 'new' ? null : homeImageTask.value?.clarification || null)
 const canvasAgentClarification = computed(() => canvasImageChoice.mode === 'new' ? null : canvasImageTask.value?.clarification || null)
+// The material rail is an exception surface, not a permanent composer header.
+// Keep prior materials available for automatic inheritance, but only render
+// the tray when the previous reply actually needs a human decision or retry.
+const homeNeedsHumanAction = computed(() => homeImageTask.value?.needsAction === true)
+const canvasNeedsHumanAction = computed(() => canvasImageTask.value?.needsAction === true)
 const stagedClarificationSupplement = reactive({home:null,canvas:null})
 function resetAgentImageChoice(choice) {
   choice.mode = ''
@@ -18226,6 +18231,7 @@ function applyLalangStreamEvent(p, message) {
   if (isDesktopStudio && message.agentImageScope) {
     if (p._agentImageState === 'clarification') message.agentImageClarification = true
     if (p._agentImageState === 'terminal') message.agentImageTerminal = true
+    if (p._agentNeedsHumanAction) message.needsHumanAction = true
     if (p._agentClarification && p._agentClarification.taskId === message.clarificationTaskId) message.agentClarification = p._agentClarification
   }
   const execution = p._execution

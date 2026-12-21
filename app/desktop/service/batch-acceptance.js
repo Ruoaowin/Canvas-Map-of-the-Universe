@@ -1,30 +1,53 @@
-// Evidence-only acceptance of a finished plan. The reviewer receives receipts,
-// never local paths, credentials or raw task payloads. It can recommend only
-// failed task IDs for retry; completed tasks are never eligible for re-execution.
+// Deterministic delivery facts come only from persisted task receipts. A model
+// may add optional analysis or suggest which failed tasks to retry, but it never
+// controls the verdict, counts or summary shown to the user.
+export function programAcceptanceFacts(snapshot) {
+  const tasks = snapshot.items.map(item => {
+    const expected = Math.max(1, Number(item.count) || 1);
+    const returned = Array.isArray(item.outputs) ? item.outputs.length : 0;
+    const completed = item.status === 'completed';
+    const delivered = completed ? Math.min(returned, expected) : 0;
+    return { taskId:item.taskId, title:item.title, status:item.status, expected, returned, delivered,
+      fulfilled:completed && returned >= expected, shortfall:completed ? Math.max(0, expected - returned) : 0 };
+  });
+  const counts = {
+    plannedTasks:tasks.length,
+    expectedOutputs:tasks.reduce((sum,row)=>sum+row.expected,0),
+    completedTasks:tasks.filter(row=>row.status==='completed').length,
+    failedTasks:tasks.filter(row=>['failed','cancelled'].includes(row.status)).length,
+    returnedOutputs:tasks.reduce((sum,row)=>sum+row.returned,0),
+    deliveredOutputs:tasks.reduce((sum,row)=>sum+row.delivered,0),
+    fulfilledTasks:tasks.filter(row=>row.fulfilled).length,
+    shortfallTasks:tasks.filter(row=>row.shortfall>0).length,
+    shortfallOutputs:tasks.reduce((sum,row)=>sum+row.shortfall,0),
+  };
+  const complete = counts.plannedTasks > 0 && counts.completedTasks === counts.plannedTasks && counts.fulfilledTasks === counts.plannedTasks && counts.shortfallOutputs === 0;
+  const verdict = complete ? 'complete' : counts.deliveredOutputs > 0 ? 'partial' : 'failed';
+  const failedTaskIds = tasks.filter(row=>['failed','cancelled'].includes(row.status)).map(row=>row.taskId);
+  const shortfallTaskIds = tasks.filter(row=>row.shortfall>0).map(row=>row.taskId);
+  let summary;
+  if (verdict === 'complete') summary = `已核对真实回执：计划 ${counts.plannedTasks} 项，预期 ${counts.expectedOutputs} 个结果；${counts.completedTasks} 项任务完成并足额交付，实际取得 ${counts.returnedOutputs} 个结果。`;
+  else if (verdict === 'partial') summary = `已核对真实回执：计划 ${counts.plannedTasks} 项，预期 ${counts.expectedOutputs} 个结果；${counts.completedTasks} 项任务结束，实际取得 ${counts.returnedOutputs} 个结果。${counts.fulfilledTasks} 项足额交付，${counts.shortfallTasks} 项数量不足，${counts.failedTasks} 项失败；尚缺 ${counts.shortfallOutputs + tasks.filter(row=>!row.fulfilled&&row.shortfall===0).reduce((sum,row)=>sum+row.expected,0)} 个结果。`;
+  else summary = `已核对真实回执：计划 ${counts.plannedTasks} 项，预期 ${counts.expectedOutputs} 个结果；实际没有取得可交付结果，${counts.failedTasks} 项失败${counts.shortfallTasks ? `，${counts.shortfallTasks} 项结果数量不足` : ''}。`;
+  return { verdict, summary, counts, failedTaskIds, shortfallTaskIds, tasks };
+}
+
 export function createBatchAcceptanceReviewer({ models, upstream }) {
   return async function reviewBatch(batch, snapshot) {
-    const items = snapshot.items.map(item => ({
-      taskId:item.taskId, title:item.title, tool:item.tool, count:item.count || 1,
-      status:item.status, returned:item.outputs?.length || 0,
-      ...(item.error?.message ? { error:String(item.error.message).slice(0,300) } : {}),
-    }));
-    const counts = { planned:snapshot.confirmedTargetCount, completed:snapshot.completed, failed:snapshot.failed, returned:snapshot.items.reduce((sum,item)=>sum+(item.outputs?.length||0),0) };
-    const fallback = { status:'ready', source:'receipts', verdict:snapshot.status, summary:`已核对：计划 ${counts.planned} 项，完成 ${counts.completed} 项，失败 ${counts.failed} 项，共取得 ${counts.returned} 个结果。`, failedTaskIds:snapshot.items.filter(item=>item.status==='failed').map(item=>item.taskId), retryTaskIds:[] };
+    const facts = programAcceptanceFacts(snapshot);
+    const fallback = { status:'ready', source:'program', ...facts, retryTaskIds:[], analysis:'' };
     try {
       const selection = await models.select('agent');
-      const guide = '[BATCH_ACCEPTANCE_REVIEW] 你是交付验收器。根据计划目标与真实任务回执，用简洁自然语言总结实际交付：完成了哪些目标、得到了多少结果、哪些失败或未交付。只能把 status=completed 且 returned>0 的项称为成功；失败或排队不能算完成。不要假设或声称执行了不存在的操作。retryTaskIds 只能包含 status 为 failed 的任务 ID，建议重试确实可能恢复的项；已完成项永不需要重试。不要重新生成已成功项。只输出 JSON：{"verdict":"complete"或"partial"或"failed","summary":"面向用户的验收摘要","failedTaskIds":["..."],"retryTaskIds":["..."]}';
+      const guide = '[BATCH_ACCEPTANCE_REVIEW] 你是交付分析助手，不是计费或完成判定者。下面 facts 由程序从真实回执计算，已经是唯一事实：verdict、任务数、预期/实际/足额结果数、缺口和失败项都不得改写。请仅给出简短的自由分析，帮助用户理解下一步。retryTaskIds 只能建议 facts.failedTaskIds 中确实值得重试的项；已完成但数量不足的短交付项不得重跑原任务，也不要建议重做足额完成项。只输出 JSON：{"analysis":"简短分析","retryTaskIds":["只能来自 failedTaskIds"]}';
       const result = await upstream.agent(selection,[
         {role:'system',content:guide},
-        {role:'user',content:JSON.stringify({goal:batch.goal||'',counts,tasks:items})},
+        {role:'user',content:JSON.stringify({goal:batch.goal||'',facts})},
       ],{signal:AbortSignal.timeout(25_000),tools:[],onEvent:()=>{}});
       const text=String(result.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
       const parsed=JSON.parse(text);
-      if (!parsed || !['complete','partial','failed'].includes(parsed.verdict) || typeof parsed.summary!=='string' || !parsed.summary.trim()) return fallback;
-      const failed=new Set(items.filter(item=>item.status==='failed').map(item=>item.taskId));
-      const suggested=Array.isArray(parsed.retryTaskIds)?parsed.retryTaskIds.filter(id=>failed.has(id)):[];
-      // A reviewer cannot upgrade real incomplete receipts to complete.
-      const verdict=snapshot.status==='completed'?'completed':snapshot.status;
-      return {status:'ready',source:'agent',verdict:verdict==='completed'?'complete':parsed.verdict==='failed'?'failed':'partial',summary:parsed.summary.trim().slice(0,1200),failedTaskIds:[...failed],retryTaskIds:[...new Set(suggested)]};
+      const failed=new Set(facts.failedTaskIds);
+      const suggested=Array.isArray(parsed?.retryTaskIds)?parsed.retryTaskIds.filter(id=>failed.has(id)):[];
+      return { ...fallback, source:parsed?.analysis || suggested.length?'program+agent':'program', analysis:typeof parsed?.analysis==='string'?parsed.analysis.trim().slice(0,800):'', retryTaskIds:[...new Set(suggested)] };
     } catch {
       return fallback;
     }

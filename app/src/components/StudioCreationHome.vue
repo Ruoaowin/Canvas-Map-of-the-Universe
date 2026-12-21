@@ -39,7 +39,7 @@
           <slot v-if="currentMode === 'agent' && activeDraft.params.useHistory" name="agent-image-context" :has-explicit="imageFileCount > 0" :open-picker="openFilePicker" />
           <div class="ch-composer-head" :class="{ 'is-attached': hideAttachTrigger || files.length > 0, 'is-quiet': quietHead }">
             <!-- Keep native Space activation ahead of the window-level canvas shortcut on the home page. -->
-            <div class="ch-attach-wrap" @keyup.space="!conversationTitle && $event.stopPropagation()">
+            <div v-if="!conversationTitle" class="ch-attach-wrap" @keyup.space="$event.stopPropagation()">
               <button
                 v-if="attachmentsEnabled && !hideAttachTrigger"
                 type="button"
@@ -179,6 +179,31 @@
               </ul>
             </div>
 
+            <div v-if="conversationTitle && attachmentsEnabled" class="ch-attach-compact-wrap">
+              <button
+                type="button"
+                ref="compactAttachTrigger"
+                class="ch-icon ch-attach-compact"
+                data-ch="attach"
+                :aria-label="`添加附件 · 支持 ${acceptLabel}`"
+                :title="`添加附件 · 支持 ${acceptLabel}`"
+                aria-haspopup="menu"
+                :aria-expanded="attachMenuOpen"
+                @click="toggleAttachMenu"
+                @keydown.down.prevent="openAttachMenu(0)"
+                @keydown.up.prevent="openAttachMenu(-1)"
+              ><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg></button>
+              <div v-if="attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
+                <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
+                  <span><strong>本地上传</strong><small>支持 {{ acceptLabel }}，最多 5 个</small></span>
+                </button>
+                <button type="button" role="menuitem" data-ch="attach-library" @click="chooseLibraryAssets">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4" width="13" height="12" rx="2" /><path d="m4.5 13 3.2-3.4 2.4 2.3 1.9-1.8 3.5 3.1M7.8 7.6h.01" /></svg>
+                  <span><strong>从资产库选择</strong><small>复用已有素材，免重复上传</small></span>
+                </button>
+              </div>
+            </div>
             <button type="button" class="ch-icon" data-ch="parameters" :aria-label="`${activeMode.label}参数`" title="参数" :aria-expanded="paramsOpen" aria-controls="studio-creation-parameters" @click="paramsOpen = !paramsOpen">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#wc-icon-sliders" /></svg>
             </button>
@@ -532,7 +557,7 @@ const fileInput = ref(null)
 const previewDialog = ref(null)
 const previewFile = ref(null)
 const attachMenuOpen = ref(false)
-const attachTrigger = ref(null), supplementTrigger = ref(null), attachMenu = ref(null)
+const attachTrigger = ref(null), compactAttachTrigger = ref(null), supplementTrigger = ref(null), attachMenu = ref(null)
 const assetPickerOpen = ref(false)
 const thumbFailures = reactive(new Set())
 const localPreviewUrls = new Map()
@@ -599,8 +624,8 @@ const submitLabel = computed(() => SUBMIT_LABELS[currentMode.value] || SUBMIT_LA
 const attachmentsEnabled = computed(() => currentMode.value !== 'audio')
 const hideAttachTrigger = computed(() => attachmentsEnabled.value && (files.value.length > 0 || props.agentOriginals === true))
 const showAgentContext = computed(() => props.agentOriginals === true && currentMode.value === 'agent' && activeDraft.value.params.useHistory === true)
-const showSupplementChip = computed(() => attachmentsEnabled.value && hideAttachTrigger.value && props.supplementViaPanel !== true)
-const quietHead = computed(() => Boolean(props.conversationTitle) && hideAttachTrigger.value && files.value.length === 0 && !showSupplementChip.value)
+const showSupplementChip = computed(() => attachmentsEnabled.value && hideAttachTrigger.value && props.supplementViaPanel !== true && !props.conversationTitle)
+const quietHead = computed(() => Boolean(props.conversationTitle) && files.value.length === 0 && !showSupplementChip.value)
 const characterCount = computed(() => activeDraft.value.text.length)
 const remainingCharacters = computed(() => activeMode.value.limit - characterCount.value)
 const lengthHint = computed(() => characterCount.value >= activeMode.value.limit * 0.8)
@@ -966,7 +991,7 @@ function openFilePicker() {
   fileInput.value?.click()
 }
 function focusAttachTrigger() {
-  nextTick(() => (attachTrigger.value || supplementTrigger.value)?.focus({ preventScroll: true }))
+  nextTick(() => (attachTrigger.value || compactAttachTrigger.value || supplementTrigger.value)?.focus({ preventScroll: true }))
 }
 function openAttachMenu(index) {
   if (busy.value || !attachmentsEnabled.value) return
@@ -1373,7 +1398,7 @@ let themeObserver = null
 let greetingTimer = null
 function onDocumentPointerDown(event) {
   if (modelMenuOpen.value && !event.target?.closest?.('.ch-model')) closeModelMenu()
-  if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap, .ch-file-add')) attachMenuOpen.value = false
+  if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap, .ch-attach-compact-wrap, .ch-file-add')) attachMenuOpen.value = false
 }
 onMounted(() => {
   restoreDrafts()
@@ -1589,6 +1614,17 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-attach-menu > button > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .ch-attach-menu strong { font-size: 12.5px; font-weight: 600; }
 .ch-attach-menu small { font-size: 11px; color: var(--ch-muted); }
+/* Home keeps the large tilted "+" card; chat tucks the same entry into the toolbar. */
+.ch-attach-compact-wrap { position: relative; flex: none; }
+.ch-attach-compact { color: var(--ch-text); }
+.ch-attach-compact[aria-expanded='true'] { background: var(--ch-selected); color: var(--ch-text); }
+.ch-attach-compact-wrap .ch-attach-menu {
+  left: auto;
+  right: 0;
+  top: auto;
+  bottom: calc(100% + 8px);
+  width: min(248px, calc(100vw - var(--ch-dock) - 36px));
+}
 
 .ch-home:not(.is-conversation) .ch-composer-head { min-height: 0; }
 /* Keep the menu outside the button's clipping boundary and in the foreground. */

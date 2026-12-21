@@ -102,7 +102,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return row;
   };
   const update = (task, fields) => store.write('task', task.id, { ...task, ...fields, updatedAt: Date.now() });
-  const view = task => ({ id: task.id, taskId: task.id, ownerUserId: 'desktop', kind: task.kind, feature: task.feature, status: task.status, prompt: task.prompt, parameters: task.parameters, source: task.selection.source, model: task.selection.model?.label || task.selection.modelId, modelId: task.selection.modelId, progress: task.progress || 0, outputs: task.outputs || [], error: task.error, pollError: task.pollError });
+  const view = task => ({ id: task.id, taskId: task.id, ownerUserId: 'desktop', kind: task.kind, feature: task.feature, status: task.status, prompt: task.prompt, parameters: task.parameters, source: task.selection.source, model: task.selection.model?.label || task.selection.modelId, modelId: task.selection.modelId, progress: task.progress || 0, outputs: task.outputs || [], error: task.error, pollError: task.pollError, submission: task.submission || null });
   async function account() {
     const status = await platform?.status?.();
     return status?.connected ? status.account?.id || '' : '';
@@ -110,7 +110,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   for (const row of store.list('task')) {
     if (row.status === 'submitting' && !row.upstreamTaskId) {
       if (row.selection.source === 'platform' && row.kind === 'image' && row.entry === 'image' && !['masked-edit', 'image-compose'].includes(row.feature)) update(row, { status: 'processing', upstreamTaskId: taskRequestId(row) });
-      else update(row, { status: 'failed', error: { code: 'DESKTOP_SUBMISSION_UNKNOWN', message: '上一次提交中断，上游状态未知。请先核对上游记录。' } });
+      else update(row, { status: 'failed', error: { code: 'DESKTOP_SUBMISSION_UNKNOWN', message: '上一次提交中断，上游状态未知。请先核对上游记录。' }, submission:{ ...(row.submission||{}), outcome:'unknown', state:'unknown', reason:'process_interrupted', updatedAt:Date.now() } });
     }
     if (row.counted) queueUsage(row.id);
   }
@@ -204,6 +204,14 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const task = requireTask(id);
     guardBatch(task, batchProposalId, assertCurrent);
     if (task.status !== 'failed' || task.batchAttempt !== attempt) return task;
+    if (task.submission?.outcome === 'unknown') {
+      if (task.upstreamTaskId) return task;
+      // Manual reconciliation reuses the same logical operation and provider
+      // idempotency key. Only an explicit human retry can leave an unknown state.
+      update(task, { status:'confirmation_required', error:undefined, pollError:undefined, progress:0,
+        submission:{ ...task.submission, state:'reconciling', updatedAt:Date.now() } });
+      return confirm(id, true, { waitForImageSlot:true, batchProposalId, assertCurrent });
+    }
     // Keep route, sources and storage identity. Change only the upstream deduplication key.
     update(task, { status: 'confirmation_required', batchAttempt: attempt + 1, error: undefined, upstreamTaskId: undefined, pollError: undefined, progress: 0 });
     return confirm(id, true, { waitForImageSlot: true, batchProposalId, assertCurrent });
@@ -334,7 +342,9 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const current = requireTask(task.id);
     if (!active.has(current.status) || stopping) return current;
     task.assertCurrent?.();
-    const fields = { status: result.status, progress: result.progress || 0, upstreamTaskId: result.upstreamTaskId || current.upstreamTaskId, pollError: undefined };
+    const accepted=result.status==='processing';
+    const fields = { status: result.status, progress: result.progress || 0, upstreamTaskId: result.upstreamTaskId || current.upstreamTaskId, pollError: undefined,
+      submission:{ ...(current.submission||{operationId:taskRequestId(current)}), state:result.status==='completed'?'completed':accepted?'accepted':result.status, outcome:result.status==='completed'?'completed':accepted?'accepted':'failed_after_accept', updatedAt:Date.now() } };
     if (result.status !== 'completed') return update(current, fields);
     const inputs = result.outputs || result.urls || [];
     if (!inputs.length) throw desktopError('上游未返回可保存的文件', 'DESKTOP_OUTPUT_EMPTY', 502);
@@ -406,12 +416,31 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return update(current, { ...fields, status: 'completed', progress: 100, outputs });
   }
   const errorFields = error => ({ code: error?.code || 'DESKTOP_GENERATION_FAILED', message: error?.status || error?.httpStatus ? error.message : '处理生成任务失败，请检查模型和参数' });
+  function submissionOutcome(task,error) {
+    const state=task.submission?.state, code=error?.code || '';
+    // The HTTP response itself is authoritative for an explicit rejection.
+    if (state==='http_error' && /^CUSTOM_API_UPSTREAM_\d+$/.test(code)) {
+      const status=Number(code.slice('CUSTOM_API_UPSTREAM_'.length));
+      if ([408,500,502,503,504,520,521,522,523,524,529].includes(status)) return 'unknown';
+      return 'rejected';
+    }
+    if (state==='http_ok') return 'unknown';
+    if (/^CUSTOM_API_UPSTREAM_\d+$/.test(code)) return 'unknown';
+    if (state==='sent' || state==='reconciling') return 'unknown';
+    if (task.selection.source==='platform') return 'unknown';
+    return 'pre_submit';
+  }
   function launch(task) {
     const controller = new AbortController();
     controllers.set(task.id, controller);
+    const reportSubmission=patch=>{
+      const current=requireTask(task.id);
+      if (!active.has(current.status)) return;
+      update(current,{ submission:{ ...(current.submission||{operationId:taskRequestId(current)}), ...patch, updatedAt:Date.now() } });
+    };
     const running = (async () => {
       try {
-        const result = await (task.selection.source === 'platform' ? platformGenerate(task, controller.signal) : upstream.generate(task, controller.signal));
+        const result = await (task.selection.source === 'platform' ? platformGenerate(task, controller.signal) : upstream.generate({ ...task, onSubmission:reportSubmission }, controller.signal));
         return await applyResult(task, result, controller.signal);
       } catch (error) {
         const current = requireTask(task.id);
@@ -419,7 +448,12 @@ export function createTaskService({ store, assets, models, upstream, platform, r
         const fields = errorFields(error);
         const prefs = task.imagePreferences?.referenceImages;
         if (prefs && ['CUSTOM_API_UPSTREAM_413', 'DESKTOP_PLATFORM_413'].includes(fields.code)) fields.message = referenceSizeMessage(prefs);
-        return update(current, { status: 'failed', error: fields });
+        const outcome=submissionOutcome(current,error);
+        if (outcome==='unknown' && current.upstreamTaskId) {
+          // An already accepted asynchronous operation is polled, never sent again.
+          return update(current, { status:'processing', pollError:fields.message, submission:{ ...(current.submission||{}),state:'accepted',outcome:'accepted',updatedAt:Date.now() } });
+        }
+        return update(current, { status: 'failed', error: fields, submission:{ ...(current.submission||{operationId:taskRequestId(current)}), state:outcome==='unknown'?'unknown':outcome, outcome, reason:fields.code, updatedAt:Date.now() } });
       } finally { submissions.delete(task.id); controllers.delete(task.id); }
     })();
     submissions.set(task.id, running);
@@ -458,7 +492,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       imageAdmission.set(id, admission);
       return admission;
     }
-    const submitted = { status: 'submitting', counted: true };
+    const submitted = { status: 'submitting', counted: true, submission:{ operationId:taskRequestId(task), state:'pending', outcome:'pending', attempt:task.batchAttempt||1, updatedAt:Date.now() } };
     if (task.kind === 'image') {
       const { formats, timeoutSeconds, transport } = resultPreferences();
       submitted.imagePreferences = task.batchAttempt > 1 && task.imagePreferences ? task.imagePreferences : { timeoutSeconds, ...(task.canvasResult ? { formats, transport } : {}) };
@@ -475,7 +509,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       submitted.parameters = parameters;
     }
     const row = update(task, submitted);
-    queueUsage(row.id);
+    if (!task.counted) queueUsage(row.id);
     const promise = launch({ ...row, assertAttachmentAccount, assertCurrent });
     return wait ? promise : row;
   }
@@ -505,7 +539,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
         const current = requireTask(id);
         if (stopping || !active.has(current.status)) return current;
         const terminal = ['CUSTOM_API_GENERATION_FAILED', 'DESKTOP_VIDEO_FAILED', 'DESKTOP_VIDEO_ID', 'DESKTOP_PLATFORM_GENERATION', 'DESKTOP_AGENT_ACCOUNT_CHANGED', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE'].includes(error?.code);
-        return terminal ? update(current, { status: 'failed', error: errorFields(error) }) : update(current, { pollError: errorFields(error).message });
+        return terminal ? update(current, { status: 'failed', error: errorFields(error), submission:{ ...(current.submission||{}), state:'failed', outcome:'failed_after_accept', reason:error?.code, updatedAt:Date.now() } }) : update(current, { pollError: errorFields(error).message });
       } finally { polls.delete(id); controllers.delete(id); }
     })();
     polls.set(id, pending);

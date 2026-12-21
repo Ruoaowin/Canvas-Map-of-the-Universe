@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay, setImmediate as nextTurn } from 'node:timers/promises';
 import { desktopError } from './store.js';
 import { taskRequestId } from './tasks.js';
+import { programAcceptanceFacts } from './batch-acceptance.js';
 
 const id = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 const fail = (message, code = 'DESKTOP_BATCH_SCOPE', status = 409) => desktopError(message, code, status);
@@ -9,16 +10,24 @@ const category = 'imageBatch';
 const scopeKey = scope => JSON.stringify([scope.account, scope.project, scope.session, scope.thread]);
 const active = new Set(['submitting', 'processing']);
 const inFlight = new Set(['queued', 'submitting', 'processing']);
-const autoRetryCodes = new Set([
-  'CUSTOM_API_CONNECTION_FAILED','DESKTOP_UPSTREAM_CONNECTION','EAI_AGAIN','ENOTFOUND','ECONNRESET','ETIMEDOUT',
-  'CUSTOM_API_UPSTREAM_408','CUSTOM_API_UPSTREAM_429','CUSTOM_API_UPSTREAM_500','CUSTOM_API_UPSTREAM_502','CUSTOM_API_UPSTREAM_503','CUSTOM_API_UPSTREAM_504','CUSTOM_API_UPSTREAM_529',
-]);
+// Only an explicit rate-limit rejection is retryable without querying. Timeouts,
+// resets, malformed successes and uncertain gateway errors are outcomes unknown.
+const retryableRejectedCodes = new Set(['CUSTOM_API_UPSTREAM_429']);
+const REVIEW_TIMEOUT_MS = 30_000;
+const MONITOR_INTERVAL_MS = 80;
+export function autoRetryEligible(task) {
+  return task?.status === 'failed' && task.batchAttempt === 1 && !task.outputs?.length && !task.upstreamTaskId
+    && task.submission?.outcome === 'rejected' && retryableRejectedCodes.has(task.error?.code);
+}
 
 export function createImageBatchService({ store, tasks, resolveAccount, reviewCompletion }) {
-  // Account guards are live closures. Persist only immutable scope metadata.
   const running = new Map();
   const reviews = new Map();
   const guards = new Map();
+  const refreshing = new Map();
+  const monitors = new Map();
+  const monitorTimers = new Map();
+  let stopping = false;
   const authorize = async account => {
     const principal = await resolveAccount();
     if (typeof principal?.account !== 'string' || typeof principal.assertCurrent !== 'function') throw fail('请先核验当前账号', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE');
@@ -30,8 +39,6 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     if (!id(scope?.project) || !id(scope?.session) || ![undefined, ''].includes(scope?.thread) && (!id(scope.thread) || scope.thread !== scope.session)) throw fail('批次会话不完整');
     return { project: scope.project, session: scope.session, thread: scope.thread || '' };
   }
-  // A turn identifies which accepted proposal is still eligible for confirmation.
-  // A newer user turn rotates the revision. Runtime concurrency lives below this layer.
   function startTurn(context, taskId, principal) {
     if (taskId !== null && !id(taskId)) throw fail('任务计划缺少已核验的会话来源');
     const scope = { ...validateScope(context), account: principal.account };
@@ -57,21 +64,28 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
       const status = expired ? 'expired' : batch.confirmed && task?.status === 'confirmation_required' ? 'queued' : task?.status || 'failed';
       const receipt = task ? tasks.view(task) : {};
       const progress = Math.max(0, Math.min(100, Number(receipt.progress) || 0));
+      const expected = Math.max(1, Number(target.count) || 1);
       return { targetId, taskId, ...target, status, progress: status === 'completed' ? 100 : progress,
         attempt: task?.batchAttempt || 1, requestId: task ? taskRequestId(task) : taskId,
-        outputs: receipt.outputs || [], error: receipt.error, model: receipt.model };
+        expectedOutputs: expected, returnedOutputs: receipt.outputs?.length || 0, outputs: receipt.outputs || [], error: receipt.error, pollError: receipt.pollError, submission: receipt.submission || null, model: receipt.model };
     });
     const completed = items.filter(item => item.status === 'completed').length;
     const failed = items.filter(item => item.status === 'failed' || item.status === 'cancelled').length;
+    const expectedOutputs = items.reduce((sum,item)=>sum+item.expectedOutputs,0);
+    const returnedOutputs = items.reduce((sum,item)=>sum+item.returnedOutputs,0);
+    const fulfilled = items.filter(item=>item.status==='completed' && item.returnedOutputs>=item.expectedOutputs).length;
+    const shortfallOutputs = items.filter(item=>item.status==='completed').reduce((sum,item)=>sum+Math.max(0,item.expectedOutputs-item.returnedOutputs),0);
     const progressing = items.some(item => inFlight.has(item.status));
-    const status = expired ? 'expired' : !batch.confirmed ? 'confirmation_required' : progressing ? 'running' : completed === items.length ? 'completed' : completed || failed < items.length ? 'partial' : 'failed';
+    const status = expired ? 'expired' : !batch.confirmed ? 'confirmation_required' : progressing ? 'running'
+      : completed === items.length && fulfilled === items.length ? 'completed' : deliveredOutputs(items) > 0 || completed > 0 ? 'partial' : 'failed';
     return { batchProposalId: batch.id, goal: batch.goal || '', version: batch.version || 2, scope: { project: batch.scope.project, session: batch.scope.session, thread: batch.scope.thread },
-      requestedCount: items.length, confirmedTargetCount: items.length, completed, failed, status,
+      requestedCount: items.length, confirmedTargetCount: items.length, completed, failed, fulfilled, expectedOutputs, returnedOutputs, shortfallOutputs, status,
       progress: items.length ? Math.round(items.reduce((sum, item) => sum + item.progress, 0) / items.length) : 0, items,
       ...(batch.acceptance ? { acceptance:batch.acceptance } : {}),
       ...(batch.autoRetries?.length ? { autoRetries:batch.autoRetries } : {}),
       ...(tasks.runtimeInfo ? { concurrency: tasks.runtimeInfo() } : {}) };
   };
+  function deliveredOutputs(items) { return items.reduce((sum,item)=>sum+(item.status==='completed'?Math.min(item.expectedOutputs,item.returnedOutputs):0),0); }
   async function prepare(turn, plan, signal) {
     current(turn);
     if (!plan.rows.length) throw fail('没有可执行的任务目标', 'DESKTOP_TASK_PLAN_INVALID', 400);
@@ -115,6 +129,20 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     principal.assertCurrent();
     return principal;
   }
+  function reconcileRetryLog(batch) {
+    if (!Array.isArray(batch.autoRetries) || !batch.autoRetries.length) return batch;
+    let changed=false;
+    const autoRetries=batch.autoRetries.map(entry=>{
+      if (entry.state && entry.state !== 'reserved') return entry;
+      const task=tasks.get(entry.taskId);
+      if (!task || task.batchAttempt>entry.fromAttempt) {
+        changed=true;
+        return { ...entry, state:task?.batchAttempt>entry.fromAttempt ? 'started' : 'abandoned', reconciledAt:Date.now() };
+      }
+      return entry;
+    });
+    return changed ? store.write(category,batch.id,{ ...batch, autoRetries }) : batch;
+  }
   function launch(item, batch, principal, retryAttempt) {
     const { taskId } = item;
     guards.set(taskId, principal);
@@ -132,12 +160,14 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
         tasks.bindDependencyOutputs(taskId, outputs);
         principal.assertCurrent();
       }
-      return retryAttempt
-        ? tasks.retryBatchImage(taskId, batch.id, retryAttempt, principal.assertCurrent)
-        : tasks.confirm(taskId, true, { waitForImageSlot:true, batchProposalId:batch.id, assertCurrent:principal.assertCurrent });
+      if (!retryAttempt) return tasks.confirm(taskId, true, { waitForImageSlot:true, batchProposalId:batch.id, assertCurrent:principal.assertCurrent });
+      const result=await tasks.retryBatchImage(taskId, batch.id, retryAttempt, principal.assertCurrent);
+      reconcileRetryLog(get(batch.id));
+      return result;
     })().catch(error => tasks.failBatchAdmission(taskId, batch.id, error)).finally(() => {
       running.delete(taskId);
       if (tasks.get(taskId)?.status !== 'processing') guards.delete(taskId);
+      try { reconcileRetryLog(get(batch.id)); } catch { /* Batch may be gone during shutdown. */ }
     });
     running.set(taskId, job);
     return job;
@@ -168,11 +198,90 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     for (const item of items) visit(item);
     return result;
   }
+  function startReview(currentBatch,snapshot) {
+    if (reviews.has(currentBatch.id)) return reviews.get(currentBatch.id);
+    const runId=randomUUID(), startedAt=Date.now();
+    store.write(category,currentBatch.id,{ ...get(currentBatch.id), acceptance:{ status:'reviewing', startedAt, runId } });
+    let pending;
+    pending=(async()=>{
+      let result;
+      try { result=await reviewCompletion(currentBatch,snapshot); }
+      catch { result={ status:'ready',source:'program',...programAcceptanceFacts(snapshot),retryTaskIds:[],analysis:'' }; }
+      const latest=get(currentBatch.id);
+      // A retry or a recovered review invalidates this run's right to publish.
+      if (latest.acceptance?.runId!==runId) return;
+      store.write(category,currentBatch.id,{ ...latest, acceptance:{ ...result, status:'ready', startedAt, reviewedAt:Date.now() } });
+    })().finally(()=>{ if (reviews.get(currentBatch.id)===pending) reviews.delete(currentBatch.id); });
+    reviews.set(currentBatch.id,pending);
+    return pending;
+  }
+  function scheduleRecovery(reviewed,principal) {
+    if (!reviewed.acceptance || reviewed.acceptance.status!=='ready') return false;
+    const already=new Set((reviewed.autoRetries||[]).map(entry=>entry.taskId));
+    const eligible=reviewed.items.filter(item=>!already.has(item.taskId)&&autoRetryEligible(tasks.get(item.taskId)));
+    if (!eligible.length) return false;
+    const reservations=eligible.map(item=>{
+      const task=tasks.get(item.taskId);
+      return { taskId:item.taskId, fromAttempt:task.batchAttempt, operationId:taskRequestId(task), state:'reserved', at:Date.now() };
+    });
+    store.write(category,reviewed.id,{ ...reviewed, acceptance:undefined, autoRetries:[...(reviewed.autoRetries||[]),...reservations] });
+    for(const entry of reservations) launch(reviewed.items.find(item=>item.taskId===entry.taskId),get(reviewed.id),principal,entry.fromAttempt);
+    return true;
+  }
+  async function refresh(batchProposalId,principal,{waitReview=false}={}) {
+    if (refreshing.has(batchProposalId)) return refreshing.get(batchProposalId);
+    const pending=(async()=>{
+      let batch=get(batchProposalId);
+      if(batch.confirmed) await Promise.all(batch.items.map(async item=>{
+        const task=tasks.get(item.taskId);
+        if(task?.status!=='processing') return;
+        const fence=guards.get(item.taskId)||principal;
+        try { fence.assertCurrent(); await tasks.status(item.taskId,{ batchProposalId, assertCurrent:fence.assertCurrent }); }
+        catch(error) { tasks.failBatchAdmission(item.taskId,batch.id,error); }
+        finally { if(tasks.get(item.taskId)?.status!=='processing') guards.delete(item.taskId); }
+      }));
+      principal.assertCurrent();
+      let current=reconcileRetryLog(get(batchProposalId));
+      let snapshot=view(current);
+      if(reviewCompletion && ['completed','partial','failed'].includes(snapshot.status)){
+        const acc=current.acceptance;
+        const timedOut=acc?.status==='reviewing' && Date.now()-Number(acc.startedAt||0)>=REVIEW_TIMEOUT_MS;
+        const orphaned=acc?.status==='reviewing' && !reviews.has(current.id);
+        if(!acc || orphaned || timedOut){
+          if(timedOut && reviews.has(current.id)) reviews.delete(current.id);
+          startReview(current,snapshot);
+        }
+        if(waitReview && reviews.has(current.id)) await reviews.get(current.id);
+      }
+      current=reconcileRetryLog(get(batchProposalId));
+      scheduleRecovery(current,principal);
+      return view(get(batchProposalId));
+    })().finally(()=>{ if(refreshing.get(batchProposalId)===pending) refreshing.delete(batchProposalId); });
+    refreshing.set(batchProposalId,pending);
+    return pending;
+  }
+  function monitor(batchProposalId,principal) {
+    if (stopping || monitors.has(batchProposalId)) return;
+    const work=(async()=>{
+      while(!stopping){
+        let snapshot;
+        try { snapshot=await refresh(batchProposalId,principal,{waitReview:false}); }
+        catch(error) { if(error?.code==='DESKTOP_AGENT_ACCOUNT_CHANGED'||error?.code==='DESKTOP_AGENT_ACCOUNT_UNAVAILABLE') break; if(!get(batchProposalId)) break; }
+        if(snapshot && snapshot.status!=='running' && !reviews.has(batchProposalId)) break;
+        await new Promise(resolve=>{
+          const done=()=>{ monitorTimers.delete(batchProposalId); resolve(); };
+          const timer=setTimeout(done,MONITOR_INTERVAL_MS);
+          monitorTimers.set(batchProposalId,{timer,done});
+        });
+      }
+    })().finally(()=>monitors.delete(batchProposalId));
+    monitors.set(batchProposalId,work);
+  }
   async function confirm(batchProposalId, scope) {
     const principal = await scoped(batchProposalId, scope);
     principal.assertCurrent();
     const batch = get(batchProposalId);
-    if (batch.confirmed) return view(batch);
+    if (batch.confirmed) { monitor(batch.id,principal); return view(batch); }
     const validate = () => {
       const latest = store.read('imageBatchRevision', batch.key);
       if (latest?.revision !== batch.revision || latest.batchProposalId !== batch.id) throw fail('这张计划确认卡已过期', 'DESKTOP_BATCH_STALE');
@@ -184,55 +293,13 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     validate();
     const confirmed = store.write(category, batch.id, { ...batch, confirmed: true, confirmedAt: Date.now() });
     for (const item of dependencyOrder(confirmed.items)) launch(item, confirmed, principal);
+    monitor(confirmed.id,principal);
     return view(confirmed);
   }
   async function status(batchProposalId, scope) {
-    const principal = await scoped(batchProposalId, scope);
-    const batch = get(batchProposalId);
-    if (batch.confirmed) await Promise.all(batch.items.map(async item => {
-      const task = tasks.get(item.taskId);
-      if (task?.status !== 'processing') return;
-      const fence = guards.get(item.taskId) || principal;
-      try {
-        fence.assertCurrent();
-        await tasks.status(item.taskId, { batchProposalId, assertCurrent:fence.assertCurrent });
-      } catch (error) { tasks.failBatchAdmission(item.taskId, batch.id, error); }
-      finally { if (tasks.get(item.taskId)?.status !== 'processing') guards.delete(item.taskId); }
-    }));
-    principal.assertCurrent();
-    const current = get(batchProposalId);
-    const snapshot = view(current);
-    if (reviewCompletion && !current.acceptance && ['completed','partial','failed'].includes(snapshot.status)) {
-      if (!reviews.has(current.id)) {
-        const pending = (async () => {
-          store.write(category,current.id,{ ...get(current.id), acceptance:{status:'reviewing',startedAt:Date.now()} });
-          let result;
-          try { result = await reviewCompletion(current,snapshot); }
-          catch { result = { status:'ready',source:'receipts',summary:`计划共 ${snapshot.confirmedTargetCount} 项，完成 ${snapshot.completed} 项，失败 ${snapshot.failed} 项。`,failedTaskIds:snapshot.items.filter(item=>item.status==='failed').map(item=>item.taskId),retryTaskIds:[] }; }
-          store.write(category,current.id,{ ...get(current.id), acceptance:{ ...result, reviewedAt:Date.now() } });
-        })().finally(()=>reviews.delete(current.id));
-        reviews.set(current.id,pending);
-      }
-      await reviews.get(current.id);
-    }
-    const reviewed=get(batchProposalId);
-    if (reviewed.acceptance?.status==='ready' && Array.isArray(reviewed.acceptance.retryTaskIds)) {
-      // One automatic recovery attempt only for reviewer-selected failures that
-      // never produced a result or an accepted upstream job. Completed items
-      // are never eligible; ambiguous/paid outcomes stay for explicit retry.
-      const eligible=reviewed.acceptance.retryTaskIds.map(id=>reviewed.items.find(item=>item.taskId===id)).filter(item=>{
-        if(!item)return false;
-        const task=tasks.get(item.taskId);
-        return task?.status==='failed' && task.batchAttempt===1 && !task.outputs?.length && !task.upstreamTaskId && autoRetryCodes.has(task.error?.code);
-      });
-      if (eligible.length) {
-        const retryLog=[...(reviewed.autoRetries||[]),...eligible.map(item=>({taskId:item.taskId,fromAttempt:1,at:Date.now()}))];
-        store.write(category,reviewed.id,{ ...reviewed, acceptance:undefined, autoRetries:retryLog });
-        for(const item of eligible) launch(item,get(reviewed.id),principal,1);
-        return view(get(batchProposalId));
-      }
-    }
-    return view(reviewed);
+    const principal=await scoped(batchProposalId,scope);
+    monitor(batchProposalId,principal);
+    return refresh(batchProposalId,principal,{waitReview:true});
   }
   async function retry(batchProposalId, scope, targetId, attempt) {
     const principal = await scoped(batchProposalId, scope);
@@ -250,18 +317,39 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     store.write(category,batch.id,{ ...get(batch.id), acceptance:undefined });
     await tasks.verifyBatchSources([item.taskId], principal.assertCurrent);
     if (!currentFailure()) return view(batch);
-    launch(item, batch, principal, attempt);
-    // A dependent retry first resolves prerequisite asset records. Return the
-    // accepted state (or immediate rejection) rather than the stale failed row.
+    launch(item, get(batchIdOr(batch)), principal, attempt);
+    monitor(batch.id,principal);
     await nextTurn();
     return view(get(batchProposalId));
   }
-  // Never auto-resubmit an uncertain paid request after restart. Successful
-  // items stay complete; anything unsubmitted is individually retryable.
+  const batchIdOr=batch=>batch.id;
   for (const batch of store.list(category).filter(row => row.confirmed)) for (const item of batch.items) {
     const status = tasks.get(item.taskId)?.status;
     if (status === 'confirmation_required') tasks.failBatchAdmission(item.taskId, batch.id, fail('上次任务未提交，请核对后逐项重试', 'DESKTOP_BATCH_INTERRUPTED'));
   }
-  return { authorize, startTurn, stage, confirm, status, retry, hasWork: () => running.size > 0 || reviews.size > 0,
-    close: () => Promise.allSettled([...running.values(),...reviews.values()]) };
+  // Resume durable recovery without any renderer polling. Persisted reviewing
+  // runs from an old process are orphans and are reviewed again, never re-executed.
+  for (const initial of store.list(category).filter(row => row.confirmed)) {
+    reconcileRetryLog(initial);
+    void (async()=>{
+      try {
+        const principal=await authorize();
+        const batch=get(initial.id);
+        for(const entry of batch.autoRetries||[]){
+          if(entry.state!=='reserved') continue;
+          const task=tasks.get(entry.taskId);
+          if(autoRetryEligible(task) && task.batchAttempt===entry.fromAttempt) launch(batch.items.find(item=>item.taskId===entry.taskId),batch,principal,entry.fromAttempt);
+        }
+        const snapshot=view(get(batch.id));
+        if(snapshot.status==='running'||!snapshot.acceptance||snapshot.acceptance.status==='reviewing') monitor(batch.id,principal);
+      } catch { /* Account unavailable: keep durable batch untouched for later access. */ }
+    })();
+  }
+  return { authorize, startTurn, stage, confirm, status, retry, hasWork: () => running.size > 0 || reviews.size > 0 || monitors.size > 0 || refreshing.size > 0,
+    close: async()=>{
+      stopping=true;
+      for(const entry of monitorTimers.values()){ clearTimeout(entry.timer); entry.done(); }
+      monitorTimers.clear();
+      await Promise.allSettled([...running.values(),...reviews.values(),...refreshing.values(),...monitors.values()]);
+    } };
 }

@@ -19,6 +19,7 @@ describe('Agent image context boundaries', () => {
     }
     expect(task(next).id).toBe(a.id)
     expect(task(next).continued).toBe(true)
+    expect(priorAgentImageTask([a,r],scope)).toMatchObject({id:a.id,needsAction:true,needsActionReason:'clarification'})
     expect(task({...next,agentImageChoice:{mode:'continue',taskId:a.id}}).continued).toBe(true)
     expect(ids(task({...next,agentImageChoice:{mode:'continue',taskId:'old-task'}}))).toEqual([])
     expect(ids(task({...next,agentImageChoice:{mode:'new'}}))).toEqual([])
@@ -38,6 +39,16 @@ describe('Agent image context boundaries', () => {
       expect(ids(task(next,[a,reply(a.id,changes)]))).toEqual([])
     }
     expect(ids(task(next,[a,reply(a.id,{agentImageTerminal:true,c:'模型暂未取得方案，请补充要求。'})]))).toEqual(['A','B'])
+    expect(priorAgentImageTask([a,reply(a.id,{status:'error',errorCode:'CUSTOM_API_UPSTREAM_404'})],scope)).toMatchObject({needsAction:false,needsActionReason:''})
+    expect(priorAgentImageTask([a,reply(a.id,{needsHumanAction:true,imageTerminal:true})],scope)).toMatchObject({needsAction:true,needsActionReason:'clarification'})
+    expect(priorAgentImageTask([a,reply(a.id,{c:'这是两件外套，已经介绍完了。'})],scope)).toMatchObject({needsAction:false,needsActionReason:''})
+  })
+  test('the context tray stays hidden while a reply is being produced, even with a saved prior binding', () => {
+    const before={...a,agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
+    for(const status of ['thinking','queued','sending','streaming','submitting','preparing','processing']) {
+      expect(priorAgentImageTask([before,reply(a.id,{status})],scope)).toBeNull()
+    }
+    expect(priorAgentImageTask([before,reply(a.id,{status:'completed',c:'已收到，继续。'})],scope)).toMatchObject({needsAction:false})
   })
   test('new uploads remain marked as current while recent history stays available to the model; explicit new/omit win', () => {
     const appended={...next,files:[img('C'),img('A'),img('C')]}

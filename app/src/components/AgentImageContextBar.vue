@@ -7,7 +7,7 @@
     data-agent-context-root
     :data-agent-task="task.id || ''"
   >
-    <div v-if="collapsed" class="agent-ctx-pill" role="group" aria-label="待澄清任务（已收起）">
+    <div v-if="collapsed" class="agent-ctx-pill" role="group" :aria-label="`${blockerTitle}（已收起）`">
       <button
         type="button"
         class="agent-ctx-pill-main"
@@ -18,7 +18,7 @@
         <span class="agent-ctx-pill-icon" aria-hidden="true">
           <svg viewBox="0 0 20 20"><path d="M10 3.8 4.4 7.4v5.2L10 16.2l5.6-3.6V7.4L10 3.8Z" /></svg>
         </span>
-        <span class="agent-ctx-pill-label">待澄清任务</span>
+        <span class="agent-ctx-pill-label">{{ blockerTitle }}</span>
         <span class="agent-ctx-pill-count">{{ includedCount }}/{{ totalCount }} 张原图</span>
         <svg class="agent-ctx-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4" /></svg>
       </button>
@@ -40,10 +40,10 @@
       :id="panelId"
       class="agent-ctx-panel"
       role="region"
-      aria-label="待澄清任务原图与选择"
+      :aria-label="`${blockerTitle}：原图与选择`"
     >
       <header class="agent-ctx-head">
-        <span class="agent-ctx-title">待澄清任务</span>
+        <span class="agent-ctx-title">{{ blockerTitle }}</span>
         <span class="agent-ctx-count">原图 {{ includedCount }}/{{ totalCount }}</span>
         <button
           type="button"
@@ -424,10 +424,15 @@ function confirmCount() {
 }
 
 const hintText = computed(() => {
+  if (props.task?.needsActionReason === 'clarification' || props.clarification) return '模型遇到阻碍，正在等待你协助。请先回答上一条问题或完成所需操作；也可以调整下面的素材引用再继续。'
   if (props.hasExplicit) return '本轮新增和以上历史素材会一起提供给模型，由模型结合当前语义决定采用、替换或忽略；需要完全隔离时请选择「新任务」。'
   if (props.mode === 'new') return '开始新任务：不沿用以上原图；已添加的待发送附件保留。'
   if (props.mode === 'continue') return '继续任务：以上历史素材与本轮新增素材按顺序提供给模型判断。'
   return '历史素材会随对话供模型理解上下文；本轮新增素材单独标明，明确移除或选择新任务始终优先。'
+})
+const blockerTitle = computed(() => {
+  if (props.task?.needsActionReason === 'clarification' || props.clarification) return '遇到阻碍 · 需要你操作'
+  return '需要你确认'
 })
 
 function updateRailFade() {
