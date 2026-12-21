@@ -71,16 +71,18 @@
               </div>
             </div>
             <div v-if="files.length || showSupplementChip" class="ch-files" aria-label="待发送附件">
-              <span v-for="(file, index) in files" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
+              <span v-for="(file, index) in files" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-image': attachmentKind(file) === 'image', 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
                 <button type="button" class="ch-file-open" :aria-label="`预览 ${file.name}`" :title="file.fromAssetLibrary ? `来自资产库 · ${assetNumberLabel(file.assetNumber)} · ${file.name}` : file.name" @click="openAttachmentPreview(file)">
                   <span class="ch-file-thumb" :class="{ 'is-video': attachmentKind(file) === 'video', 'is-doc': !attachmentKind(file) }">
                     <img v-if="attachmentKind(file) === 'image' && attachmentThumb(file)" :src="attachmentThumb(file)" alt="" @error="markThumbFailed(file)" />
                     <svg v-else-if="attachmentKind(file) === 'video'" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5.5v9l7-4.5z" /></svg>
                     <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h6l4 4v9H5zM11 3.5v4h4M7.5 11h5m-5 2.5h5" /></svg>
                   </span>
-                  <span class="ch-file-name">{{ file.name }}</span>
-                  <span v-if="file.fromAssetLibrary && file.assetNumber" class="ch-file-number">{{ assetNumberLabel(file.assetNumber) }}</span>
-                  <span v-if="file.fromAssetLibrary" class="ch-file-tag">库</span>
+                  <template v-if="attachmentKind(file) !== 'image'">
+                    <span class="ch-file-name">{{ file.name }}</span>
+                    <span v-if="file.fromAssetLibrary && file.assetNumber" class="ch-file-number">{{ assetNumberLabel(file.assetNumber) }}</span>
+                    <span v-if="file.fromAssetLibrary" class="ch-file-tag">库</span>
+                  </template>
                 </button>
                 <button type="button" class="ch-file-remove" :aria-label="`移除 ${file.name}`" @click="removeFile(index)">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8" /></svg>
@@ -1640,15 +1642,14 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 4px;
   max-width: 190px;
-  padding: 3px 5px 3px 4px;
-  border: 1px solid color-mix(in srgb, var(--ch-accent) 82%, transparent);
+  padding: 2px 4px 2px 3px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ch-accent) 8%, transparent);
+  background: var(--ch-chip);
   font-size: 12px;
 }
-.ch-file:hover { border-color: var(--ch-accent); background: color-mix(in srgb, var(--ch-accent) 13%, transparent); }
 .ch-file-open {
   display: inline-flex;
   align-items: center;
@@ -1699,9 +1700,56 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file-remove { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--ch-muted); cursor: pointer; }
 .ch-file-remove svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-file-remove:hover { background: var(--ch-chip-hover); color: var(--ch-text); }
+/* 图片附件直接展示画面：蓝色矩形缩略图卡，名称和编号仅留在预览/移除的无障碍标签与悬停标题中。 */
+.ch-file.is-image {
+  position: relative;
+  display: block;
+  width: 72px;
+  height: 54px;
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid var(--ch-accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ch-accent) 10%, var(--ch-bg));
+}
+.ch-file.is-image:hover { background: color-mix(in srgb, var(--ch-accent) 16%, var(--ch-bg)); }
+.ch-file.is-image .ch-file-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+.ch-file.is-image .ch-file-open:focus-visible { outline: none; }
+.ch-file.is-image:has(:focus-visible) { outline: 2px solid var(--ch-text); outline-offset: 2px; }
+.ch-file.is-image .ch-file-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+}
+.ch-file.is-image .ch-file-thumb img { object-fit: cover; }
+.ch-file.is-image .ch-file-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 22px;
+  height: 22px;
+  border: 1px solid rgb(255 255 255 / .58);
+  background: rgb(15 20 30 / .72);
+  color: #fff;
+  opacity: .86;
+}
+.ch-file.is-image .ch-file-remove:hover,
+.ch-file.is-image .ch-file-remove:focus-visible { background: #172c50; opacity: 1; }
+.ch-file.is-image .ch-file-remove:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: 1px; }
 .ch-file-add {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 4px;
   flex: none;
   min-height: 26px;
