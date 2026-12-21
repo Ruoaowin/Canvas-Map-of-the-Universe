@@ -8,6 +8,7 @@
     </header>
     <div class="batch-progress" role="status"><progress :value="batch.progress" max="100" aria-label="总进度" /> {{ batch.fulfilled ?? batch.completed }}/{{ batch.confirmedTargetCount }} 项足额交付<template v-if="batch.expectedOutputs"> · 已取得 {{ batch.returnedOutputs }}/{{ batch.expectedOutputs }} 个结果</template><span v-if="batch.failed"> · {{ batch.failed }} 项失败</span></div>
     <p v-if="batch.acceptance?.status === 'ready'" class="batch-acceptance" role="status" aria-label="程序回执验收结果">{{ batch.acceptance.summary }}</p>
+    <MediaModelPicker v-if="batch.status === 'confirmation_required'" :plan-id="batch.batchProposalId" :api="api" :revision="batch.revision ?? 0" @updated="poll" />
     <p v-if="error" class="batch-error" role="alert">{{ error }}</p>
     <ol class="batch-grid">
       <li v-for="item in batch.items" :key="item.targetId" class="batch-item" :class="`is-${item.status}`">
@@ -37,6 +38,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import MediaModelPicker from './MediaModelPicker.vue'
 
 const props = defineProps({ locator: { type: Object, required: true }, api: { type: Function, required: true }, isCurrent: { type: Function, required: true }, disabled: Boolean, accountVersion: Number })
 const emit = defineEmits(['open'])
@@ -88,7 +90,7 @@ async function mutate(action, item) {
   busy.value = true
   error.value = ''
   try {
-    const response = await props.api('POST', `${path()}/${action}`, { scope: props.locator.scope,
+    const response = await props.api('POST', `${path()}/${action}`, { scope: props.locator.scope, revision: batch.value?.revision ?? 0,
       ...(item ? { targetId: item.targetId, attempt: item.attempt } : {}) })
     if (isCurrent(rev)) batch.value = response.batch
   } catch (reason) {

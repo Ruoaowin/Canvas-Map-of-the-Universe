@@ -304,17 +304,22 @@
           :conversation-title="studioCreationConversation?.title || ''"
           :conversation-history="studioCreationHistory"
           :conversation-busy="chatBusy || projectBusy"
-          :agent-originals="homeNeedsHumanAction && Boolean(homeImageTask?.entries?.length)"
+          :agent-originals="homeMaterialTray.visible"
+          :agent-material-count="homeMaterialCount"
+          :agent-material-issue="homeMaterialIssueCount"
+          :agent-materials-open="homeMaterialsOpen"
           :inherits-agent-images="inheritsHomeAgentImages"
           :supplement-via-panel="homeClarificationHasSupplement"
           @new-conversation="selectStudioCreationThread('')"
           @open-conversation="selectStudioCreationThread"
           @reuse-chat-image="reuseChatMessageImage($event, 'home')"
+          @toggle-agent-materials="homeMaterialsOpen = !homeMaterialsOpen"
+          @open-agent-materials="homeMaterialsOpen = true"
           @open-cases="switchPage('cases')"
           @open-settings="showStudioSettings = true"
         >
           <template #agent-image-context="{ hasExplicit, openPicker }">
-            <AgentImageContextBar :task="homeNeedsHumanAction ? homeImageTask : null" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" :clarification="homeAgentClarification" @mode="homeImageChoice.mode = $event" @omit="toggleAgentImageOmit(homeImageChoice,$event)" @clarification-action="applyAgentClarificationAction('home', $event, openPicker)" />
+            <AgentImageContextBar :task="homeMaterialTray.visible ? homeImageTask : null" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" @omit="toggleAgentImageOmit(homeImageChoice,$event)" @clear="clearAgentImageReferences(homeImageChoice)" @restore="restoreAgentImageReferences(homeImageChoice)" @invalid="markAgentMaterialInvalid('home',$event)" @add="homeMaterialsOpen = false; openPicker()" />
           </template>
           <template #conversation>
             <template v-for="message in studioCreationConversation?.messages || []" :key="message.id">
@@ -2019,7 +2024,11 @@
             </div>
           </div>
           <div class="chat-bar agent-workbench-composer" :class="'is-' + assistantComposerMode" @dragover="allowChatImageDrop" @drop="onCanvasChatImageDrop">
-            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasNeedsHumanAction ? canvasImageTask : null" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" :clarification="canvasAgentClarification" @mode="canvasImageChoice.mode = $event" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" @clarification-action="applyAgentClarificationAction('canvas', $event)" />
+            <div v-if="isDesktopStudio && canvasMaterialIssueCount > 0" class="agent-material-issue" role="alert">
+              <span>有 {{ canvasMaterialIssueCount }} 张引用的原图不可用，需要移除或重新添加。</span>
+              <button type="button" @click.stop="canvasMaterialsOpen = true">处理素材</button>
+            </div>
+            <AgentImageContextBar v-if="isDesktopStudio" :task="canvasMaterialTray.visible ? canvasImageTask : null" :original-unavailable="key => imageOriginalUnavailable('canvas',key)" :mode="canvasImageChoice.mode" :omit="canvasImageChoice.omit" :has-explicit="attachFiles.some(isAgentImage)" @omit="toggleAgentImageOmit(canvasImageChoice,$event)" @clear="clearAgentImageReferences(canvasImageChoice)" @restore="restoreAgentImageReferences(canvasImageChoice)" @invalid="markAgentMaterialInvalid('canvas',$event)" @add="canvasMaterialsOpen = false; openAssistantFilePicker()" />
             <div v-if="false && workbenchPickList.length" class="agent-workbench-refs" aria-label="已选画布参考图">
               <span class="agent-workbench-refs-label">已选参考</span>
               <div class="agent-workbench-ref-list">
@@ -2095,10 +2104,14 @@
                 @stop="stopChatGeneration"
                 @attach="openAssistantFilePicker"
               >
-                <template v-if="canvasHasAttachments && !canvasClarificationHasSupplement" #tools>
-                  <button type="button" class="deeix-composer-actions__button agent-composer-supplement" data-theme-control="composer" data-theme-part="补图" aria-label="补图：添加参考图" title="补图：添加参考图" @click="openAssistantFilePicker">
+                <template #tools>
+                  <button v-if="canvasHasAttachments && !canvasClarificationHasSupplement" type="button" class="deeix-composer-actions__button agent-composer-supplement" data-theme-control="composer" data-theme-part="补图" aria-label="补图：添加参考图" title="补图：添加参考图" @click="openAssistantFilePicker">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
                     <span>补图</span>
+                  </button>
+                  <button v-if="canvasMaterialCount > 0" type="button" class="deeix-composer-actions__button agent-material-entry" :class="{ 'is-warning': canvasMaterialIssueCount > 0 }" data-agent-materials-toggle :aria-expanded="canvasMaterialsOpen" :aria-label="`管理历史素材，共 ${canvasMaterialCount} 张${canvasMaterialIssueCount > 0 ? `，${canvasMaterialIssueCount} 张原图不可用` : ''}`" :title="canvasMaterialIssueCount > 0 ? `历史素材：${canvasMaterialIssueCount} 张原图不可用` : `历史素材 · ${canvasMaterialCount}`" aria-haspopup="dialog" @click.stop="canvasMaterialsOpen = !canvasMaterialsOpen">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="6" width="14" height="12" rx="2" /><path d="M8 4h10a2 2 0 0 1 2 2v10M7 15l3-3 2.5 2 2-2L19 15" /></svg>
+                    <span class="agent-material-count" aria-hidden="true">{{ canvasMaterialCount }}</span>
                   </button>
                 </template>
                 <template #middle>
@@ -2944,7 +2957,7 @@ import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
-import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, bindAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
+import { agentImageId, agentMessageImageEntries, agentMaterialTrayState, AGENT_IMAGE_MISSING, bindAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
 import { matchesClarificationAction } from '../../shared/agent-clarification.js'
 import { createImageOriginalStatus, imageStatusKey } from '../utils/chat-image-original-status.js'
 import { assetToCreationAttachment, creationAttachmentIssue, mergeCreationAttachments } from '../utils/creationAttachments.js'
@@ -13075,6 +13088,8 @@ async function refreshDesktopAttachmentAccount() {
 }
 const homeImageChoice = reactive({ mode:'', omit:[] })
 const canvasImageChoice = reactive({ mode:'', omit:[] })
+const homeMaterialsOpen = ref(false)
+const canvasMaterialsOpen = ref(false)
 const unavailableOriginals = reactive(new Set())
 const imageOriginalStatus = createImageOriginalStatus(unavailableOriginals)
 function imageOriginalUnavailable(surface,entryKey) { return unavailableOriginals.has(imageStatusKey(imageScope(surface),entryKey)) }
@@ -13087,15 +13102,21 @@ const canvasImageTask = computed(() => priorAgentImageTask(chatMsgs.value,imageS
 }))
 const homeAgentClarification = computed(() => homeImageChoice.mode === 'new' ? null : homeImageTask.value?.clarification || null)
 const canvasAgentClarification = computed(() => canvasImageChoice.mode === 'new' ? null : canvasImageTask.value?.clarification || null)
-// The material rail is an exception surface, not a permanent composer header.
-// Keep prior materials available for automatic inheritance, but only render
-// the tray when the previous reply actually needs a human decision or retry.
-const homeNeedsHumanAction = computed(() => homeImageTask.value?.needsAction === true)
-const canvasNeedsHumanAction = computed(() => canvasImageTask.value?.needsAction === true)
+// Inheritance is data-only and always available. The management tray is shown
+// only after an explicit click on the lightweight toolbar material entry.
+const homeMaterialTray = computed(() => agentMaterialTrayState(homeImageTask.value,{ userOpened:homeMaterialsOpen.value }))
+const canvasMaterialTray = computed(() => agentMaterialTrayState(canvasImageTask.value,{ userOpened:canvasMaterialsOpen.value }))
+const homeMaterialCount = computed(() => homeMaterialTray.value.count)
+const canvasMaterialCount = computed(() => canvasMaterialTray.value.count)
+const homeMaterialIssueCount = computed(() => homeImageTask.value?.entries?.filter(entry => !entry.assetId || imageOriginalUnavailable('home',entry.key)).length || 0)
+const canvasMaterialIssueCount = computed(() => canvasImageTask.value?.entries?.filter(entry => !entry.assetId || imageOriginalUnavailable('canvas',entry.key)).length || 0)
 const stagedClarificationSupplement = reactive({home:null,canvas:null})
 function resetAgentImageChoice(choice) {
   choice.mode = ''
   choice.omit = []
+  choice.taskId = ''
+  if (choice === homeImageChoice) homeMaterialsOpen.value = false
+  else canvasMaterialsOpen.value = false
   stagedClarificationSupplement[choice === homeImageChoice ? 'home' : 'canvas'] = null
 }
 function getClarificationSupplement(surface,files) {
@@ -13134,8 +13155,28 @@ async function applyAgentClarificationAction(surface,event,openPicker) {
   }})
 }
 function toggleAgentImageOmit(choice, key) {
+  const task = choice === homeImageChoice ? homeImageTask.value : canvasImageTask.value
+  if (!task) return
+  choice.taskId = task.id
   choice.omit = choice.omit.includes(key) ? choice.omit.filter(item => item !== key) : [...choice.omit,key]
   choice.mode = 'continue'
+}
+function clearAgentImageReferences(choice) {
+  const task = choice === homeImageChoice ? homeImageTask.value : canvasImageTask.value
+  if (!task) return
+  choice.taskId = task.id
+  choice.mode = 'continue'
+  choice.omit = task.entries.map(entry => entry.key)
+}
+function restoreAgentImageReferences(choice) {
+  const task = choice === homeImageChoice ? homeImageTask.value : canvasImageTask.value
+  if (!task) return
+  choice.taskId = task.id
+  choice.mode = ''
+  choice.omit = []
+}
+function markAgentMaterialInvalid(surface,key) {
+  imageOriginalStatus.markMissing(imageStatusKey(imageScope(surface),key))
 }
 function collectAgentImageChoice(choice, task) { return { taskId:task?.id || '', mode:choice.mode, omit:[...choice.omit] } }
 function inheritsHomeAgentImages(text, choice = collectAgentImageChoice(homeImageChoice, homeImageTask.value)) {
@@ -26997,6 +27038,13 @@ function closeCanvasToolForm() {
 .ga-panel .cmsg{max-width:100%}
 .ga-panel .attach-preview{position:static;transform:none;max-width:none;width:100%;flex-direction:row;overflow-x:auto;background:rgba(255,255,255,.06);margin:0 0 8px;padding:8px}
 .agent-workbench-composer{position:relative;gap:8px}
+.agent-workbench-composer .agent-material-entry{position:relative;width:32px;height:32px;flex:none}
+.agent-workbench-composer .agent-material-entry[aria-expanded="true"]{color:var(--ui-text);background:color-mix(in srgb,var(--ui-muted) 12%,transparent)}
+.agent-workbench-composer .agent-material-entry.is-warning{color:var(--danger,#e87878)}
+.agent-material-count{position:absolute;top:0;right:-1px;display:grid;place-items:center;min-width:14px;height:14px;padding:0 3px;border-radius:999px;background:var(--ui-surface,#20232b);color:var(--ui-text);font-size:9px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.agent-workbench-composer .agent-material-entry.is-warning .agent-material-count{background:var(--danger,#b94141);color:#fff}
+.agent-material-issue{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border:1px solid color-mix(in srgb,var(--danger,#c24446) 45%,transparent);border-radius:8px;color:var(--danger,#e87878);font-size:11.5px;line-height:1.4}
+.agent-material-issue button{flex:none;padding:3px 8px;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .agent-workbench-refs{display:flex;align-items:center;gap:9px;min-height:42px;padding:6px 8px;border:1px solid rgba(255,255,255,.09);border-radius:12px;background:rgba(255,255,255,.045)}
 .agent-workbench-refs-label{flex:0 0 auto;font-size:10px;font-weight:680;color:rgba(255,255,255,.48)}
 .agent-workbench-ref-list{display:flex;gap:5px;min-width:0;overflow-x:auto;scrollbar-width:thin}

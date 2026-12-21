@@ -13,6 +13,7 @@ import { registerChat } from './chat.js';
 import * as agentImages from './agent-image-context.js';
 import { createImageBatchService } from './batch-image-service.js';
 import { createBatchAcceptanceReviewer } from './batch-acceptance.js';
+import { createMediaSelectionService } from './media-selection.js';
 import { connectionForModel, createModelService, normalizeBase } from './models.js';
 import { createPromptLibrary } from './prompts.js';
 import { createPromptCovers } from './prompt-covers.js';
@@ -148,6 +149,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   };
   const runtimePreferences = () => taskRuntimeConfig(store.read('preferences', 'runtime'));
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
+  const mediaSelection = createMediaSelectionService({ store, models });
   // Task 1 supplies this shared production contract. No inferred account or offline fallback.
   const imageBatches = createImageBatchService({ store, tasks, reviewCompletion: createBatchAcceptanceReviewer({ models, upstream }), resolveAccount: () => {
     if (typeof agentImageContracts.resolveAgentAccount !== 'function') throw error('批量任务账号核验暂不可用', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
@@ -321,13 +323,20 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const taskBases = ['/api/desktop/tasks', '/api/me/custom-api/tasks'];
   app.post(taskBases, async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.create(req.body?.kind, req.body || {})) }));
   app.get(taskBases.map(path => `${path}/:id`), async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.status(req.params.id)) }));
+  app.get('/api/desktop/generation-plans/:id/models',async (req,res)=>{
+    const {result}=await mediaSelection.discover({planId:req.params.id});res.set('Cache-Control','no-store').json({ok:true,...result});
+  });
+  app.put('/api/desktop/generation-plans/:id/model-selection',async (req,res)=>{
+    const body=req.body||{};let account='';try{account=(await agentImageContracts.resolveAgentAccount(platform)).account}catch{}
+    const result=await mediaSelection.update({planId:req.params.id,revision:body.revision,snapshotId:body.snapshotId,candidateRef:body.candidateRef,groupKey:body.groupKey||'',account});res.json({ok:true,...result});
+  });
   app.get('/api/desktop/tasks/:id/models',async (req,res)=>{
     const task=tasks.get(req.params.id);
     if(!task || task.status!=='confirmation_required')return res.json({ok:true,options:[]});
     res.json({ok:true,options:await models.generationOptions(task.feature)});
   });
   app.put(taskBases.map(path => `${path}/:id`), async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.edit(req.params.id, req.body || {})) }));
-  app.post(taskBases.map(path => `${path}/:id/confirm`), async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.confirm(req.params.id)) }));
+  app.post(taskBases.map(path => `${path}/:id/confirm`), async (req, res) => { await mediaSelection.validateForConfirm(req.params.id,req.body?.revision); res.json({ ok: true, task: tasks.view(await tasks.confirm(req.params.id)) }); });
   app.post(taskBases.map(path => `${path}/:id/cancel`), (req, res) => res.json({ ok: true, task: tasks.view(tasks.cancel(req.params.id)) }));
   app.post('/api/generate/image2', async (req, res) => {
     const task = await tasks.create('image', req.body, { canvas: true });
@@ -363,9 +372,10 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   app.get(batchPath, async (req, res) => {
     res.set('Cache-Control', 'no-store').json({ batch: await imageBatches.status(req.params.id, req.query) });
   });
-  app.post(`${batchPath}/confirm`, async (req, res) => res.json({ batch: await imageBatches.confirm(req.params.id, req.body?.scope) }));
+  app.post(`${batchPath}/confirm`, async (req, res) => { await mediaSelection.validateForConfirm(req.params.id,req.body?.revision); res.json({ batch: await imageBatches.confirm(req.params.id, req.body?.scope) }); });
   app.post(`${batchPath}/retry`, async (req, res) => res.json({ batch: await imageBatches.retry(req.params.id, req.body?.scope, req.body?.targetId, req.body?.attempt) }));
   registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
+    selection:mediaSelection,
     imageBatches: typeof agentImageContracts.resolveAgentAccount === 'function' ? imageBatches : null,
     resolveTurnImages: agentImageContracts.resolveAgentTurnImages, resolveAccount: agentImageContracts.resolveAgentAccount });
   agentImages.registerMessageImageLookup(app, { store, assets, projects, platform });

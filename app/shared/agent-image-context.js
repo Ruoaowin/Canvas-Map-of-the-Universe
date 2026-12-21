@@ -135,6 +135,13 @@ export function selectAgentImageTask({ messages, scope, current, allowLegacy = t
   return bindAgentImageTask(prior, current)
 }
 
+// UI intent is explicit: natural-language clarification flags never open the
+// material manager. Inherited entries remain usable while this returns hidden.
+export function agentMaterialTrayState(task, { userOpened = false } = {}) {
+  const entries = Array.isArray(task?.entries) ? task.entries : []
+  return { visible:userOpened === true && entries.length > 0, count:entries.length }
+}
+
 // Context selection is structural: same scope, active exchange, explicit mode
 // and omissions. User wording is read by the LLM, not classified with regexes.
 export function bindAgentImageTask(prior, current) {

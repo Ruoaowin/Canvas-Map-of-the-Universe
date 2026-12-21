@@ -139,7 +139,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const platformAccount = route.source === 'platform' ? route.accountId || await account() : '';
     if (route.source === 'platform' && !platformAccount) throw desktopError('请先连接平台账号', 'PLATFORM_LOGIN_REQUIRED', 401);
     const title = typeof body.title==='string' && body.title.trim() ? body.title.trim().slice(0,120) : '';
-    const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), ...(title?{title}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
+    const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), ...(title?{title}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), revision:0, modelSelection:null, parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
     if (canvas && task.kind === 'image') task.canvasResult = true;
     if (useAgentOriginals) task.useAgentOriginals = true;
     return task;
@@ -151,7 +151,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       const task = await prepare(kind, proposal, proof.taskId, false, useAgentOriginals === true);
       if (task.selection.source === 'platform' && task.platformAccount !== proof.account) throw desktopError('平台账号已切换', 'DESKTOP_AGENT_ACCOUNT_CHANGED', 409);
       signal.throwIfAborted();
-      return { ...task, batchProposalId: proof.batchProposalId, batchTargetId: proof.targetId, batchAttempt: 1 };
+      return { ...task, batchProposalId: proof.batchProposalId, batchTargetId: proof.targetId, batchAttempt: 1, revision:0 };
     }));
   }
   async function verifyBatchSources(ids, assertCurrent) {
@@ -517,7 +517,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const task = requireTask(id);
     lockBatchMutation(task);
     if (task.status === 'confirmation_required' || active.has(task.status)) {
-      const result = update(task, { status: 'cancelled', error: { message: '本地任务已停止。已提交的上游任务由服务商处理。' } });
+      const result = update(task, { status: 'cancelled', modelSelection:null, error: { message: '本地任务已停止。已提交的上游任务由服务商处理。' } });
       controllers.get(id)?.abort();
       return result;
     }

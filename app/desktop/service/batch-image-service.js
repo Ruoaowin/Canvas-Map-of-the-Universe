@@ -43,8 +43,12 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     if (taskId !== null && !id(taskId)) throw fail('任务计划缺少已核验的会话来源');
     const scope = { ...validateScope(context), account: principal.account };
     principal.assertCurrent();
-    const key = scopeKey(scope), revision = randomUUID();
-    store.write('imageBatchRevision', key, { revision, taskId });
+    const key = scopeKey(scope), existing = store.read('imageBatchRevision', key);
+    // Follow-up turns (model questions, read-only queries, plan-scoped model
+    // selection) must not invalidate a pending confirmation card. A newly
+    // compiled plan rotates the revision atomically when it is published.
+    const revision = existing?.revision || randomUUID();
+    if (!existing) store.write('imageBatchRevision', key, { revision, taskId });
     return { scope, taskId, key, revision, principal };
   }
   function current(turn) {
@@ -58,7 +62,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
   }
   const view = batch => {
     const revision = store.read('imageBatchRevision', batch.key);
-    const expired = !batch.confirmed && revision?.revision !== batch.revision;
+    const expired = !batch.confirmed && revision?.revision !== batch.turnRevision;
     const items = batch.items.map(({ targetId, taskId, dependencies, ...target }) => {
       const task = tasks.get(taskId);
       const status = expired ? 'expired' : batch.confirmed && task?.status === 'confirmation_required' ? 'queued' : task?.status || 'failed';
@@ -67,7 +71,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
       const expected = Math.max(1, Number(target.count) || 1);
       return { targetId, taskId, ...target, status, progress: status === 'completed' ? 100 : progress,
         attempt: task?.batchAttempt || 1, requestId: task ? taskRequestId(task) : taskId,
-        expectedOutputs: expected, returnedOutputs: receipt.outputs?.length || 0, outputs: receipt.outputs || [], error: receipt.error, pollError: receipt.pollError, submission: receipt.submission || null, model: receipt.model };
+        expectedOutputs: expected, returnedOutputs: receipt.outputs?.length || 0, outputs: receipt.outputs || [], error: receipt.error, pollError: receipt.pollError, submission: receipt.submission || null, model: receipt.model, modelId: receipt.modelId };
     });
     const completed = items.filter(item => item.status === 'completed').length;
     const failed = items.filter(item => item.status === 'failed' || item.status === 'cancelled').length;
@@ -78,7 +82,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     const progressing = items.some(item => inFlight.has(item.status));
     const status = expired ? 'expired' : !batch.confirmed ? 'confirmation_required' : progressing ? 'running'
       : completed === items.length && fulfilled === items.length ? 'completed' : deliveredOutputs(items) > 0 || completed > 0 ? 'partial' : 'failed';
-    return { batchProposalId: batch.id, goal: batch.goal || '', version: batch.version || 2, scope: { project: batch.scope.project, session: batch.scope.session, thread: batch.scope.thread },
+    return { batchProposalId: batch.id, goal: batch.goal || '', version: batch.version || 2, revision:Number(batch.revision)||0, scope: { project: batch.scope.project, session: batch.scope.session, thread: batch.scope.thread },
       requestedCount: items.length, confirmedTargetCount: items.length, completed, failed, fulfilled, expectedOutputs, returnedOutputs, shortfallOutputs, status,
       progress: items.length ? Math.round(items.reduce((sum, item) => sum + item.progress, 0) / items.length) : 0, items,
       ...(batch.acceptance ? { acceptance:batch.acceptance } : {}),
@@ -103,16 +107,18 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     const proofs = items.map(item => ({ batchProposalId, targetId:item.targetId, taskId:item.taskId, account:turn.scope.account }));
     const prepared = await tasks.prepareBatchImages(drafts, proofs, signal);
     current(turn);
-    const batch = { id:batchProposalId, key:turn.key, revision:turn.revision, scope:turn.scope, taskId:turn.taskId,
+    const batch = { id:batchProposalId, key:turn.key, turnRevision:turn.revision, scope:turn.scope, taskId:turn.taskId,
+      revision:0, modelSelection:{},
       version:plan.version || 2, goal:plan.goal || '', confirmed:false, items, createdAt:Date.now() };
+    let publishedBatch=batch;
     store.transaction(() => {
       current(turn);
-      if (store.read('imageBatchRevision', turn.key)?.batchProposalId) throw fail('当前轮次已经生成确认卡', 'DESKTOP_BATCH_STALE');
+      const publishedRevision=randomUUID();
       for (const draft of prepared) store.write('task', draft.id, draft);
-      store.write(category, batch.id, batch);
-      store.write('imageBatchRevision', turn.key, { revision:turn.revision, taskId:turn.taskId, batchProposalId:batch.id });
+      publishedBatch=store.write(category, batch.id, { ...batch, turnRevision:publishedRevision });
+      store.write('imageBatchRevision', turn.key, { revision:publishedRevision, taskId:turn.taskId, batchProposalId:batch.id });
     });
-    return view(batch);
+    return view(publishedBatch);
   }
   async function stage(turn, plan, signal) {
     if (!id(turn.taskId)) throw fail('任务计划缺少已核验的原图来源', 'DESKTOP_TASK_PLAN_INVALID', 400);
@@ -284,7 +290,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     if (batch.confirmed) { monitor(batch.id,principal); return view(batch); }
     const validate = () => {
       const latest = store.read('imageBatchRevision', batch.key);
-      if (latest?.revision !== batch.revision || latest.batchProposalId !== batch.id) throw fail('这张计划确认卡已过期', 'DESKTOP_BATCH_STALE');
+      if (latest?.revision !== batch.turnRevision || latest.batchProposalId !== batch.id) throw fail('这张计划确认卡已过期', 'DESKTOP_BATCH_STALE');
     };
     validate();
     await tasks.verifyBatchSources(batch.items.map(item => item.taskId), principal.assertCurrent);

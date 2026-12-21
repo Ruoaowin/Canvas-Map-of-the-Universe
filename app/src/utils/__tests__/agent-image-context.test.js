@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { agentImageId, agentMessageMatches, priorAgentImageTask, selectAgentImageTask } from '../../../shared/agent-image-context.js'
+import { agentImageId, agentMaterialTrayState, agentMessageMatches, priorAgentImageTask, selectAgentImageTask } from '../../../shared/agent-image-context.js'
 
 const scope = {owner:'desktop',project:'projectA',session:'homeA',thread:'homeA',account:''}
 const img = (assetId, extra={}) => ({assetId,kind:'image',type:'image/jpeg',name:'201.jpg',...extra})
@@ -49,6 +49,19 @@ describe('Agent image context boundaries', () => {
       expect(priorAgentImageTask([before,reply(a.id,{status})],scope)).toBeNull()
     }
     expect(priorAgentImageTask([before,reply(a.id,{status:'completed',c:'已收到，继续。'})],scope)).toMatchObject({needsAction:false})
+  })
+  test('material management is strictly user-opened; clarification and human-action flags never make the tray visible', () => {
+    const clarification=priorAgentImageTask([a,r],scope)
+    expect(clarification).toMatchObject({needsAction:true,needsActionReason:'clarification'})
+    expect(agentMaterialTrayState(clarification)).toEqual({visible:false,count:2})
+    expect(agentMaterialTrayState(clarification,{userOpened:false})).toEqual({visible:false,count:2})
+    expect(agentMaterialTrayState(clarification,{userOpened:true})).toEqual({visible:true,count:2})
+    const plain=priorAgentImageTask([a,reply(a.id,{needsHumanAction:true,c:'请问你指的是哪一件？'})],scope)
+    expect(plain).toMatchObject({needsAction:true})
+    expect(agentMaterialTrayState(plain,{userOpened:false}).visible).toBe(false)
+    expect(agentMaterialTrayState(null,{userOpened:true})).toEqual({visible:false,count:0})
+    // Automatic inheritance does not consult the UI state or a clarification flag.
+    expect(ids(task({...next,c:'就这样做'}))).toEqual(['A','B'])
   })
   test('new uploads remain marked as current while recent history stays available to the model; explicit new/omit win', () => {
     const appended={...next,files:[img('C'),img('A'),img('C')]}

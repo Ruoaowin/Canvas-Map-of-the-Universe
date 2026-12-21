@@ -7,7 +7,7 @@
     data-agent-context-root
     :data-agent-task="task.id || ''"
   >
-    <div v-if="collapsed" class="agent-ctx-pill" role="group" :aria-label="`${blockerTitle}（已收起）`">
+    <div v-if="collapsed" class="agent-ctx-pill" role="group" aria-label="历史素材（已收起）">
       <button
         type="button"
         class="agent-ctx-pill-main"
@@ -18,7 +18,7 @@
         <span class="agent-ctx-pill-icon" aria-hidden="true">
           <svg viewBox="0 0 20 20"><path d="M10 3.8 4.4 7.4v5.2L10 16.2l5.6-3.6V7.4L10 3.8Z" /></svg>
         </span>
-        <span class="agent-ctx-pill-label">{{ blockerTitle }}</span>
+        <span class="agent-ctx-pill-label">历史素材</span>
         <span class="agent-ctx-pill-count">{{ includedCount }}/{{ totalCount }} 张原图</span>
         <svg class="agent-ctx-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4" /></svg>
       </button>
@@ -40,17 +40,17 @@
       :id="panelId"
       class="agent-ctx-panel"
       role="region"
-      :aria-label="`${blockerTitle}：原图与选择`"
+      aria-label="历史素材管理：预览、添加、移除或清空引用"
     >
       <header class="agent-ctx-head">
-        <span class="agent-ctx-title">{{ blockerTitle }}</span>
-        <span class="agent-ctx-count">原图 {{ includedCount }}/{{ totalCount }}</span>
+        <span class="agent-ctx-title">历史素材</span>
+        <span class="agent-ctx-count">已引用 {{ includedCount }}/{{ totalCount }}</span>
         <button
           type="button"
           class="agent-ctx-collapse"
           :aria-expanded="true"
           :aria-controls="panelId"
-          aria-label="收起澄清面板"
+          aria-label="收起素材面板"
           title="收起"
           @click="collapsed = true"
         >
@@ -64,7 +64,7 @@
           ref="rail"
           class="agent-ctx-rail"
           role="group"
-          aria-label="上个待澄清任务的原图，点击缩略图预览，用移除或恢复按钮调整引用"
+          aria-label="历史素材，点击缩略图预览原图，用移除或恢复按钮调整引用"
           @scroll.passive="updateRailFade"
         >
           <div
@@ -119,77 +119,15 @@
       </div>
       <p class="agent-ctx-rail-hint" :class="{ 'is-name': !!activeEntry }" role="status" aria-live="polite">
         <template v-if="activeEntry">图 {{ activeEntry.entry.ordinal || activeEntry.index + 1 }} · {{ entryName(activeEntry.entry) }}</template>
-        <template v-else>点缩略图预览原图；悬停显示文件名{{ railScrolls ? ' · 左右滑动查看全部' : '' }}</template>
+        <template v-else>点击缩略图预览原图；悬停显示文件名{{ railScrolls ? ' · 左右滑动查看全部' : '' }}</template>
       </p>
-
-      <div v-if="briefText || unansweredText.length" class="agent-ctx-brief" :aria-label="briefLabel">
-        <p v-if="briefText" class="agent-ctx-proposal"><span>当前提议</span>{{ briefText }}</p>
-        <ul v-if="unansweredText.length" class="agent-ctx-unanswered" aria-label="未答项">
-          <li v-for="(item, index) in unansweredText" :key="index"><span>待确认</span>{{ item }}</li>
-        </ul>
-      </div>
-
-      <div v-if="actionItems.length || countEditing" class="agent-ctx-quick" role="group" aria-label="快捷澄清">
-        <span class="agent-ctx-quick-label">快捷澄清</span>
-        <button
-          v-for="item in actionItems"
-          :key="item.id"
-          type="button"
-          class="agent-ctx-quick-chip"
-          :class="item.kindClass"
-          :disabled="item.disabled"
-          :title="item.hint || undefined"
-          :aria-pressed="item.id === 'change-count' && countEditing ? 'true' : undefined"
-          :data-agent-action="item.id"
-          @click="runAction(item)"
-        >{{ item.label }}</button>
-      </div>
-      <div v-if="countEditing" class="agent-ctx-count-edit" role="group" aria-label="改数量">
-        <label :for="countInputId">目标改为</label>
-        <input
-          :id="countInputId"
-          ref="countInput"
-          v-model="countDraft"
-          type="number"
-          inputmode="numeric"
-          min="1"
-          max="9999"
-          step="1"
-          :aria-invalid="countValid ? undefined : 'true'"
-          aria-label="新的目标商品件数"
-          @keydown.enter.prevent="confirmCount"
-          @keydown.esc.stop.prevent="cancelCount"
-        />
-        <span class="agent-ctx-count-unit">件</span>
-        <button type="button" class="agent-ctx-count-confirm" :disabled="!countValid" @click="confirmCount">确定</button>
-        <button type="button" class="agent-ctx-count-cancel" @click="cancelCount">取消</button>
-        <small v-if="!countValid" class="agent-ctx-count-error" role="alert">请输入 1 以上的整数件数</small>
-      </div>
-
       <footer class="agent-ctx-foot">
-        <div class="agent-ctx-modes" role="group" aria-label="澄清后如何继续">
-          <button
-            type="button"
-            class="agent-ctx-mode is-continue"
-            :aria-pressed="mode === 'continue'"
-            data-agent-mode="continue"
-            @click="toggleMode('continue')"
-          >
-            <svg v-if="mode === 'continue'" class="agent-ctx-check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.4 8.2 3 3L12.6 5" /></svg>
-            <span>继续任务</span>
-          </button>
-          <button
-            type="button"
-            class="agent-ctx-mode is-new"
-            :aria-pressed="mode === 'new'"
-            data-agent-mode="new"
-            @click="toggleMode('new')"
-          >
-            <svg v-if="mode === 'new'" class="agent-ctx-check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.4 8.2 3 3L12.6 5" /></svg>
-            <span>开始新任务</span>
-          </button>
+        <div class="agent-ctx-modes agent-ctx-management" role="group" aria-label="管理历史素材引用">
+          <button type="button" class="agent-ctx-manage is-add" data-agent-manage="add" @click="emit('add')">＋ 添加素材</button>
+          <button type="button" class="agent-ctx-manage" data-agent-manage="clear" :disabled="includedCount === 0" @click="emit('clear')">清空引用</button>
+          <button v-if="omittedCount > 0" type="button" class="agent-ctx-manage" data-agent-manage="restore" @click="emit('restore')">恢复全部</button>
         </div>
-        <p class="agent-ctx-hint" role="status" aria-live="polite">{{ hintText }}</p>
+        <p class="agent-ctx-hint" role="status" aria-live="polite">{{ materialHint }}</p>
       </footer>
     </section>
 
@@ -218,7 +156,7 @@
             </button>
           </header>
           <div class="agent-ctx-preview-body">
-            <img :src="preview.url" :alt="preview.name" @error="previewFailed = true" />
+            <img :src="preview.url" :alt="preview.name" @error="previewFailed = true; emit('invalid', preview.key)" />
             <p v-if="previewFailed" class="agent-ctx-preview-error" role="alert">原图加载失败，可移除引用或稍后重试。</p>
           </div>
         </section>
@@ -236,11 +174,9 @@ const props = defineProps({
   omit: { type: Array, default: () => [] },
   hasExplicit: { type: Boolean, default: false },
   originalUnavailable: { type: Function, default: null },
-  // 四的澄清状态快照（可选）：{ taskId, proposalId, requestedCount, recognizedCount, unanswered:[{key,label}], actions:[{id,label}] }。
-  // 仅渲染四提供的数据；动作以 { taskId, proposalId, action, value? } 交回四的动作入口。
   clarification: { type: Object, default: null },
 })
-const emit = defineEmits(['mode', 'omit', 'clarification-action'])
+const emit = defineEmits(['mode', 'omit', 'clarification-action', 'add', 'clear', 'restore', 'invalid'])
 
 const panelId = useId()
 const countInputId = useId()
@@ -265,6 +201,7 @@ const railScrolls = ref(false)
 const entries = computed(() => (Array.isArray(props.task?.entries) ? props.task.entries : []))
 const totalCount = computed(() => entries.value.length)
 const includedCount = computed(() => entries.value.filter(entry => !isOmitted(entry)).length)
+const omittedCount = computed(() => totalCount.value - includedCount.value)
 
 function isOmitted(entry) { return props.omit.includes(entry.key) }
 function isMissing(entry) { return !entry.assetId || props.originalUnavailable?.(entry.key) === true }
@@ -423,17 +360,9 @@ function confirmCount() {
   emit('clarification-action', { taskId: value.taskId, proposalId: value.proposalId, action: 'change-count', value: count })
 }
 
-const hintText = computed(() => {
-  if (props.task?.needsActionReason === 'clarification' || props.clarification) return '模型遇到阻碍，正在等待你协助。请先回答上一条问题或完成所需操作；也可以调整下面的素材引用再继续。'
-  if (props.hasExplicit) return '本轮新增和以上历史素材会一起提供给模型，由模型结合当前语义决定采用、替换或忽略；需要完全隔离时请选择「新任务」。'
-  if (props.mode === 'new') return '开始新任务：不沿用以上原图；已添加的待发送附件保留。'
-  if (props.mode === 'continue') return '继续任务：以上历史素材与本轮新增素材按顺序提供给模型判断。'
-  return '历史素材会随对话供模型理解上下文；本轮新增素材单独标明，明确移除或选择新任务始终优先。'
-})
-const blockerTitle = computed(() => {
-  if (props.task?.needsActionReason === 'clarification' || props.clarification) return '遇到阻碍 · 需要你操作'
-  return '需要你确认'
-})
+const materialHint = computed(() => omittedCount.value > 0
+  ? `本次发送将引用 ${includedCount.value} 张；移除的 ${omittedCount.value} 张仍保留在这里，可随时恢复。`
+  : '仅在你主动调整时改变引用；不操作时仍按原逻辑自动继承历史素材。')
 
 function updateRailFade() {
   const el = rail.value
@@ -771,6 +700,22 @@ watch([() => entries.value.length, collapsed, () => actionItems.value.length, ()
 .agent-ctx-count-error { flex-basis: 100%; color: var(--ac-danger, #ff9a92); font-size: 11px; }
 
 .agent-ctx-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.agent-ctx-management { flex-wrap: wrap; }
+.agent-ctx-manage {
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 1px solid var(--ac-border);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ac-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.agent-ctx-manage:hover:not(:disabled) { background: var(--ac-chip-hover); }
+.agent-ctx-manage.is-add { border-color: color-mix(in srgb, var(--ac-accent) 55%, transparent); background: color-mix(in srgb, var(--ac-accent) 12%, transparent); }
+.agent-ctx-manage:disabled { opacity: .42; cursor: default; }
+.agent-ctx-manage:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: 2px; }
 .agent-ctx-modes { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .agent-ctx-mode {
   display: inline-flex;

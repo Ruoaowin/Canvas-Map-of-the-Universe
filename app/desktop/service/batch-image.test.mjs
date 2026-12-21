@@ -9,6 +9,7 @@ import { sourceBook } from './chat-agent.js';
 import { compileMediaPlan, mediaTasksTool } from './batch-image-plan.js';
 import { openStore } from './store.js';
 import { programAcceptanceFacts } from './batch-acceptance.js';
+import { createMediaSelectionService } from './media-selection.js';
 
 const SHA = bytes => createHash('sha256').update(bytes).digest('hex');
 const token = 'fixture-session-for-autonomous-task-orchestrator';
@@ -125,7 +126,7 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanc
     const fields = body instanceof FormData ? Object.fromEntries([...body].filter(([name])=>name !== 'image[]')) : body;
     if (body instanceof FormData) for (const [index,file] of body.getAll('image[]').entries()) refs.push({order:index+1,filename:file.name,mime:file.type,sha256:SHA(Buffer.from(await file.arrayBuffer()))});
     const sequence = ++generationCount;
-    const row = {sequence,requestId:request.headers.get('idempotency-key'),path:address.pathname,prompt:fields.prompt,candidateCount:Number(fields.n ?? fields.count ?? 1),refs,startedAt:Date.now()};
+    const row = {sequence,requestId:request.headers.get('idempotency-key'),path:address.pathname,prompt:fields.prompt,modelName:fields.model,candidateCount:Number(fields.n ?? fields.count ?? 1),refs,startedAt:Date.now()};
     wires.push(row); inFlight++; peak=Math.max(peak,inFlight);
     try {
       const delay = pause(row);
@@ -144,7 +145,7 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanc
   globalThis.fetch=handler;
   const restore=()=>{if(globalThis.fetch===handler)globalThis.fetch=realFetch;};
   t.after(restore);
-  return {wires,finishes,chats,reviews,acceptanceReviews,output,restore,setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
+  return {wires,finishes,chats,reviews,acceptanceReviews,output,restore,install:()=>{globalThis.fetch=handler;},setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
 }
 
 async function serviceFixture(t,{mock,assets=[],account=authority(),dataDir:existingDir}={}) {
@@ -495,4 +496,86 @@ test('pure receipt facts classify zero delivery as failed and underfilled comple
   assert.equal(programAcceptanceFacts({items:[item('completed',1,1),item('failed',1,0)]}).verdict,'partial');
   const short=programAcceptanceFacts({items:[item('completed',4,1)]});assert.equal(short.verdict,'partial');assert.deepEqual(short.counts,{plannedTasks:1,expectedOutputs:4,completedTasks:1,failedTasks:0,returnedOutputs:1,deliveredOutputs:1,fulfilledTasks:0,shortfallTasks:1,shortfallOutputs:3});
   assert.equal(programAcceptanceFacts({items:[item('completed',4,4)]}).verdict,'complete');
+});
+
+test('model tools are read-only on query, and natural-language selection updates the pending plan monotonically without changing deliverables',async t=>{
+  const files=(await makeFiles()).slice(0,2);
+  const plan={goal:'四张参考的同款模型选择',tasks:[
+    {id:'a',tool:'generate_image',title:'目标一',prompt:'仅生成目标一',references:[1],count:1},
+    {id:'b',tool:'generate_image',title:'目标二',prompt:'仅生成目标二',references:[2],count:1},
+  ]};
+  let decisions=0,choiceCall=null;
+  const mock=mockOutbound(t,{decision:()=>{
+    decisions++;
+    if(decisions===1)return call('list_media_models',{feature:'image-to-image',parameters:{ratio:'1:1',resolution:'1K',count:1}});
+    if(decisions===2)return '当前默认为第一个候选，价格未知。';
+    if(choiceCall&&decisions===4)return call('choose_media_model',choiceCall);
+    if(decisions<=4)return call('plan_media_tasks',plan);
+    return call('plan_media_tasks',plan);
+  }});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  await fixture.req('/api/desktop/connections/provider-second',{baseUrl:mockOrigin,protocol:'openai',name:'第二供应商',models:[{id:'fixture-image-b',model:'same-real-model-name',label:'同名展示模型',adapter:'openai-images',capabilities:['text-to-image','image-to-image']}]},'PUT');
+  const candidates=[{source:'custom',modelId:'fixture-image'},{source:'custom',modelId:'fixture-image-b'}];
+  for(const feature of ['image-to-image','text-to-image'])await fixture.req('/api/desktop/routes/'+feature,{candidates,default:candidates[0]},'PUT');
+  const listing=await fixture.chat();
+  assert.equal(listing.tasks.length,0);assert.equal(listing.batch,undefined);assert.equal(mock.wires.length,0);
+  const receipt=JSON.parse(mock.chats.at(-1).messages.at(-1).content);
+  if(!receipt.currentDefault)throw Error(JSON.stringify(receipt).slice(0,1800));assert.equal(receipt.planId??null,null);assert.equal(receipt.currentDefault.billing.display,'价格未知');assert.equal(receipt.currentDefault.billing.price,null);assert.equal(receipt.groups[0].candidates.length,2);assert.ok(receipt.groups[0].candidates.every(c=>c.ref&&c.provider&&c.modelName));assert.ok(!JSON.stringify(receipt).match(/baseUrl|apiKey|credential|127\.0\.0\.1/),JSON.stringify(receipt));
+  const created=await fixture.chat(),batch=created.batch;assert.equal(batch.items.length,2);assert.equal(batch.revision,0);assert.equal(mock.wires.length,0);
+  const catalog=await fixture.req(`/api/desktop/generation-plans/${batch.batchProposalId}/models`);assert.equal(catalog.groups.length,1);assert.equal(catalog.groups[0].taskCount,2);assert.equal(catalog.groups[0].candidates.length,2);assert.equal(catalog.priceNotice,'价格未知；不按零元计算');
+  const second=catalog.groups[0].candidates.find(c=>c.modelName==='same-real-model-name');assert.ok(second);assert.notEqual(second.provider,catalog.groups[0].candidates.find(c=>c.modelName!==second.modelName).provider);
+  // “换第二个” is understood by the model, which calls the same atomic service
+  // as the dropdown; there is no natural-language keyword router on the server.
+  const ref=second.ref,staleRevision=catalog.revision;choiceCall={planId:batch.batchProposalId,revision:staleRevision,snapshotId:catalog.snapshotId,candidateRef:ref,groupKey:catalog.groups[0].key};
+  const chosen=await fixture.chat();assert.match(chosen.content,/已切换 2 项任务/);assert.match(chosen.content,/价格未知/);assert.equal(mock.wires.length,0);
+  const updated=chosen.modelSelection;assert.ok(updated);
+  assert.equal(updated.revision,1);assert.equal(updated.groups[0].selectedRef,ref);assert.equal(updated.pricePreview.display,'价格未知');assert.equal(updated.pricePreview.affectedTasks,2);
+  const reader=openStore(fixture.dataDir);const stored=reader.read('imageBatch',batch.batchProposalId);const tasks=stored.items.map(item=>reader.read('task',item.taskId));assert.ok(tasks.every(task=>task.selection.modelId==='fixture-image-b'));assert.ok(tasks.every(task=>task.prompt===plan.tasks.find(row=>row.title===task.title).prompt));assert.ok(tasks.every(task=>task.parameters.count===1&&task.references.length===1));assert.equal(stored.modelSelection.g1.ref,ref);reader.close();
+  await fixture.req(`/api/desktop/image-batches/${batch.batchProposalId}/confirm`,{scope,revision:staleRevision},'POST',409);
+  await fixture.mutate(batch,'confirm',{revision:1});const done=await fixture.wait(batch);assert.equal(done.status,'completed');assert.equal(done.acceptance.verdict,'complete');assert.equal(mock.wires.length,2);assert.ok(mock.wires.every(row=>row.modelName==='same-real-model-name'));
+  await fixture.req(`/api/desktop/generation-plans/${batch.batchProposalId}/model-selection`,{revision:1,snapshotId:catalog.snapshotId,candidateRef:catalog.groups[0].candidates.find(c=>c.ref!==ref).ref,groupKey:'g1'},'PUT',409);
+  choiceCall=null;decisions=5;const next=await fixture.chat();assert.equal(next.batch.items.length,2);const reader2=openStore(fixture.dataDir);assert.ok(next.batch.items.every(item=>reader2.read('task',item.taskId).selection.modelId==='fixture-image'),'a new plan still uses the original default, not the previous plan override');reader2.close();
+});
+
+test('model selection splits groups by real compatibility, persists revision, and rejects offline candidates or changed prices at confirmation',async t=>{
+  const base=process.env.BATCH_TEST_TMP||join(import.meta.dirname,'..','node_modules','.cache');const dir=await mkdtemp(join(base,'.media-groups-'));const store=openStore(dir);t.after(async()=>{try{store.close()}catch{};await rm(dir,{recursive:true,force:true})});
+  const option=(value,modelName,limits,billing={unit:'次',price:null})=>({value,source:'custom',provider:'供应商甲',modelName,label:modelName,limits,billing});
+  let price=10,offline=false;
+  const models={async generationOptions(feature){if(feature.includes('video'))return [option('desktop:v1','视频一',{ratios:['16:9'],resolutions:['720p'],counts:{min:1,max:4}})];return [option('desktop:m1','方形一',{ratios:['1:1'],resolutions:['1K'],counts:{min:1,max:1}},{unit:'张',price}),option('desktop:m2','宽屏二',{ratios:['16:9'],resolutions:['2K'],counts:{min:1,max:4}},{unit:'张',price:null})].filter(()=>!offline);},async select(feature,value){return {source:'custom',modelId:String(value).replace(/^desktop:/,''),model:{}};}};
+  const selection=createMediaSelectionService({store,models});
+  const mk=(id,feature,parameters,extra={})=>({id,feature,parameters,status:'confirmation_required',kind:feature.includes('video')?'video':'image',selection:{source:'custom',modelId:'m1'},...extra});
+  const tasks=[mk('a','text-to-image',{ratio:'1:1',resolution:'1K',count:1}),mk('b','text-to-image',{ratio:'16:9',resolution:'2K',count:3}),mk('v','text-to-video',{ratio:'16:9',resolution:'720p',count:1})];for(const task of tasks)store.write('task',task.id,task);
+  const batch={id:'plan-groups',confirmed:false,revision:0,modelSelection:{},items:tasks.map(task=>({taskId:task.id})),scope:{project:'p',session:'s',thread:''}};store.write('imageBatch',batch.id,batch);
+  const {result:first,snapshot}=await selection.discover({planId:batch.id});assert.equal(first.groups.length,3);assert.deepEqual(first.groups.map(g=>[g.features[0],g.taskCount]),[['text-to-image',1],['text-to-image',1],['text-to-video',1]]);
+  const wide=first.groups[1],wideModel=wide.candidates.find(c=>c.modelName==='宽屏二');assert.ok(wideModel);assert.equal(wideModel.billing.display,'价格未知');assert.ok(wide.candidates.every(c=>c.billing.display==='未知'||c.billing.display==='价格未知'));
+  const updated=await selection.update({planId:batch.id,revision:0,snapshotId:first.snapshotId,candidateRef:wideModel.ref,groupKey:wide.key});assert.equal(updated.revision,1);assert.equal(store.read('task','b').selection.modelId,'m2');assert.equal(store.read('task','a').selection.modelId,'m1');assert.equal(store.read('task','v').selection.modelId,'m1');assert.equal(store.read('task','b').prompt,undefined);assert.equal(store.read('task','b').parameters.ratio,'16:9');
+  await assert.rejects(()=>selection.update({planId:batch.id,revision:0,snapshotId:first.snapshotId,candidateRef:wideModel.ref,groupKey:wide.key}),e=>e.code==='DESKTOP_PLAN_REVISION_CONFLICT');
+  // A later snapshot marks the selected candidate offline.
+  await selection.discover({planId:batch.id});offline=true;
+  // Simulate the stored selection pointing at a candidate the provider removed.
+  const stored=store.read('imageBatch',batch.id);store.write('imageBatch',batch.id,{...stored,modelSelection:{...stored.modelSelection,[wide.key]:{...stored.modelSelection[wide.key],optionId:'desktop:removed'}}});store.write('task','b',{...store.read('task','b'),selection:{source:'custom',modelId:'removed'}});
+  await assert.rejects(()=>selection.validateForConfirm(batch.id,1),e=>e.code==='DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
+  // Restore candidate existence but change a known platform price; confirmation refuses silently using the old quote.
+  offline=false;price=11;store.write('imageBatch',batch.id,{...store.read('imageBatch',batch.id),modelSelection:{g1:{optionId:'desktop:m1',billing:{unit:'张',price:10}}}});
+  await assert.rejects(()=>selection.validateForConfirm(batch.id,1),e=>e.code==='DESKTOP_PLAN_PRICE_CHANGED');
+  store.close();
+});
+
+test('a pending plan keeps its selected model across service restart, and failed execution retries with that same plan selection',async t=>{
+  const files=(await makeFiles()).slice(0,1);
+  const plan={goal:'重启与重试保持模型选择',tasks:[{id:'one',tool:'generate_image',title:'重试目标',prompt:'重启后失败再重试',references:[1],count:1}]};
+  const firstMock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan)});
+  const first=await serviceFixture(t,{mock:firstMock,assets:files});
+  await first.req('/api/desktop/connections/restart-provider-b',{baseUrl:mockOrigin,protocol:'openai',name:'重启供应商乙',models:[{id:'fixture-image-restart-b',model:'restart-real-model-b',label:'重启候选乙',adapter:'openai-images',capabilities:['text-to-image','image-to-image']}]},'PUT');
+  const candidates=[{source:'custom',modelId:'fixture-image'},{source:'custom',modelId:'fixture-image-restart-b'}];for(const feature of ['image-to-image','text-to-image'])await first.req('/api/desktop/routes/'+feature,{candidates,default:candidates[0]},'PUT');
+  const created=await first.chat(),planId=created.batch.batchProposalId;const listing=await first.req(`/api/desktop/generation-plans/${planId}/models`);const selected=listing.groups[0].candidates.find(row=>row.modelName==='restart-real-model-b');assert.ok(selected);assert.deepEqual(selected.billing,{unit:'上游供应商计量单位（以实际账单为准）',price:null,display:'价格未知'});
+  const updated=await first.req(`/api/desktop/generation-plans/${planId}/model-selection`,{revision:0,snapshotId:listing.snapshotId,candidateRef:selected.ref,groupKey:listing.groups[0].key},'PUT');assert.equal(updated.revision,1);assert.equal(firstMock.wires.length,0);await first.service.close();firstMock.restore();
+  let attempts=0;const secondMock=mockOutbound(t,{decision:()=>{throw Error('planning must not run during execution recovery');},failure:row=>row.prompt.startsWith('重启后失败再重试')&&++attempts===1?422:false});
+  const second=await serviceFixture(t,{mock:secondMock,dataDir:first.dataDir});
+  for(const feature of ['image-to-image','text-to-image'])await second.req('/api/desktop/routes/'+feature,{candidates,default:candidates[0]},'PUT');
+  const reopened=await second.status(created.batch);assert.equal(reopened.revision,1);assert.equal(reopened.items[0].modelId,'fixture-image-restart-b');assert.equal(reopened.items[0].submission,null);
+  await second.mutate(created.batch,'confirm',{revision:1});const failed=await second.wait(created.batch);assert.equal(failed.status,'failed');assert.equal(failed.items[0].attempt,1);assert.equal(secondMock.wires.length,1);assert.equal(secondMock.wires[0].modelName,'restart-real-model-b');
+  await second.mutate(created.batch,'retry',{targetId:failed.items[0].targetId,attempt:1});const done=await second.wait(created.batch);assert.equal(done.status,'completed');assert.equal(done.items[0].attempt,2);assert.equal(secondMock.wires.length,2);assert.deepEqual(secondMock.wires.map(row=>row.modelName),['restart-real-model-b','restart-real-model-b']);
+  const reader=openStore(first.dataDir);const task=reader.read('task',done.items[0].taskId);reader.close();assert.equal(task.selection.modelId,'fixture-image-restart-b');assert.equal(task.modelSelection.optionId,'desktop:fixture-image-restart-b');assert.equal(task.parameters.count,1);
+  await second.service.close();
 });

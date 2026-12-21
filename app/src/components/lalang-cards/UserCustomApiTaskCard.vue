@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import CustomSelect from '../CustomSelect.vue'
+import MediaModelPicker from './MediaModelPicker.vue'
 import { isDesktopStudio } from '../../utils/desktopStudio.js'
 const props=defineProps({task:{type:Object,required:true},api:{type:Function,required:true},isCurrent:{type:Function,required:true},autoPoll:{type:Boolean,default:true},fixedParameters:{type:Boolean,default:false}})
 const emit=defineEmits(['update','completed'])
@@ -70,7 +71,8 @@ async function read() {
     schedule()
   }
 }
-defineExpose({confirmPending:()=>waiting.value && !props.fixedParameters && !busy.value && !(canChoose.value && modelOptions.value.length && !selectedModel.value) ? act('confirm') : false})
+async function modelsUpdated(){try{const result=await props.api('GET','/api/me/custom-api/tasks/'+encodeURIComponent(props.task.id));if(!disposed&&props.isCurrent())emit('update',result.task)}catch(reason){if(props.isCurrent())error.value=reason.message}}
+defineExpose({confirmPending:()=>waiting.value && !props.fixedParameters && !busy.value ? act('confirm') : false})
 async function act(operation) {
   if (busy.value || !props.isCurrent()) return
   busy.value = true
@@ -79,11 +81,11 @@ async function act(operation) {
     const path = '/api/me/custom-api/tasks/' + encodeURIComponent(props.task.id)
     if (operation === 'confirm' && !props.fixedParameters) {
       parameters.value[numericKey.value] = normalizeNumber(numericValue.value)
-      const result = await props.api('PUT', path, { prompt: prompt.value, parameters: parameters.value, ...(canChoose.value && modelId.value!==taskModel(props.task) ? {modelId:modelId.value} : {}) })
-      if(disposed || !props.isCurrent() || result.task.status!=='confirmation_required' || (canChoose.value && taskModel(result.task)!==modelId.value)) throw Error('任务或模型已变化，请重新确认。')
+      const result = await props.api('PUT', path, { prompt: prompt.value, parameters: parameters.value })
+      if(disposed || !props.isCurrent() || result.task.status!=='confirmation_required') throw Error('任务或模型已变化，请重新确认。')
       patch(result.task)
     }
-    const result = await props.api('POST', path + '/' + operation)
+    const result = await props.api('POST', path + '/' + operation, operation==='confirm' && props.task.revision!==undefined ? {revision:props.task.revision} : {})
     patch(result.task)
     schedule()
     return result.task.status
@@ -100,11 +102,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 <template>
  <section class="custom-api-task" :aria-busy="busy||['submitting','processing'].includes(task.status)">
   <header><strong>{{ task.kind==='video'?'视频':'图片' }} · {{ billingSource==='platform'?'平台模型':'自定义 API' }}</strong><span>{{ {confirmation_required:'待确认',submitting:'正在提交',processing:'生成中',completed:'已完成',failed:'失败',cancelled:'已取消'}[task.status] }}</span></header>
-  <div v-if="canChoose && modelOptions.length" class="task-param task-model">
-    <span>生成模型</span>
-    <CustomSelect v-model="modelId" :options="modelOptions" aria-label="生成模型" panel-class="task-choice-panel" :disabled="busy" @change="adjustParameters" />
-    <small v-if="!selectedModel">原模型已不在候选列表，请重新选择。</small>
-  </div>
+  <MediaModelPicker v-if="canChoose" :plan-id="task.id" :api="api" :revision="task.revision ?? 0" @updated="modelsUpdated" />
   <p v-else>{{ task.model }} · {{ task.source==='platform'?'平台积分计费':'上游 Key 计费' }}</p>
   <template v-if="waiting">
     <template v-if="!fixedParameters">
@@ -133,7 +131,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
       </div>
     </template>
     <div class="task-actions">
-      <button type="button" class="task-confirm" :disabled="busy || (canChoose && modelOptions.length>0 && !selectedModel)" @click="act('confirm')">确认生成</button>
+      <button type="button" class="task-confirm" :disabled="busy" @click="act('confirm')">确认生成</button>
       <button type="button" :disabled="busy" @click="act('cancel')">取消</button>
     </div>
   </template>

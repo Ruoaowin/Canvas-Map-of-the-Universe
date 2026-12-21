@@ -36,6 +36,10 @@
         </div>
 
         <form class="ch-composer" data-ch="composer" @submit.prevent="submit" @dragover="allowChatImageDrop" @drop="onMessageImageDrop">
+          <div v-if="agentMaterialIssue > 0" class="ch-material-issue" role="alert">
+            <span>有 {{ agentMaterialIssue }} 张引用的原图不可用，需要移除或重新添加。</span>
+            <button type="button" data-ch="resolve-materials" @click="emit('open-agent-materials')">处理素材</button>
+          </div>
           <slot v-if="currentMode === 'agent' && activeDraft.params.useHistory" name="agent-image-context" :has-explicit="imageFileCount > 0" :open-picker="openFilePicker" />
           <div class="ch-composer-head" :class="{ 'is-attached': hideAttachTrigger || files.length > 0, 'is-quiet': quietHead }">
             <!-- Keep native Space activation ahead of the window-level canvas shortcut on the home page. -->
@@ -217,6 +221,10 @@
             </button>
             <button v-if="conversationTitle" type="button" class="ch-icon" data-ch="open-library" aria-label="提示词库" title="提示词库" @click="emit('open-cases')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v14m0-14C9 4 6 4 3 5v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1Z" /></svg>
+            </button>
+            <button v-if="currentMode === 'agent' && activeDraft.params.useHistory && agentMaterialCount > 0" type="button" class="ch-icon ch-material-entry" :class="{ 'is-warning': agentMaterialIssue > 0 }" data-ch="materials" :aria-label="`管理历史素材，共 ${agentMaterialCount} 张${agentMaterialIssue > 0 ? `，${agentMaterialIssue} 张原图不可用` : ''}`" :title="agentMaterialIssue > 0 ? `历史素材：${agentMaterialIssue} 张原图不可用` : `历史素材 · ${agentMaterialCount}`" :aria-expanded="agentMaterialsOpen" @click="emit('toggle-agent-materials')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="14" height="12" rx="2" /><path d="M8 4h10a2 2 0 0 1 2 2v10M7 15l3-3 2.5 2 2-2L19 15" /></svg>
+              <span class="ch-material-count" aria-hidden="true">{{ agentMaterialCount }}</span>
             </button>
 
             <button type="submit" class="ch-send" data-ch="submit" :aria-label="submitLabel" :title="submitLabel" :disabled="busy || !canSubmit">
@@ -470,8 +478,11 @@ const props = defineProps({
   inheritsAgentImages: { type: Function, default: null },
   // 四的澄清快照已提供「补图」动作时，补图入口只保留面板/胶囊中的那一处，输入区不再重复。
   supplementViaPanel: { type: Boolean, default: false },
+  agentMaterialCount: { type: Number, default: 0 },
+  agentMaterialIssue: { type: Number, default: 0 },
+  agentMaterialsOpen: { type: Boolean, default: false },
 })
-const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image'])
+const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image', 'toggle-agent-materials', 'open-agent-materials'])
 
 const historyId = `studio-history-${useId()}`
 const historyPanel = ref(null)
@@ -1994,6 +2005,49 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 }
 .ch-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .ch-icon:hover { background: var(--ch-chip-hover); color: var(--ch-text); }
+.ch-material-entry { position: relative; }
+.ch-material-entry[aria-expanded='true'] { background: var(--ch-selected); color: var(--ch-text); }
+.ch-material-entry.is-warning { color: var(--danger, #e87878); }
+.ch-material-count {
+  position: absolute;
+  top: 0;
+  right: -1px;
+  display: grid;
+  place-items: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--ch-card);
+  color: var(--ch-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.ch-material-entry.is-warning .ch-material-count { background: var(--danger, #b94141); color: #fff; }
+.ch-material-issue {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger, #c24446) 45%, transparent);
+  border-radius: 8px;
+  color: var(--danger, #e87878);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.ch-material-issue button {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
 .ch-send {
   display: grid;
   place-items: center;

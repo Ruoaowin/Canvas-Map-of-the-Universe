@@ -67,7 +67,7 @@ function fallbackReason(error) {
 }
 
 export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
-  imageBatches, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
+  imageBatches, selection: mediaSelection, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -208,8 +208,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const review=options.review;
           const native=!review && !cloud && selection.model.tools===true && !selection.callScript;
           const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
-          const tools=review ? [] : availableTools({...options,vision});
-          const guide=review ? '' : agentGuide({...options,tools,native});
+          const tools=review ? [] : availableTools({...options,vision,selection:mediaSelection});
+          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection});
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
           const factualReview=Boolean(body.turnContext?.taskAttachments && !organize);
@@ -329,7 +329,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }
         }
       };
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection});
       attachmentAccount?.assertCurrent();
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
