@@ -1,0 +1,93 @@
+/* The same reading surface for the creation thread and the floating assistant.
+   Keep an opaque fallback when glass is disabled or not supported. */
+.generation-plan {
+  --plan-surface: var(--ch-card, var(--desk-panel, var(--ui-surface, #242527)));
+  --plan-ink: var(--ch-text, var(--desk-ink, var(--ui-text, #f4f6fa)));
+  --plan-muted: var(--desk-muted, var(--ch-muted, var(--ui-muted, #b9c4d4)));
+  --plan-danger: var(--desk-danger, var(--ch-danger, var(--ui-danger, #ffabb1)));
+  --plan-line: color-mix(in srgb, var(--plan-ink) 12%, transparent);
+  --plan-hover: color-mix(in srgb, var(--plan-ink) 9%, transparent);
+  --plan-action: var(--desk-link, var(--ui-action, #2456c6));
+  --plan-action-ink: var(--desk-on-link, var(--ui-on-action, #fff));
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid var(--plan-line);
+  background: var(--plan-surface);
+  color: var(--plan-ink);
+  overflow-wrap: anywhere;
+}
+
+@supports (backdrop-filter: blur(6px)) {
+  @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+    html:not(.theme-glass[data-studio-glass-level="实色"]) .generation-plan {
+      --plan-mask: clamp(68%, calc(var(--studio-reading-glass-mask, .82) * 90%), 84%);
+      background: color-mix(in srgb, var(--plan-surface) var(--plan-mask), transparent);
+      backdrop-filter: blur(18px) saturate(1.12);
+      box-shadow: inset 0 1px 0 var(--ch-user-rim, rgb(255 255 255 / .12));
+    }
+  }
+}
+.generation-plan button.task-confirm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-height: 34px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--plan-action);
+  color: var(--plan-action-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.generation-plan button.task-confirm:hover:enabled { background: color-mix(in srgb, var(--plan-action) 89%, var(--plan-action-ink)); }
+.generation-plan button.task-confirm:disabled { opacity: .55; cursor: default; }
+.generation-plan :is(button, summary):focus-visible { outline: 2px solid var(--desk-link, var(--ui-focus, currentColor)); outline-offset: 2px; }
+
+/* The project's CustomSelect portals are mounted under body, outside the card. */
+.cselect-panel-portal.task-choice-panel {
+  --task-menu-surface: var(--ui-surface, #242527);
+  --task-menu-ink: var(--ui-text, #f3f5f8);
+  gap: 2px;
+  padding: 4px;
+  border-color: color-mix(in srgb, var(--task-menu-ink) 14%, transparent);
+  border-radius: 12px;
+  background: var(--task-menu-surface);
+  color: var(--task-menu-ink);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+}
+.cselect-panel-portal.task-choice-panel.light {
+  --task-menu-surface: var(--ui-surface, #fff);
+  --task-menu-ink: var(--ui-text, #172033);
+}
+@supports (backdrop-filter: blur(12px)) {
+  @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+    html.theme-glass:not([data-studio-glass-level="实色"]) .cselect-panel-portal.task-choice-panel {
+      background: color-mix(in srgb, var(--task-menu-surface) calc(14% + var(--studio-reading-glass-mask, .84) * 86%), transparent);
+      backdrop-filter: blur(12px);
+    }
+  }
+}
+.cselect-panel-portal.task-choice-panel .cselect-option,
+.cselect-panel-portal.task-choice-panel .cselect-option.active {
+  flex: none;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.cselect-panel-portal.task-choice-panel .cselect-option:is(:hover, :focus-visible) { background: color-mix(in srgb, currentColor 9%, transparent); }
+.task-choice-panel .cselect-option:focus-visible { outline: 2px solid var(--ui-focus, currentColor); outline-offset: -2px; }
+.task-choice-panel .cselect-option-copy strong { font-size: 13px; font-weight: 550; }
+.task-choice-panel .cselect-option .cselect-option-copy small { color: var(--ui-muted, var(--task-menu-ink)); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
+.task-choice-panel .cselect-check { background: transparent; color: inherit; }

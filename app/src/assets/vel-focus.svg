@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="-750 -750 1500 1500" fill="none" color-interpolation-filters="sRGB">
+  <!-- One continuous lens rim. Its shoulders sit just below the optical centre.
+       All focal planes share the same contour; there is no light under the logo. -->
+  <defs>
+    <path id="rim" d="M0 -438 C263 -438 513 -228 513 30 C513 256 259 445 0 445
+                      C-259 445 -513 256 -513 30 C-513 -228 -263 -438 0 -438Z"/>
+    <filter id="air" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="38"/></filter>
+    <filter id="bokeh" x="-30%" y="-40%" width="160%" height="180%"><feGaussianBlur stdDeviation="70"/></filter>
+    <filter id="soft"><feGaussianBlur stdDeviation="15"/></filter>
+    <filter id="edge"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="white"><feGaussianBlur stdDeviation="2.7"/></filter>
+    <linearGradient id="near" x2="0" y2="1">
+      <stop offset=".54" stop-color="#ffafd4" stop-opacity="0"/>
+      <stop offset=".78" stop-color="#ffb9dc" stop-opacity=".07"/>
+      <stop offset=".91" stop-color="#ffbedb" stop-opacity=".76"/>
+      <stop offset=".96" stop-color="#ffcee5"/>
+    </linearGradient>
+    <linearGradient id="shoulder" x2="0" y2="1">
+      <stop offset=".32" stop-color="#ff76bc" stop-opacity=".08"/>
+      <stop offset=".51" stop-color="#ff93cd" stop-opacity=".24"/>
+      <stop offset=".69" stop-color="#ffc5df" stop-opacity=".54"/>
+      <stop offset=".8" stop-color="#ffe1f0"/>
+      <stop offset=".88" stop-color="#ffd2e9"/>
+      <stop offset=".98" stop-color="#ffcce5" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="diffuse" x2="0" y2="1">
+      <stop offset=".33" stop-color="#ff87c8" stop-opacity=".33"/>
+      <stop offset=".5" stop-color="#ffbada" stop-opacity=".72"/>
+      <stop offset=".66" stop-color="#fff8fb"/>
+      <stop offset=".76" stop-color="#fff6fc" stop-opacity=".98"/>
+      <stop offset=".88" stop-color="#ffebf6" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="pearl" x2="0" y2="1">
+      <stop offset=".34" stop-color="#ffd5ec" stop-opacity=".53"/>
+      <stop offset=".5" stop-color="#fff7fc" stop-opacity=".95"/>
+      <stop offset=".66" stop-color="#fff"/>
+      <stop offset=".77" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="focus" x2="0" y2="1">
+      <stop offset=".5" stop-color="white"/>
+      <stop offset=".67" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <use xlink:href="#rim" stroke="url(#near)" stroke-width="184" filter="url(#bokeh)"/>
+  <use xlink:href="#rim" stroke="url(#shoulder)" stroke-width="98" filter="url(#air)"/>
+  <use xlink:href="#rim" stroke="url(#diffuse)" stroke-width="39" filter="url(#soft)" transform="scale(1.008)"/>
+  <use xlink:href="#rim" stroke="url(#pearl)" stroke-width="21" filter="url(#edge)" transform="scale(1.005)"/>
+  <use xlink:href="#rim" stroke="url(#focus)" stroke-width="15" filter="url(#white)"/>
+</svg>

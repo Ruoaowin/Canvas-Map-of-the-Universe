@@ -1,10 +1,16 @@
 <template>
-  <div class="app-shell" :class="[theme, { 'enter-done': enterDone, 'desktop-canvas-shell': isDesktopStudio, 'has-studio-wallpaper': isDesktopStudio && !!currentWallpaper.src }]"
+  <div class="app-shell" :class="[theme, { 'enter-done': enterDone, 'desktop-canvas-shell': isDesktopStudio, 'has-studio-wallpaper': isDesktopStudio && !!currentWallpaper.src, [`is-boot-${launchPhase}`]: isDesktopStudio }]"
     :data-frost-wall="currentWallpaper.custom ? undefined : currentWallpaper.frostTone" :style="wallpaperShellStyle">
     <div class="workspace-canvas-backdrop" aria-hidden="true">
       <div class="canvas-hint-dots" :class="{ 'is-light': theme === 'light' }"></div>
     </div>
-    <div class="enter-overlay" :class="{ 'enter-active': entering }"></div>
+    <div v-if="!isDesktopStudio" class="enter-overlay" :class="{ 'enter-active': entering }"></div>
+    <div v-if="launchActive" class="vel-launch" data-vel-launch-layer aria-hidden="true">
+      <div class="vel-launch-warm"></div>
+      <div class="vel-launch-lens">
+        <div class="vel-launch-aperture"><div class="vel-launch-art"></div></div>
+      </div>
+    </div>
     <svg style="position:fixed;z-index:-1;pointer-events:none;visibility:hidden" aria-hidden="true">
       <defs>
         <filter id="glass-r">
@@ -291,11 +297,13 @@
     <DesktopMediaImportDialog v-if="mediaLinkTarget" :busy="mediaLinkBusy" :error="mediaLinkError"
       @close="closeMediaLinkImport" @import="importCanvasMediaLink" />
     <CanvasImageInfoDialog v-if="imageInfoTarget" :card="imageInfoTarget.card" :asset-id="imageInfoTarget.assetId" @close="imageInfoTarget = null" />
-    <main class="main-area">
+    <main class="main-area" :inert="launchActive && launchPhase !== 'settled'">
       <section v-if="isDesktopStudio" class="page studio-creation-page" :class="{ active: isCreationPage }" data-page="creation">
         <StudioCreationHome
           ref="studioCreationHome"
           :active="isCreationPage"
+          :boot-phase="launchPhase"
+          :style="launchStyle"
           :theme="theme"
           :prompt-source="desktopPromptSource"
           :model-options="studioCreationModels"
@@ -2955,6 +2963,7 @@ import DesktopStudioSettings from './DesktopStudioSettings.vue'
 import DesktopAssetPage from './DesktopAssetPage.vue'
 import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
+import '../styles/vel-launch.css'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
 import { agentImageId, agentMessageImageEntries, agentMaterialTrayState, AGENT_IMAGE_MISSING, bindAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
@@ -3435,6 +3444,160 @@ const canvasLoadingDotColor = computed(() => theme.value === 'light' ? 'rgba(71,
 const countOptions = IMAGE_COUNT_OPTIONS
 const cntLabel = computed(() => normalizeImageCount(cnt.value) + '张')
 const entering = ref(true), enterDone = ref(false)
+// Cold/update renderer lifetime only. Tray restore and SPA navigation never
+// remount this shell, so the launch layer naturally runs once per process boot.
+const prefersReducedLaunch = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+const launchActive = ref(isDesktopStudio && !prefersReducedLaunch && !window.__WALANGX_VEL_LAUNCH__)
+const launchPhase = ref(launchActive.value ? 'intro' : 'done')
+const launchStyle = reactive({ '--vel-boot-x':'0px', '--vel-boot-y':'0px', '--vel-boot-scale':'1' })
+let launchReady = false, launchReadyResolve, launchSkipped = false, launchFrameId = 0, launchFrameLast = 0
+const launchFrameTimes = []
+let launchObserver, launchDpi, launchFrameTotal = 0, launchFrameMax = 0
+const launchDiagnostics = {}
+const launchReadyPromise = new Promise(resolve => { launchReadyResolve = resolve })
+const launchWait = ms => new Promise(resolve => window.setTimeout(resolve, ms))
+function publishLaunchDiagnostics(extra = {}) {
+  if (typeof window === 'undefined') return
+  Object.assign(launchDiagnostics, extra, {
+    phase: launchPhase.value, active: launchActive.value, ready: launchReady,
+    frames: launchFrameTimes.slice(), averageFrameMs: launchFrameTotal / (launchFrameTimes.length || 1), maxFrameMs: launchFrameMax,
+  })
+  window.__WALANGX_VEL_LAUNCH__ = { ...launchDiagnostics }
+}
+function measureVelLaunchTarget() {
+  if (!launchActive.value || typeof document === 'undefined') return
+  // Measure the untransformed slot. Cancelling a CSS animation even just for
+  // a layout read restarts the fade when fonts or project data arrive.
+  const rect = document.querySelector('.studio-creation-page.active .ch-mark-slot')?.getBoundingClientRect()
+  if (!rect?.width || !rect.height) return
+  launchStyle['--vel-boot-x'] = `${window.innerWidth / 2 - (rect.left + rect.width / 2)}px`
+  launchStyle['--vel-boot-y'] = `${window.innerHeight / 2 - (rect.top + rect.height / 2)}px`
+  const lensWidth = document.querySelector('.vel-launch-lens')?.offsetWidth || 0
+  launchStyle['--vel-boot-scale'] = String(Math.min(330, lensWidth * .258) / rect.width)
+  publishLaunchDiagnostics({ target: { x:window.innerWidth/2, y:window.innerHeight/2, normalLeft:rect.left, normalTop:rect.top, width:rect.width, height:rect.height, scale:Number(launchStyle['--vel-boot-scale']) } })
+}
+function sampleVelLaunchFrames(time) {
+  if (!launchActive.value) return
+  const foreground = document.visibilityState === 'visible' && document.hasFocus()
+  if (launchFrameLast && foreground) {
+    const delta = Math.round((time - launchFrameLast) * 100) / 100
+    if (delta > 0 && launchFrameTimes.length < 2000) {
+      launchFrameTimes.push(delta)
+      launchFrameTotal += delta
+      launchFrameMax = Math.max(launchFrameMax, delta)
+    }
+  }
+  launchFrameLast = foreground ? time : 0
+  launchFrameId = window.requestAnimationFrame(sampleVelLaunchFrames)
+}
+function releaseLaunchInput() {
+  launchObserver?.disconnect()
+  launchDpi?.removeEventListener('change', watchLaunchDpi)
+  window.removeEventListener('dblclick', skipVelLaunch, true)
+  window.removeEventListener('keydown', skipVelLaunch, true)
+  window.removeEventListener('resize', onVelLaunchResize)
+}
+function watchLaunchDpi() {
+  launchDpi = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+  launchDpi.addEventListener('change', watchLaunchDpi, { once: true })
+  measureVelLaunchTarget()
+}
+function finishVelLaunchImmediately() {
+  if (!launchActive.value) return
+  releaseLaunchInput()
+  launchActive.value = false
+  launchReadyResolve?.()
+  launchPhase.value = 'done'
+  if (launchFrameId) window.cancelAnimationFrame(launchFrameId)
+  launchFrameId = 0
+  publishLaunchDiagnostics({ finishedAt: performance.now(), skipped: launchSkipped })
+}
+function skipVelLaunch(event) {
+  if (!launchActive.value || launchPhase.value === 'settled') return
+  if (event?.type === 'keydown' && event.key !== 'Escape') return
+  event?.preventDefault?.()
+  event?.stopImmediatePropagation?.()
+  launchSkipped = true
+  if (!launchReady) {
+    // Static loading base only; still block input until the real shell is ready.
+    launchPhase.value = 'loading'
+    publishLaunchDiagnostics()
+    return
+  }
+  finishVelLaunchImmediately()
+}
+async function announceVelLaunchReady() {
+  if (!launchActive.value || launchReady) return
+  await nextTick()
+  try { await document.fonts?.ready } catch {}
+  try {
+    const logo = new Image()
+    logo.src = '/lockup.png'
+    await logo.decode?.()
+  } catch {}
+  let previousLayout
+  while (launchActive.value) {
+    await new Promise(resolve => window.requestAnimationFrame(resolve))
+    const home = document.querySelector('.studio-creation-page.active .ch-stage')
+    const boxes = ['.ch-mark-slot', '.ch-greeting', '.ch-composer'].map(selector => home?.querySelector(selector)?.getBoundingClientRect())
+    if (boxes.some(box => !box?.width || !box.height)) { finishVelLaunchImmediately(); return }
+    const layout = boxes.flatMap(({ x, y, width, height }) => [x, y, width, height]).join(',')
+    if (layout === previousLayout) break
+    previousLayout = layout
+  }
+  if (!launchActive.value) return
+  measureVelLaunchTarget()
+  launchReady = true
+  launchReadyResolve?.()
+  publishLaunchDiagnostics()
+  if (launchSkipped) finishVelLaunchImmediately()
+}
+async function runVelLaunch() {
+  if (!launchActive.value) return
+  const started = performance.now()
+  watchLaunchDpi()
+  launchObserver = new ResizeObserver(onVelLaunchResize)
+  document.querySelectorAll('.studio-creation-page :is(.ch-mark-slot, .ch-scroll, .ch-stage)').forEach(el => launchObserver.observe(el))
+  launchFrameId = window.requestAnimationFrame(sampleVelLaunchFrames)
+  publishLaunchDiagnostics({ startedAt:started })
+  await launchWait(Math.max(0, 1600 - (performance.now() - started)))
+  if (!launchActive.value) return
+  if (!launchReady) {
+    if (launchPhase.value !== 'loading') launchPhase.value = 'wait'
+    publishLaunchDiagnostics()
+    // A slow project is not a ready project. A skip here keeps just the
+    // static loading base until the real view is stable or is unmounted.
+    await launchReadyPromise
+    if (!launchActive.value || !launchReady) return
+  }
+  if (launchPhase.value === 'loading') return
+  measureVelLaunchTarget()
+  const mark = document.querySelector('.studio-creation-page .ch-mark')
+  if (!mark) { finishVelLaunchImmediately(); return }
+  let animationDone
+  const ended = new Promise(resolve => { animationDone = resolve })
+  let fallback
+  const onAnimationEnd = event => {
+    if (event.target === mark && String(event.animationName || '').includes('vel-mark-return')) animationDone()
+  }
+  mark.addEventListener('animationend', onAnimationEnd)
+  launchPhase.value = 'exit'
+  publishLaunchDiagnostics({ exitStartedAt:performance.now(), exitFrame: launchFrameTimes.length })
+  fallback = window.setTimeout(() => animationDone(), 850)
+  await ended
+  window.clearTimeout(fallback)
+  mark.removeEventListener('animationend', onAnimationEnd)
+  if (!launchActive.value) return
+  // CSS animations have finished on compositor frames. Swap only classes that
+  // resolve to the same final layout, then leave the frozen homepage interactive.
+  launchPhase.value = 'settled'
+  releaseLaunchInput()
+  publishLaunchDiagnostics({ settledAt:performance.now(), settledFrame: launchFrameTimes.length })
+  await launchWait(300)
+  if (!launchActive.value) return
+  finishVelLaunchImmediately()
+}
+function onVelLaunchResize() { if (launchActive.value) measureVelLaunchTarget() }
 const showViewer = ref(false), viewerImg = ref(''), viewerZoom = ref(100), viewerX = ref(0), viewerY = ref(0), isDragging = ref(false)
 const viewerOverlayRef = ref(null)
 const viewerLibraryOrigin = ref('')
@@ -25112,9 +25275,25 @@ onUnmounted(() => {
   window.removeEventListener('message', handleThemeInspectorMessage)
   document.removeEventListener('pointerdown', handleThemeInspectorPointerdown, true)
   document.removeEventListener('click', handleThemeInspectorClick, true)
+  finishVelLaunchImmediately()
 })
 
 onMounted(async () => {
+  try {
+    await initializeWorkbenchView()
+  } catch (error) {
+    // Never leave the waiting lens above an initialization failure.
+    finishVelLaunchImmediately()
+    throw error
+  }
+})
+async function initializeWorkbenchView() {
+  if (launchActive.value) {
+    window.addEventListener('dblclick', skipVelLaunch, true)
+    window.addEventListener('keydown', skipVelLaunch, true)
+    window.addEventListener('resize', onVelLaunchResize)
+    void runVelLaunch()
+  }
   canvasImportTool.startBridge()
   canvasImportTool.syncPageStateAttributes(null)
   document.addEventListener('pointerdown', closeCanvasMenusOnOutsidePointer)
@@ -25154,19 +25333,18 @@ onMounted(async () => {
   if (user.value) { refreshCredits(); updateGlide() }
   else { updateGlide() }
   await openRequestedWorkspaceSection()
+  await announceVelLaunchReady()
   startDesktopLiveUpdates()
-  // 进场动画：从智能体位置逐渐亮起
-  requestAnimationFrame(() => {
+  // Desktop uses the measured real-logo launch. Web keeps its existing intro.
+  if (isDesktopStudio) { entering.value = false; enterDone.value = true }
+  else requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       entering.value = true
-      setTimeout(() => {
-        entering.value = false
-        enterDone.value = true
-      }, 1200)
+      setTimeout(() => { entering.value = false; enterDone.value = true }, 1200)
     })
   })
   document.addEventListener('click', closeProjectMenusOnDocumentClick)
-})
+}
 
 watch(tab, () => nextTick(updateGlide))
 function onAppCreditsUpdated() {

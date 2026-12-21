@@ -32,6 +32,7 @@ app.use(router)
 function finishBoot() {
   const loader = document.getElementById('app-loading')
   if (!loader) return
+  if (isDesktopStudio) { loader.remove(); return }
   loader.setAttribute('aria-busy', 'false')
   loader.classList.add('is-leaving')
   window.setTimeout(() => loader.remove(), 240)

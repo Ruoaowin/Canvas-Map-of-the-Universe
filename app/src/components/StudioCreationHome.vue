@@ -1,7 +1,7 @@
 <template>
   <section
     class="ch-home"
-    :class="[`is-${themeKey}`, { 'is-active': active, 'is-dragging': dragging, 'is-conversation': conversationTitle, 'has-agent-context': showAgentContext }]"
+    :class="[`is-${themeKey}`, `is-vel-${bootPhase}`, { 'is-active': active, 'is-dragging': dragging, 'is-conversation': conversationTitle, 'has-agent-context': showAgentContext }]"
     data-ch="home"
     :data-ch-mode="currentMode"
     :data-ch-theme="themeKey"
@@ -15,7 +15,7 @@
       <div class="ch-stage">
         <template v-if="!conversationTitle">
           <header class="ch-brand">
-            <span class="ch-mark" role="img" aria-label="Vel 哇浪"></span>
+            <span class="ch-mark-slot"><span class="ch-mark" role="img" aria-label="Vel 哇浪"></span></span>
           </header>
           <h1 class="ch-greeting" data-ch="greeting">{{ greeting }}</h1>
         </template>
@@ -481,6 +481,7 @@ const props = defineProps({
   agentMaterialCount: { type: Number, default: 0 },
   agentMaterialIssue: { type: Number, default: 0 },
   agentMaterialsOpen: { type: Boolean, default: false },
+  bootPhase: { type: String, default: 'done' },
 })
 const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image', 'toggle-agent-materials', 'open-agent-materials'])
 
@@ -1523,9 +1524,12 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   width: min(1104px, 100%);
   margin-inline: auto;
 }
-.ch-stage :slotted(*) { margin-block-start: clamp(20px, 3vh, 32px); }
+/* Space only top-level results. Applying this to all slot descendants also
+   inserts a second 32px gap inside short chat bubbles and plan controls. */
+.ch-stage > :slotted(*) { margin-block-start: clamp(20px, 3vh, 32px); }
 
 .ch-brand { display: flex; justify-content: center; }
+.ch-mark-slot { flex: none; }
 .ch-mark {
   --ch-mark-h: 65px;
   display: block;
@@ -1536,6 +1540,43 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   clip-path: polygon(0 0, 100% 0, 100% 36%, 98% 42%, 98% 78%, 97.5% 86%, 97.5% 100%, 0 100%);
 }
 .ch-home.is-dark .ch-mark { filter: brightness(0) invert(1); opacity: .94; }
+.ch-home:is(.is-vel-intro,.is-vel-wait,.is-vel-exit) {
+  --vel-origin: translate3d(var(--vel-boot-x),var(--vel-boot-y),0) scale(var(--vel-boot-scale));
+  background-image: none;
+  pointer-events: none;
+}
+.ch-home:is(.is-vel-intro,.is-vel-wait,.is-vel-exit) * { pointer-events: none !important; }
+.ch-home:is(.is-vel-intro,.is-vel-wait,.is-vel-exit) .ch-scroll { scrollbar-color: transparent transparent; }
+.ch-home:is(.is-vel-intro,.is-vel-wait,.is-vel-exit) .ch-mark {
+  position: relative;
+  z-index: 2;
+  will-change: transform, opacity;
+}
+.ch-home:is(.is-vel-intro,.is-vel-wait) .ch-mark {
+  transform: var(--vel-origin);
+  animation: vel-mark-arrive .57s ease-out .55s both;
+}
+.ch-home.is-vel-exit .ch-mark { animation: vel-mark-return .7s cubic-bezier(.33,.54,.18,1) both; }
+.ch-home:is(.is-vel-intro,.is-vel-wait) .ch-stage > :not(.ch-brand) { opacity: 0; }
+.ch-home.is-vel-exit .ch-greeting { animation: vel-home-reveal .27s ease-out .36s both; }
+.ch-home.is-vel-exit .ch-composer { animation: vel-home-reveal .25s ease-out .42s both; }
+.ch-home.is-vel-exit .ch-stage > :not(.ch-brand,.ch-greeting,.ch-composer) { animation: vel-home-reveal .22s ease-out .48s both; }
+:global(.desktop-canvas-shell:not(.has-studio-wallpaper) .ch-home.is-vel-exit::before) {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(var(--ch-dot) 1px,transparent 1px) -1px -1px / 22px 22px;
+  animation: vel-home-reveal .5s ease-out .2s both;
+}
+@keyframes vel-mark-arrive {
+  from { opacity: 0; filter: brightness(0) invert(1); }
+  to { opacity: 1; filter: brightness(0) invert(1); }
+}
+@keyframes vel-mark-return {
+  0% { opacity: 1; filter: brightness(0) invert(1); transform: var(--vel-origin); }
+  100% { transform: none; }
+}
+@keyframes vel-home-reveal { from { opacity:0; } to { opacity:1; } }
 
 .ch-greeting {
   margin: clamp(10px, 1.8vh, 18px) 0 clamp(42px, 5.5vh, 50px);

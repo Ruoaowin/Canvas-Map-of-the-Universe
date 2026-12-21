@@ -2,11 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import CustomSelect from '../CustomSelect.vue'
 import MediaModelPicker from './MediaModelPicker.vue'
+import './generation-plan.css'
 import { isDesktopStudio } from '../../utils/desktopStudio.js'
 const props=defineProps({task:{type:Object,required:true},api:{type:Function,required:true},isCurrent:{type:Function,required:true},autoPoll:{type:Boolean,default:true},fixedParameters:{type:Boolean,default:false}})
 const emit=defineEmits(['update','completed'])
 const busy=ref(false),error=ref(''),prompt=ref(props.task.prompt),parameters=ref({...props.task.parameters});let timer=null,disposed=false,reading=false
 const waiting=computed(()=>props.task.status==='confirmation_required')
+const switching = ref(false), modelPicker = ref(null)
 const fieldId = useId()
 const options = values => values.map(value => ({ value, label: value }))
 const imageRatios = options(['1:1','16:9','9:16','3:2','2:3','4:3','3:4'])
@@ -16,7 +18,7 @@ const videoResolutions = options(['720p','1080p'])
 const isVideo = computed(() => props.task.kind === 'video')
 const canChoose = computed(()=>isDesktopStudio && waiting.value && !props.fixedParameters && !!props.task.feature)
 const taskModel = task => task.source==='custom' ? 'desktop:'+task.modelId : task.modelId
-const modelId = ref(taskModel(props.task))
+const modelId = computed(() => taskModel(props.task))
 const modelOptions = ref([])
 const selectedModel = computed(()=>modelOptions.value.find(m=>m.value===modelId.value))
 const billingSource = computed(()=>selectedModel.value?.source || props.task.source)
@@ -71,10 +73,19 @@ async function read() {
     schedule()
   }
 }
-async function modelsUpdated(){try{const result=await props.api('GET','/api/me/custom-api/tasks/'+encodeURIComponent(props.task.id));if(!disposed&&props.isCurrent())emit('update',result.task)}catch(reason){if(props.isCurrent())error.value=reason.message}}
-defineExpose({confirmPending:()=>waiting.value && !props.fixedParameters && !busy.value ? act('confirm') : false})
+async function modelsUpdated() {
+  const id = props.task.id
+  busy.value = true
+  try {
+    const result = await props.api('GET', '/api/me/custom-api/tasks/' + encodeURIComponent(id))
+    if (!disposed && id === props.task.id && props.isCurrent()) emit('update', result.task)
+  } catch (reason) {
+    if (!disposed && id === props.task.id && props.isCurrent()) error.value = reason.message
+  } finally { busy.value = false }
+}
+defineExpose({confirmPending:()=>waiting.value && !props.fixedParameters && !busy.value && !switching.value ? act('confirm') : false})
 async function act(operation) {
-  if (busy.value || !props.isCurrent()) return
+  if (busy.value || switching.value || !props.isCurrent()) return
   busy.value = true
   error.value = ''
   try {
@@ -85,7 +96,9 @@ async function act(operation) {
       if(disposed || !props.isCurrent() || result.task.status!=='confirmation_required') throw Error('任务或模型已变化，请重新确认。')
       patch(result.task)
     }
-    const result = await props.api('POST', path + '/' + operation, operation==='confirm' && props.task.revision!==undefined ? {revision:props.task.revision} : {})
+    // Desktop task receipts can omit the revision; the plan snapshot carries it.
+    const revision = props.task.revision ?? modelPicker.value?.revision
+    const result = await props.api('POST', path + '/' + operation, operation==='confirm' && revision!==undefined ? {revision} : {})
     patch(result.task)
     schedule()
     return result.task.status
@@ -100,9 +113,9 @@ onMounted(() => { if (props.autoPoll) void read(); void loadModels() })
 onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 </script>
 <template>
- <section class="custom-api-task" :aria-busy="busy||['submitting','processing'].includes(task.status)">
+ <section class="generation-plan custom-api-task" :aria-busy="busy||switching||['submitting','processing'].includes(task.status)">
   <header><strong>{{ task.kind==='video'?'视频':'图片' }} · {{ billingSource==='platform'?'平台模型':'自定义 API' }}</strong><span>{{ {confirmation_required:'待确认',submitting:'正在提交',processing:'生成中',completed:'已完成',failed:'失败',cancelled:'已取消'}[task.status] }}</span></header>
-  <MediaModelPicker v-if="canChoose" :plan-id="task.id" :api="api" :revision="task.revision ?? 0" @updated="modelsUpdated" />
+  <MediaModelPicker v-if="canChoose" ref="modelPicker" :plan-id="task.id" :api="api" :revision="task.revision" :read-only="busy || !isCurrent()" @switching="switching = $event" @updated="modelsUpdated" />
   <p v-else>{{ task.model }} · {{ task.source==='platform'?'平台积分计费':'上游 Key 计费' }}</p>
   <template v-if="waiting">
     <template v-if="!fixedParameters">
@@ -131,8 +144,8 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
       </div>
     </template>
     <div class="task-actions">
-      <button type="button" class="task-confirm" :disabled="busy" @click="act('confirm')">确认生成</button>
-      <button type="button" :disabled="busy" @click="act('cancel')">取消</button>
+      <button type="button" class="task-confirm" :disabled="busy || switching" @click="act('confirm')">确认生成</button>
+      <button type="button" :disabled="busy || switching" @click="act('cancel')">取消</button>
     </div>
   </template>
   <div v-else-if="['submitting','processing'].includes(task.status)" class="loading" role="status"><span class="spinner" aria-hidden="true"/>{{ task.status==='submitting'?'正在提交任务':'等待生成结果' }} {{ task.progress?task.progress+'%':'' }}</div>
@@ -142,25 +155,15 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 </template>
 <style scoped>
 .custom-api-task {
-  --task-ink: var(--ui-text, inherit);
-  --task-muted: var(--ch-muted, var(--ui-muted, currentColor));
-  --task-panel: var(--ch-card, var(--ui-surface, #242527));
-  --task-line: var(--ch-card-border, var(--ui-border, rgba(128, 128, 128, .25)));
+  --task-muted: var(--plan-muted);
+  --task-panel: var(--plan-surface);
+  --task-line: var(--plan-line);
   --task-field: var(--ch-chip, rgba(128, 128, 128, .08));
   display: grid;
   gap: 12px;
-  box-sizing: border-box;
   width: min(100%, 520px);
-  min-width: 0;
-  max-width: 100%;
-  padding: 16px;
-  border: 1px solid var(--task-line);
-  border-radius: 16px;
-  background: var(--task-panel);
-  color: var(--task-ink);
   font-size: 13px;
   line-height: 1.6;
-  overflow-wrap: anywhere;
 }
 .custom-api-task header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
 .custom-api-task header span, .custom-api-task > p { color: var(--task-muted); }
@@ -198,8 +201,6 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
   background: var(--task-field);
   color: inherit;
 }
-.task-model :deep(.cselect-trigger) { min-height:52px; height:auto; padding-block:6px; }
-.task-model :deep(.cselect-trigger-copy small) { color:var(--task-muted); }
 .task-param :deep(.cselect) { color: inherit; }
 .task-param :deep(.cselect-trigger) { font: inherit; padding-inline: 10px; }
 .task-param :deep(.cselect-trigger-copy strong) { font-size: inherit; font-weight: 500; }
@@ -237,7 +238,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 }
 .task-stepper input::-webkit-inner-spin-button, .task-stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .task-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.custom-api-task button {
+.custom-api-task button:not(.task-confirm) {
   justify-self: start;
   min-height: 32px;
   max-width: 100%;
@@ -249,9 +250,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
   font: inherit;
   cursor: pointer;
 }
-.custom-api-task button:hover:not(:disabled) { background: var(--task-field); }
-.custom-api-task button.task-confirm { border-color: transparent; background: var(--task-field); font-weight: 650; }
-.custom-api-task button.task-confirm:hover:not(:disabled) { background: color-mix(in srgb, currentColor 13%, transparent); }
+.custom-api-task button:not(.task-confirm):hover:enabled { background: var(--task-field); }
 .custom-api-task button:disabled { opacity: .5; cursor: default; }
 .custom-api-task :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--ui-focus, currentColor); outline-offset: 1px; }
 .loading { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
@@ -262,43 +261,4 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 .custom-api-task .error { color: var(--ch-danger, var(--ui-danger, #e87676)); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-</style>
-
-<style>
-.cselect-panel-portal.task-choice-panel {
-  --task-menu-surface: var(--ui-surface, #242527);
-  --task-menu-ink: var(--ui-text, #f3f5f8);
-  gap: 2px;
-  padding: 4px;
-  border-color: color-mix(in srgb, var(--task-menu-ink) 14%, transparent);
-  border-radius: 12px;
-  background: var(--task-menu-surface);
-  color: var(--task-menu-ink);
-  box-shadow: 0 8px 24px rgb(0 0 0 / .18);
-}
-.cselect-panel-portal.task-choice-panel.light {
-  --task-menu-surface: var(--ui-surface, #fff);
-  --task-menu-ink: var(--ui-text, #172033);
-}
-@supports (backdrop-filter: blur(12px)) {
-  @media not (prefers-reduced-transparency: reduce) {
-    html.theme-glass:not([data-studio-glass-level="实色"]) .cselect-panel-portal.task-choice-panel {
-      background: color-mix(in srgb, var(--task-menu-surface) calc(14% + var(--studio-reading-glass-mask, .84) * 86%), transparent);
-      backdrop-filter: blur(12px);
-    }
-  }
-}
-.cselect-panel-portal.task-choice-panel .cselect-option,
-.cselect-panel-portal.task-choice-panel .cselect-option.active {
-  min-height: 32px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-}
-.task-choice-panel .cselect-option:is(:hover, :focus-visible) { background: color-mix(in srgb, currentColor 9%, transparent); }
-.task-choice-panel .cselect-option:focus-visible { outline: 2px solid var(--ui-focus, currentColor); outline-offset: -2px; }
-.task-choice-panel .cselect-option-copy strong { font-size: 13px; font-weight: 500; }
-.task-choice-panel .cselect-check { background: transparent; color: inherit; }
 </style>

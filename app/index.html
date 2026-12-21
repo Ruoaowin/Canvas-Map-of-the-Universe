@@ -22,6 +22,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/app-loading.css">
 
+  <script>if(window.walangxDesktop)document.documentElement.classList.add('desktop-boot')</script>
   <script>(function(){try{var c=JSON.parse(localStorage.getItem('_user_cache')||'null');var k=c&&c.id?'theme_user_'+c.id:'theme';var t=localStorage.getItem(k)||localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}})()</script>
   <script>
     (function () {
@@ -69,5 +70,4 @@
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
-
 

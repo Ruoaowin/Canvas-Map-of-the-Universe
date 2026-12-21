@@ -28,7 +28,7 @@
     </div>
 
     <ul v-else class="home-cases-grid" :aria-busy="loading">
-      <li v-for="item in cards" :key="item.id" class="home-cases-item">
+      <li v-for="(item, index) in cards" :key="item.id" class="home-cases-item">
         <button
           class="home-cases-card"
           type="button"
@@ -36,7 +36,7 @@
           :aria-label="`使用案例 ${item.title}`"
           @click="choose(item)"
         >
-          <span class="home-cases-media">
+          <span class="home-cases-media" :style="{ aspectRatio: item.coverWidth > 0 && item.coverHeight > 0 ? item.coverWidth / item.coverHeight : placeholderRatios[index % placeholderRatios.length] }">
             <img
               v-if="item.coverUrl && !broken.has(item.id)"
               :src="coverSrc(item)"
@@ -230,10 +230,15 @@ onBeforeUnmount(() => controller?.abort())
 }
 .home-cases-media img {
   display: block;
-  height: auto;
+  position: absolute;
+  inset: 0;
+  object-fit: cover;
+  height: 100%;
   width: 100%;
 }
 .home-cases-fallback {
+  position: absolute;
+  inset: 0;
   align-items: center;
   color: var(--hc-muted);
   display: flex;

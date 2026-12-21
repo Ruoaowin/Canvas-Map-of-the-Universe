@@ -1,0 +1,68 @@
+/* The live, measured home mark sits above this purely decorative layer. */
+.vel-launch {
+  position: fixed;
+  inset: 0;
+  z-index: 2147482000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  contain: strict;
+  background: #080001;
+  user-select: none;
+  touch-action: none;
+  will-change: opacity;
+}
+.vel-launch-warm {
+  position: absolute;
+  inset: -1px;
+  background:
+    radial-gradient(ellipse 54% 26% at 50% 104%, #8d3048 0%, #781d3a 48%, #6a103675 74%, transparent),
+    linear-gradient(90deg, #04000031, transparent 38% 62%, #04000031),
+    linear-gradient(#080000, #190002 15%, #2a000f 28%, #3c001d 50%, #55002c 70%, #620030 85%, #720d3b);
+  animation: vel-warm-rise .42s cubic-bezier(.2,.5,.35,1) both;
+}
+.vel-launch-lens {
+  position: absolute;
+  width: min(86.8vw, 78vh);
+  aspect-ratio: 1;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+/* Slide a feathered aperture over the prepainted SVG. Counter-translation
+   pins every point of the arc while it emerges from the lower edge. */
+.vel-launch-aperture, .vel-launch-art {
+  position: absolute;
+  inset: 0;
+  animation: vel-unveil .8s cubic-bezier(.36,.02,.58,1) .4s both;
+}
+.vel-launch-aperture {
+  --veil-offset: 91%;
+  mask-image: linear-gradient(transparent, #000 10%);
+}
+.vel-launch-art {
+  --veil-offset: -91%;
+  background: url('../assets/vel-focus.svg') center / contain no-repeat;
+}
+.is-boot-wait .vel-launch-lens { animation: vel-breathe 2.6s ease-in-out infinite; }
+.is-boot-exit .vel-launch { animation: vel-veil-out .7s ease-in-out both; }
+.is-boot-exit .vel-launch-lens { animation: vel-dissolve .5s cubic-bezier(.24,.42,.26,1) both; }
+.is-boot-settled .vel-launch,
+.is-boot-loading :is(.vel-launch-warm, .vel-launch-lens) { display: none; }
+.app-shell:is(.is-boot-intro, .is-boot-wait, .is-boot-exit) > .main-area {
+  z-index: 2147482001;
+  pointer-events: none;
+}
+@keyframes vel-warm-rise {
+  from { opacity: 0; transform: translateY(12%); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes vel-unveil {
+  from { transform: translate3d(0, var(--veil-offset), 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+@keyframes vel-breathe { 50% { opacity: .91; transform: scale(1.009); } }
+@keyframes vel-dissolve {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.6); }
+}
+@keyframes vel-veil-out { from { opacity: 1; } to { opacity: 0; } }
