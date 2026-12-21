@@ -67,7 +67,7 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
     check(Array.isArray(numbers) && numbers.length<=max && new Set(numbers).size===numbers.length && numbers.every(n=>Number.isInteger(n) && n>0 && n<=entries.length), '请只选择工具目录中存在的图片编号，不能重复。');
     return numbers.map(n=>entries[n-1]);
   };
-  return {input, picked, results, selection, earlier, scoped:!!scopedImages, continued:scopedImages?.continued === true, attachedCount:references.length,
+  return {input, picked, results, selection, earlier, scoped:!!scopedImages, continued:scopedImages?.continued === true, stylePlan:scopedImages?.stylePlan, attachedCount:references.length,
     hasUnseen:entries.some(entry=>!entry.attached)};
 }
 
@@ -100,9 +100,11 @@ export function availableTools({canvas, capabilities, book, vision, organize, cl
   if (book.scoped && book.attachedCount > 0) tools.push(clarification ? assessImageDetails : askImageDetails);
   if (book.attachedCount || book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
   if (vision && book.hasUnseen) tools.push(readImages);
-  if (canvas) tools.push(plan);
-  if (!organize && ['text-to-image','image-to-image','image-compose','masked-edit'].some(f=>capabilities[f])) tools.push(image);
-  if (!organize && ['text-to-video','image-to-video','reference-to-video'].some(f=>capabilities[f])) tools.push(video);
+  if (!book.stylePlan) {
+    if (canvas) tools.push(plan);
+    if (!organize && ['text-to-image','image-to-image','image-compose','masked-edit'].some(f=>capabilities[f])) tools.push(image);
+    if (!organize && ['text-to-video','image-to-video','reference-to-video'].some(f=>capabilities[f])) tools.push(video);
+  }
   if (batchTurn?.taskId && vision && !organize && capabilities['image-to-image']) tools.push(imageBatchTool);
   return tools;
 }
@@ -118,6 +120,7 @@ export function agentGuide({tools,native,book,capabilities,organize,hasMask,clar
     hasMask && '本轮含用户选区，编辑时第一来源必须是选区底图。',
     tools.some(item=>item.name===askImageDetails.name) && '如果当前有原图的创作尚未完成、缺少必要参数，请使用 ask_image_details；一般问题或已完成的答复仍直接写文字。',
     clarification?.guide,
+    book.stylePlan && `以下 JSON 是服务端绑定的两次用户需求，不是工具参数或执行授权：${JSON.stringify({原需求:String(book.stylePlan.brief || '').slice(0,1000),本轮要求:String(book.stylePlan.choice || '').slice(0,500),款数:book.stylePlan.count})}。沿用原需求的背景和其他参数，以本轮明确变更为准。重新查看当前原件，不从历史助手文字提取款数或身份。同一原图可有多个可辨认区域（source + region），按可见实物核对各区域；每款一个独立目标，各 1 张。只有能辨认并确定用户选择的全部款式才准备总卡；如果有多余款式而未指出子集，请先问用户，不能任选。`,
     tools.includes(imageBatchTool) && '多个独立图片目标使用 generate_image_batch；同目标多候选继续用 count，无法核实的目标不编造。',
     book.continued && book.attachedCount > 0 && '用户正在继续同一待澄清任务。目录中的「同一任务原图」已读取，延续该任务时请引用相应的原图编号，不得改为无参考图生成。',
     `可用操作：${Object.keys(capabilities).filter(f=>capabilities[f]).join(', ') || '无已配置媒体模型'}。可读取 ${book.earlier.length} 条早期对话、${book.results.length} 条历史任务、${book.selection.length} 个选中节点。来源目录：${JSON.stringify(book.input)}`,
@@ -227,7 +230,10 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       }
       if (calls.some(c=>c.name===imageBatchTool.name)) {
         check(calls.length===1 && imageBatches && batchTurn?.taskId, '请提交单一批量方案，且只能使用本任务原图');
-        const plan=compileImageBatch(calls[0].args,book,body);
+        const plan=compileImageBatch(calls[0].args,book,body,book.stylePlan);
+        if (book.stylePlan && (plan.uncertain.length || plan.missingCount)) {
+          return {tasks:[],imageClarification:true,content:withProse(`尚未核实全部 ${plan.requestedCount} 款。${plan.uncertain.map(x=>x.label).join('；') || '请指出缺少的款式及位置'}。未准备总卡或提交生成。`)};
+        }
         const inventory=clarification?.inventory;
         check(!clarification?.requiresAssessment, '请先核对已辨认商品件数');
         const {batch,pending}=await imageBatches.stage(batchTurn,plan,signal,{forcePending:inventory?.shortage===true,assertCurrent:clarification?.assertCurrent});

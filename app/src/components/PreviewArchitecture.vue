@@ -2943,7 +2943,7 @@ import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
-import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, continuesAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
+import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
 import { matchesClarificationAction } from '../../shared/agent-clarification.js'
 import { createImageOriginalStatus, imageStatusKey } from '../utils/chat-image-original-status.js'
 import { assetToCreationAttachment, creationAttachmentIssue, mergeCreationAttachments } from '../utils/creationAttachments.js'
@@ -14104,15 +14104,18 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
   const images = files.filter(isImageFile)
   const videos = files.filter(isVideoFile)
   const attachmentAccount = mode === 'agent' ? await refreshDesktopAttachmentAccount() : null
-  const inheritsImages = mode === 'agent' && params.useHistory !== false && homeImageChoice.mode !== 'new'
-    && (homeImageChoice.mode === 'continue' || continuesAgentImageTask(text)) && homeImageTask.value?.entries.some(entry => !homeImageChoice.omit.includes(entry.key))
+  const threadId = mode === 'agent' ? studioCreationThreadId.value || crypto.randomUUID() : ''
+  const imageChoice = collectAgentImageChoice(homeImageChoice,homeImageTask.value)
+  const clarificationAction = mode === 'agent' && params.useHistory !== false ? getClarificationSupplement('home',files) : undefined
+  const inheritsImages = mode === 'agent' && selectAgentImageTask({ messages:chatMsgs.value, scope:imageScope('home',threadId),
+    current:{id:'', c:text, agentImageChoice:clarificationAction ? {...imageChoice,mode:'continue'} : imageChoice}, history:params.useHistory !== false,
+  }).entries.length > 0
   const feature = mode === 'agent' ? (images.length || inheritsImages ? 'vision' : 'agent')
     : mode === 'image' ? (images.length ? 'image-to-image' : 'text-to-image')
     : videos.length || images.length > 1 ? 'reference-to-video' : (images.length ? 'image-to-video' : 'text-to-video')
   if (!model.desktopFeatures.includes(feature)) throw new Error('当前模型的功能路由不支持这些输入，请选用其他模型。')
   if (mode === 'agent') {
     if (chatBusy.value) throw new Error('请等待当前回复完成。')
-    const threadId = studioCreationThreadId.value || crypto.randomUUID()
     const submission = {
       text, accountOperationText: text,
       files: files.map(file => {
@@ -14128,8 +14131,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
         return { file, attachmentId: crypto.randomUUID(), name: file.name, type: canvasMediaMime(file) || file.type }
       }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
-      projectId, attachmentAccount, imageChoice:collectAgentImageChoice(homeImageChoice,homeImageTask.value),
-      clarificationAction:params.useHistory === false ? undefined : getClarificationSupplement('home',files),
+      projectId, attachmentAccount, imageChoice, clarificationAction,
       creation: { mode, modelId, threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
     let accepted = false

@@ -69,9 +69,66 @@ export function shortClarification(text) {
     || /^(?:横版|竖版|横向|纵向|方形|正方形|横图|竖图|[1248]K|\d{1,4}\s*(?:张|个))$/i.test(value)
 }
 
-export function continuesAgentImageTask(text) {
+const turnText = row => row?.accountOperationText || row?.c
+const styleNumbers = '零一二三四五六七八九'
+
+// A short, positive choice of scope, not a new brief or an execution action.
+export function selectedAgentStyleCount(text) {
+  const value = String(text || '').normalize('NFKC').trim().replace(/[。！!]+$/, '')
+  const match = /^(?:(?<agree>好(?:的)?|可以|行)[,，、\s]+)?(?<link>那(?:么)?就|就|先)?\s*(?<verb>按(?:照)?|改(?:为|用|成)|用|做|只做)?\s*(?<known>这|现有|已有|已(?:确认|辨认|识别)|能辨认|目前)?[的]?\s*(?<number>\d{1,2}|十[一二三四五六]?|[一二两三四五六七八九])\s*款\s*(?:(?:分别|各|每款)\s*)?(?<make>生成|出图|做图|做|制作|来|出)?\s*(?:吧|就好|即可)?(?:[,，、\s]*(?:背景|底色|版式|比例|尺寸|分辨率)(?:改成|改为|换成|换为|用|为|保持|不变)[^!?？。；;\n]{0,32})?$/u.exec(value)
+  if (!match || !['agree','link','verb','make'].some(part => match.groups[part])
+      || /(?:不要|不想|不用|取消|停止|算了|暂缓|稍后|先别|不生成|不出图)/.test(value)) return null
+  const raw = match.groups.number.replace('两', '二')
+  const count = /^\d+$/.test(raw) ? Number(raw) : raw.startsWith('十') ? 10 + (raw[1] ? styleNumbers.indexOf(raw[1]) : 0) : styleNumbers.indexOf(raw)
+  return count >= 1 && count <= 16 ? count : null
+}
+
+export function continuesAgentImageTask(text, prior) {
   const value = String(text || '').trim().replace(/[。！!]+$/, '')
-  return shortClarification(value) || /^(?:先做已确认(?:的)?\s*(?:[1-9]\d*|[一二三四五六七八九十])\s*件)$/u.test(value)
+  return (prior?.styleClarification && selectedAgentStyleCount(value) !== null) || shortClarification(value)
+    || /^(?:先做已确认(?:的)?\s*(?:[1-9]\d*|[一二三四五六七八九十])\s*件)$/u.test(value)
+}
+
+function linkedReply(rows, user) {
+  return rows.slice(rows.indexOf(user) + 1).findLast(row => row.role === 'assistant' && row.parentMessageId === user.id)
+}
+
+function passiveReply(reply) {
+  return reply?.status === 'completed' && !reply.customApiTasks?.length && !reply.action && !reply.generation
+    && !reply.agentBatch && !reply.agentImageTerminal
+}
+
+function styleClarification(root, reply) {
+  const request = String(turnText(root) || '')
+  const answer = String(reply?.c || '')
+  // Reply prose only identifies a possible clarification; never take counts,
+  // asset identity, execution permission, or approvals from the answer.
+  return passiveReply(reply) && !reply.agentClarification
+    && /款/.test(request) && /图|照片|背景|底色/.test(request) && /分开|分别|每款|各(?:自|出|给|一|1)|一款一张/.test(request)
+    && /(?:\d+|[一二两三四五六七八九十]+)\s*款|款数|款式数量/.test(answer)
+    && /(?:[?？]|请(?:再|先)?(?:确认|补充|补传)|还(?:缺|差)|能否)/.test(answer)
+}
+
+function recoverBrokenStyleTurn(before, previousUser, reply) {
+  const choice = previousUser.agentImageChoice
+  if (!passiveReply(reply) || reply.agentClarification || reply.agentImageClarification || previousUser.files?.length
+      || !/(?:重(?:新)?(?:上传|发|传|附)|再(?:次)?(?:上传|传|附)|没有(?:可用的?)?(?:原图|参考图))/.test(String(reply.c || ''))
+      || before.filter(row => row.role === 'user' && row.id === previousUser.id).length !== 1
+      || previousUser.agentImageTask?.id !== previousUser.id || !Array.isArray(previousUser.agentImageTask.keys) || previousUser.agentImageTask.keys.length
+      || choice?.mode !== '' || !validId(choice.taskId) || !Array.isArray(choice.omit)
+      || selectedAgentStyleCount(turnText(previousUser)) === null) return null
+  const preceding = before.slice(0, before.indexOf(previousUser))
+  const root = preceding.findLast(row => row.role === 'user')
+  if (!root || root.id !== choice.taskId || root.agentImageTask?.id !== root.id
+      || before.filter(row => row.role === 'user' && row.id === root.id).length !== 1
+      || typeof root.agentImageScope?.account !== 'string' || !previousUser.agentImageScope
+      || !styleClarification(root, linkedReply(preceding,root))) return null
+  const ordered = normalizeImageEntries(root.files, root.id)
+  const keys = root.agentImageTask.keys
+  if (!ordered.length || ordered.length > AGENT_IMAGE_LIMIT || !Array.isArray(keys) || keys.length !== ordered.length
+      || ordered.some((entry,i) => !entry.assetId || entry.key !== keys[i]) || choice.omit.length > keys.length
+      || new Set(choice.omit).size !== choice.omit.length || choice.omit.some(key => !keys.includes(key))) return null
+  return {id:root.id, entries:ordered.filter(entry => !choice.omit.includes(entry.key)), styleClarification:true}
 }
 
 // Only the immediately preceding exchange in this scope may supply an active task.
@@ -82,9 +139,11 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   const before = currentIndex === -1 ? mine : mine.slice(0, currentIndex)
   const previousUser = before.findLast(row => row.role === 'user')
   if (!previousUser) return null
-  const reply = before.slice(before.lastIndexOf(previousUser) + 1).findLast(row => row.role === 'assistant' && row.parentMessageId === previousUser.id)
+  const reply = linkedReply(before, previousUser)
   const saved = previousUser.agentImageTask
-  if (!reply || reply.customApiTasks?.length || reply.action || reply.generation || reply.agentImageTerminal) return null
+  if (!reply || reply.customApiTasks?.length || reply.action || reply.generation || reply.agentBatch || reply.agentImageTerminal) return null
+  const recovered = recoverBrokenStyleTurn(before, previousUser, reply)
+  if (recovered) return recovered
   // A committed binding is available for an explicitly continued task even when the
   // model asked in prose rather than using the clarification tool. It is not automatically sent.
   if (!requestsClarification(reply) && reply.errorCode !== 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE'
@@ -101,7 +160,8 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   // Removing every image leaves a binding with no images, not a reason to
   // recreate the old list or silently change the active task ID.
   if (!sourceEntries.length && !(id !== previousUser.id && normalizeImageEntries(byMessage.get(id)?.files, id).length)) return null
-  return { id, entries: sourceEntries, ...(reply.agentClarification?.taskId === id ? {clarification:reply.agentClarification} : {}) }
+  return { id, entries: sourceEntries, styleClarification: styleClarification(byMessage.get(id),reply),
+    ...(reply.agentClarification?.taskId === id ? {clarification:reply.agentClarification} : {}) }
 }
 
 export function selectAgentImageTask({ messages, scope, current, allowLegacy = true, history = true }) {
@@ -112,13 +172,15 @@ export function selectAgentImageTask({ messages, scope, current, allowLegacy = t
   const matchedChoice = Boolean(prior && choice.taskId === prior.id)
   const explicitContinuation = choice.mode === 'continue' && matchedChoice
   const own = normalizeImageEntries(current.files, current.id)
+  const styleCount = selectedAgentStyleCount(turnText(current))
   const continued = !!prior && choice.mode !== 'new' && (explicitContinuation ||
-    (choice.mode !== 'continue' && continuesAgentImageTask(current.accountOperationText || current.c)))
+    (choice.mode !== 'continue' && continuesAgentImageTask(turnText(current),prior)))
+  const styleCountChoice = continued && prior.styleClarification ? styleCount : null
   // Explicit continuation adds submitted attachments in order. Removing the old
   // chip and submitting a replacement is atomic; a new task never sees old chips.
   const dropped = new Set(matchedChoice && Array.isArray(choice.omit) ? choice.omit.slice(0, AGENT_IMAGE_LIMIT) : [])
   const seen = new Set()
   const entries = [...(continued ? prior.entries.filter(row => !dropped.has(row.key)) : []), ...own]
     .filter(({key, assetId}) => { const id = assetId || key; return !seen.has(id) && seen.add(id) })
-  return { id: continued ? prior.id : current.id, entries, continued }
+  return { id: continued ? prior.id : current.id, entries, continued, ...(styleCountChoice !== null ? {styleCountChoice} : {}) }
 }
