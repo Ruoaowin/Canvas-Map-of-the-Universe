@@ -133,7 +133,7 @@ test('5 images, 3 styles, 7 items vs 8; passive repeats retain current proposal;
   const initial=await seed(f,scopeA,'A',{unanswered:[{key:'style',label:'风格'}]});
   assert.deepEqual(initial.actions.map(row=>row.id),['accept-recognized','reidentify','add-images','change-count']);
   assert.deepEqual(initial.unanswered,[{key:'style',label:'风格'}]);
-  for (const [i,text] of ['继续','继续生成','先做已确认 7 件','确定','好的'].entries()) {
+  for (const [i,text] of ['继续','继续生成','先做已确认 7 件'].entries()) {
     const next=await f.send(f.enqueue(scopeA,`passive${i}`,text));
     assert.deepEqual(next.data.clarification,initial);
   }
@@ -332,22 +332,19 @@ test('no new files can continue verified root; invalid originals and unknown roo
   assert.deepEqual(f.scopes,[]);
 });
 
-test('new task keeps its draft files but not old quantity or answers; quoted/negated continues do not inherit', async t=>{
+test('explicit new task keeps only its draft originals and leaves wording to the model', async t=>{
   const f=await fixture(t);
   const old=await seed(f,scopeA,'A',{unanswered:[{key:'aspect',label:'比例'}]});
-  for (const text of ['不要继续','他说“继续”','继续生成下一组图片','引用继续生成即可']) {
-    assert.equal(isBareAgentContinue(text),false);
-    const row={role:'user',id:'quote',agentImageScope:scopeA,ownerUserId:'desktop',studioCreationThreadId:'threadA',c:text,files:[]};
-    const task=selectAgentImageTask({messages:[...f.store.chat('project').messages,row],scope:scopeA,current:row});
-    assert.deepEqual(task,{id:'quote',entries:[],continued:false});
-  }
+  for (const text of ['不要继续','他说“继续”','继续生成下一组图片','引用继续生成即可','不用，7款就7款吧','？']) assert.equal(isBareAgentContinue(text),false);
   assert.equal(requestedProductCount('5 图、3 款、输出 8 张'),null);
   const row=f.enqueue(scopeA,'B','继续生成',{files:[source('image6')],choice:{...choice(old),mode:'new'}});
   assert.deepEqual(row.agentImageTask,{id:'B',keys:['B:image6']});
+  f.replies.push({content:'好的，只看这张新的原图。'});
   const result=await f.send(row);
-  assert.match(result.data.content,/没有可以继续/);
+  assert.match(result.data.content,/只看这张新的原图/);
   assert.equal(result.data.clarification,undefined);
-  assert.equal(f.observations.length,1);
+  assert.equal(f.observations.length,2);
+  assert.deepEqual(f.observations[1].at(-1).slice(1).map(part=>part.image_url.url),['mock:image6']);
 });
 
 test('home chooser caps draft at five; model declarations and legacy task service enforce distinct limits', async t=>{

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { agentMessageMatches } from '../../shared/agent-image-context.js';
-import { isAgentAffirmation, isBareAgentContinue, isUnboundPartialChoice, matchesClarificationAction, requestedProductCount } from '../../shared/agent-clarification.js';
+import { isBareAgentContinue, isUnboundPartialChoice, matchesClarificationAction, requestedProductCount } from '../../shared/agent-clarification.js';
 import { desktopError } from './store.js';
 
 const category = 'agent-clarification';
@@ -34,7 +34,7 @@ export function beginClarification({store, taskId, scope, messageId, allowLegacy
   const attached = references.map(row => row.assetId);
   const text = message.accountOperationText || message.c;
   const explicitCount = requestedProductCount(text);
-  const passive = isBareAgentContinue(text) || isUnboundPartialChoice(text) || isAgentAffirmation(text);
+  const passive = isBareAgentContinue(text) || isUnboundPartialChoice(text);
   const continued = taskId !== messageId;
   const base = () => {
     principal.assertCurrent();

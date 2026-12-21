@@ -424,10 +424,10 @@ function confirmCount() {
 }
 
 const hintText = computed(() => {
-  if (props.hasExplicit) return '续接时追加新附件；替换请先移除旧引用。新任务只用本次提交的附件。'
+  if (props.hasExplicit) return '当前仅用本次新增的原图；要连同上面的原图一起发送，请选择「继续任务」。'
   if (props.mode === 'new') return '开始新任务：不沿用以上原图；已添加的待发送附件保留。'
-  if (props.mode === 'continue') return '继续任务：沿用以上原图与当前目标发送。'
-  return '继续任务沿用以上原图（明确的短参数会自动继续）；开始新任务不沿用原图。'
+  if (props.mode === 'continue') return '继续任务：按顺序连同以上原图与新增附件发送，由模型结合本轮意思处理。'
+  return '原图会随对话交给模型理解意图；也可手动移除或选择开始新任务。'
 })
 
 function updateRailFade() {

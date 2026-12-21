@@ -1,6 +1,4 @@
 export const isBareAgentContinue = text => /^(?:继续(?:生成)?)[。！!.]?$/.test(String(text || '').trim())
-// An answer to a pending question, never a task-card action or an explicit quantity.
-export const isAgentAffirmation = text => /^(?:确定|确认|好(?:的)?|可以|行|是的?|对的?|没错|没问题|同意|就这样|(?:就)?按(?:你说的|这个方案|上面的方案)(?:来|做)|ok|yes)[。!.]*$/iu.test(String(text || '').normalize('NFKC').trim())
 export const isUnboundPartialChoice = text => /^先做已确认\s*[1-9]\d*\s*件[。！!.]?$/.test(String(text || '').trim())
 
 export function requestedProductCount(text) {

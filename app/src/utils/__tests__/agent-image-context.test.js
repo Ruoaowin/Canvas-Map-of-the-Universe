@@ -1,103 +1,97 @@
 import { describe, expect, test } from 'vitest'
 import { agentImageId, agentMessageMatches, priorAgentImageTask, selectAgentImageTask } from '../../../shared/agent-image-context.js'
 
-const scope = {owner:'desktop',project:'projectA',session:'homeA',thread:'homeA'}
+const scope = {owner:'desktop',project:'projectA',session:'homeA',thread:'homeA',account:''}
 const img = (assetId, extra={}) => ({assetId,kind:'image',type:'image/jpeg',name:'201.jpg',...extra})
 const message = (id, files = [], c = '') => ({id,role:'user',c,ownerUserId:scope.owner,studioCreationThreadId:scope.thread,agentImageScope:scope,files})
-const reply = (parentMessageId, changes={}) => ({...message(`reply_${parentMessageId}`),role:'assistant',parentMessageId,status:'completed',agentImageClarification:true,...changes})
-const a=message('reqA',[img('A'),img('B')]), r=reply(a.id)
+const reply = (parentMessageId, changes={}) => ({...message(`reply_${parentMessageId}`),role:'assistant',parentMessageId,status:'completed',...changes})
+const a=message('reqA',[img('A'),img('B')]), r=reply(a.id,{agentImageClarification:true})
 const next=message('reqB',[],'1:1')
 function task(current, messages = [a,r,next], options = {}) {
   return selectAgentImageTask({current,messages,scope,...options})
 }
 const ids = result => result.entries.map(x=>x.assetId)
 
-describe('Agent image task boundaries', () => {
-  test('a short yes answers a pending image question, not an arbitrary completed exchange', () => {
-    const root = {...a, agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
-    const confirm = c => ({...next,c,agentImageChoice:{mode:'',taskId:a.id,omit:[]}})
-    for (const c of ['确定', '确认。', ' 好的！ ', '可以', '就按你说的做', 'OK']) {
-      expect(ids(task(confirm(c),[root,r]))).toEqual(['A','B'])
+describe('Agent image context boundaries', () => {
+  test('same-scope originals reach the model regardless of how the user phrases the follow-up', () => {
+    for (const c of ['确定', '不用，7款就7款吧', '？', '还是不对', '不要继续', '换一个产品，做个蓝色背景', '帮我写一段文案']) {
+      expect(ids(task({...next,c}))).toEqual(['A','B'])
     }
-    for (const c of ['不确定','确定？','不要确认','他说“确定”','好，换一个产品','先别做','确定取消']) {
-      expect(ids(task(confirm(c),[root,r]))).toEqual([])
-    }
-    const yes=confirm('确定')
-    const done={...r,agentImageClarification:false,c:'这是两件外套。'}
-    expect(ids(task(yes,[root,done]))).toEqual([])
-    expect(ids(task(yes,[root,{...r,agentBatch:{}}]))).toEqual([])
-    expect(ids(task(yes,[root,r],{history:false}))).toEqual([])
-    expect(ids(task({...yes,agentImageChoice:{mode:'new',taskId:a.id}},[root,r]))).toEqual([])
-    expect(ids(task({...yes,agentImageChoice:{mode:'',taskId:'stale'}},[root,r]))).toEqual([])
-    expect(ids(task({...yes,agentImageChoice:{...yes.agentImageChoice,omit:['reqA:B']}},[root,r]))).toEqual(['A'])
-  })
-  test('restores only a verified, adjacent pre-fix confirmation that was incorrectly asked to re-upload', () => {
-    const bound = {...scope,account:'account-A'}
-    const root={...a,agentImageScope:bound,c:'将图中八款分别生成白底图',agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
-    const question={...r,agentImageScope:bound,agentImageClarification:false,c:'能区分出 7 款。请补传第 8 款，或确认按这 7 款各做一张纯白底图。'}
-    const broken={...next,agentImageScope:bound,c:'确定',agentImageChoice:{mode:'',taskId:a.id,omit:[]},agentImageTask:{id:next.id,keys:[]}}
-    const missing=reply(next.id,{agentImageScope:bound,agentImageClarification:false,c:'当前工作台没有可引用的原图，请重新上传之前的参考图。'})
-    const current={...message('retry',[],'确定'),agentImageScope:bound}
-    const resume=(prev=broken,original=root,answer=missing)=>task(current,[original,question,prev,answer,current],{scope:bound})
-    expect(ids(resume())).toEqual(['A','B'])
-    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,omit:['reqA:A']}}))).toEqual(['B'])
-    expect(ids(resume({...broken,studioCreationUseHistory:false}))).toEqual([])
-    expect(ids(resume({...broken,c:'不确定'}))).toEqual([])
-    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,mode:'new'}}))).toEqual([])
-    expect(ids(resume(broken,{...root,files:[img('A'),img('X')]}))).toEqual([])
-    expect(ids(resume(broken,{...root,agentImageScope:{...bound,account:'other'}}))).toEqual([])
-    expect(ids(resume(broken,root,{...missing,c:'好的，已完成。'}))).toEqual([])
-    for (const c of ['就这七款','确定，按这 7 款做']) {
-      const explicit=task({...current,c},[root,question,broken,missing],{scope:bound})
-      expect(explicit.styleCountChoice).toBe(7)
-    }
-    const simple={...root,c:'帮我换个背景'}
-    const followup={...question,c:'使用白色背景，可以吗？'}
-    const restored=task(current,[simple,followup,broken,missing],{scope:bound})
-    expect(ids(restored)).toEqual(['A','B'])
-    expect(restored.styleCountChoice).toBeUndefined()
-  })
-  test('automatically inherits only the current pending exchange on a short clarification', () => {
-    expect(ids(task(next))).toEqual(['A','B'])
     expect(task(next).id).toBe(a.id)
-    expect(ids(task({...next,c:'换一个产品，做个蓝色背景'}))).toEqual([])
-    expect(ids(task({...next,c:'请用我刚才说的方图规格',agentImageChoice:{mode:'continue',taskId:a.id}}))).toEqual(['A','B'])
-    expect(ids(task({...next,c:'自选说明',agentImageChoice:{mode:'continue',taskId:'old-task'}}))).toEqual([])
+    expect(task(next).continued).toBe(true)
+    expect(task({...next,agentImageChoice:{mode:'continue',taskId:a.id}}).continued).toBe(true)
+    expect(ids(task({...next,agentImageChoice:{mode:'continue',taskId:'old-task'}}))).toEqual([])
     expect(ids(task({...next,agentImageChoice:{mode:'new'}}))).toEqual([])
     expect(ids(task(next,[a,r,next],{history:false}))).toEqual([])
-    expect(ids(task(next,[a,{...r,customApiTasks:[{id:'done'}]},next]))).toEqual([])
-    expect(ids(task(next,[a,{...r,agentImageTerminal:true},next]))).toEqual([])
+    expect(ids(task(next,[a,r,next],{history:true}))).toEqual(['A','B'])
   })
-  test('omission persists across follow-ups, including remove-all; replacements never revive old photos', () => {
+  test('failed and ordinary completed replies keep context open; real task cards and closed states do not', () => {
+    for (const changes of [
+      {status:'error',errorCode:'CUSTOM_API_UPSTREAM_404',agentImageClarification:false},
+      {status:'interrupted',agentImageClarification:false},
+      {status:'completed',agentImageClarification:false,c:'这是两件外套，已经介绍完了。'},
+    ]) {
+      const before={...a,agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
+      expect(ids(task({...next,c:'？'},[before,reply(a.id,changes)]))).toEqual(['A','B'])
+    }
+    for (const changes of [{customApiTasks:[{id:'done'}]},{agentBatch:{}},{status:'processing'}]) {
+      expect(ids(task(next,[a,reply(a.id,changes)]))).toEqual([])
+    }
+    expect(ids(task(next,[a,reply(a.id,{agentImageTerminal:true,c:'模型暂未取得方案，请补充要求。'})]))).toEqual(['A','B'])
+  })
+  test('new uploads start their own set; adding to the old set needs explicit continue; removals persist', () => {
+    const appended={...next,files:[img('C'),img('A'),img('C')]}
+    expect(ids(task(appended))).toEqual(['C','A'])
+    expect(ids(task({...appended,agentImageChoice:{mode:'continue',taskId:a.id}}))).toEqual(['A','B','C'])
     const reduced=task({...next,agentImageChoice:{mode:'continue',taskId:a.id,omit:['reqA:A']}})
     expect(ids(reduced)).toEqual(['B'])
     const after=message('reqC',[],'4:5')
     const committed=(entries,id=reduced.id)=>({...next,agentImageTask:{id,keys:entries.map(x=>x.key)}})
     expect(ids(task(after,[a,r,committed(reduced.entries),reply(next.id),after]))).toEqual(['B'])
     expect(ids(task(after,[a,r,committed([]),reply(next.id),after]))).toEqual([])
-    const appended={...next,files:[img('C'),img('A'),img('C')]}
-    expect(ids(task(appended))).toEqual(['A','B','C'])
-    const replace={...appended,agentImageChoice:{mode:'continue',taskId:a.id,omit:['reqA:B']}}
-    const replaced=task(replace)
+    const replaced=task({...next,files:[img('C')],agentImageChoice:{mode:'continue',taskId:a.id,omit:['reqA:B']}})
     expect(ids(replaced)).toEqual(['A','C'])
     expect(replaced.continued).toBe(true)
-    expect(ids(task(after,[a,r,{...replace,agentImageTask:{id:replaced.id,keys:replaced.entries.map(x=>x.key)}},reply(next.id),after]))).toEqual(['A','C'])
+    expect(ids(task(after,[a,r,{...next,files:[img('C')],agentImageTask:{id:a.id,keys:replaced.entries.map(x=>x.key)}},reply(next.id),after]))).toEqual(['A','C'])
   })
-  test('strict scope excludes other projects, home threads, sessions, users, and explicitly disabled legacy recovery', () => {
-    for (const changed of [{owner:'somebody'}, {session:'other'}, {project:'other'}, {thread:'other'}]) {
+  test('repairs the empty binding persisted by the old client without relying on the reply text', () => {
+    const bound={...scope,account:'account-A'}
+    const root={...a,agentImageScope:bound,c:'这啊',agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
+    const question={...r,agentImageScope:bound,c:'看到了，目前能确认 7 款。第 8 款是哪个位置？也可以确认就做 7 款。'}
+    const broken={...next,agentImageScope:bound,c:'不用，7款就7款吧',agentImageChoice:{mode:'',taskId:a.id,omit:[]},agentImageTask:{id:next.id,keys:[]}}
+    const answer=reply(next.id,{agentImageScope:bound,c:'好的，当前原图无法引用，请重新上传五张参考图。'})
+    const current={...message('retry',[],'？'),agentImageScope:bound}
+    const resume=(prev=broken,original=root,response=answer)=>task(current,[original,question,prev,response,current],{scope:bound})
+    expect(ids(resume())).toEqual(['A','B'])
+    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,omit:['reqA:A']}}))).toEqual(['B'])
+    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,omit:['reqA:A','reqA:B']}}))).toEqual([])
+    expect(ids(resume({...broken,studioCreationUseHistory:false}))).toEqual([])
+    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,mode:'new'}}))).toEqual([])
+    expect(ids(resume(broken,{...root,files:[img('A'),img('X')]}))).toEqual([])
+    expect(ids(resume(broken,{...root,agentImageScope:{...bound,account:'other'}}))).toEqual([])
+    expect(ids(resume(broken,root,{...answer,status:'error'}))).toEqual([])
+    expect(ids(resume(broken,root,{...answer,agentImageTerminal:true}))).toEqual(['A','B'])
+    expect(ids(resume(broken,root,{...answer,c:'已完成。请重试。'}))).toEqual(['A','B'])
+    expect(priorAgentImageTask([root,question,broken,answer],bound)).toMatchObject({id:a.id})
+  })
+  test('strict scope excludes other projects, home threads, sessions, users and disabled legacy recovery', () => {
+    for (const changed of [{owner:'somebody'}, {session:'other'}, {project:'other'}, {thread:'other'},{account:'other'}]) {
       expect(agentMessageMatches(a,{...scope,...changed},true)).toBe(false)
       expect(priorAgentImageTask([a,r],{...scope,...changed})).toBeNull()
     }
     const oldA={...a,agentImageScope:null,ownerUserId:undefined}
     const oldR={...r,agentImageScope:null,agentImageClarification:false,c:'您想要什么比例？'}
-    expect(ids(task(next,[oldA,oldR,next]))).toEqual(['A','B'])
-    expect(ids(task(next,[oldA,oldR,next],{allowLegacy:false}))).toEqual([])
+    const legacyScope={...scope}
+    delete legacyScope.account
+    expect(ids(task(next,[oldA,oldR,next],{scope:legacyScope}))).toEqual(['A','B'])
+    expect(ids(task(next,[oldA,oldR,next],{scope:legacyScope,allowLegacy:false}))).toEqual([])
   })
-  test('adopts only unambiguous legacy original links and preserves missing as a blocking entry', () => {
+  test('adopts only canonical asset URLs and never a blob, external path, or thumbnail', () => {
     expect(agentImageId(img('',{url:'/api/canvas/images/legacy'}))).toBe('legacy')
-    for(const url of ['blob:test','file:///sample','https://example.test/api/canvas/images/legacy','/api/canvas/images/legacy/thumbnail','/api/canvas/images/legacy/preview']) {
+    for(const url of ['blob:test','file:///sample','C:\\sample\\outside.jpg','https://example.test/api/canvas/images/legacy','/api/canvas/images/legacy/thumbnail','/api/canvas/images/legacy/preview']) {
       expect(agentImageId(img('',{url}))).toBe('')
     }
+    expect(agentImageId(img('asset-library-id',{url:'https://outside.invalid/image.jpg',file:{path:'C:\\Users\\outside.jpg'}}))).toBe('asset-library-id')
     const missing=message(a.id,[img('',{previewUrl:'/api/canvas/images/shrunk/preview'})]);
     expect(ids(task(next,[missing,r,next]))).toEqual([''])
     expect(ids(task({...next,agentImageChoice:{mode:'continue',taskId:a.id,omit:['reqA:missing_0']}},[missing,r,next]))).toEqual([])

@@ -385,12 +385,12 @@ test('read_images is opt-in, rebinds by scope, and can combine prior outputs wit
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,1);
 });
 
-test('home chat: 确定 after a five-photo clarification reuses originals in order and prepares seven targets without executing',async t=>{
-  const question='目前从这 5 张参考图里能区分出 7 款。请补传第 8 款的照片，或指出它在第几张图的哪个位置。如果实际是 7 款，也可以确认按这 7 款各做一张纯白底图。';
+test('home chat: natural reply after five library originals reaches the model and prepares seven targets without executing',async t=>{
+  const question='看到了！这 5 张原图目前能确认 7 个款色。第 8 款是哪件？如果在这几张图里，告诉我第几张、哪个位置；如果没拍到，补一张原图就行。';
   const observations=[1,1,2,3,3,4,5].map((source,i)=>({source,region:`位置${i}`,styleKey:`款${i}`,colorKey:`色${i}`,role:'subject',evidence:`纹理${i}`}));
   const targets=observations.map(({source,region,styleKey})=>({source,region,sources:[source],title:styleKey,prompt:`${styleKey}纯白底`,targetKey:'hero'}));
   const plan={requestedCount:7,observations,targets};
-  const answers=[question,JSON.stringify({walangx:1,calls:[{name:'generate_image_batch',args:plan}]})];
+  const answers=[JSON.stringify({walangx:1,calls:[{name:'ask_image_details',args:{question}}]}),JSON.stringify({walangx:1,calls:[{name:'generate_image_batch',args:plan}]})];
   const {service,start,dir,request,saveModels,calls}=await setup(t,res=>{
     res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:answers.shift()}}]}));return true;
   },{...platform,captureAttachmentAccount:async()=>({account:'home-account',assertCurrent(){}})});
@@ -411,22 +411,78 @@ test('home chat: 确定 after a five-photo clarification reuses originals in ord
     return api('/api/chat',{stream:false,sessionId:scope.session,messages:messages.map(({role,c})=>({role,content:c})),
       turnContext:{history:true,projectId:project.id,taskAttachments:{projectId:project.id,thread:scope.thread,messageId:row.id}}});
   };
-  const first={...common,id:'upload',role:'user',c:'将图中八款分别生成白底图',files:items.map(item=>({kind:'image',assetId:item.id}))};
+  const first={...common,id:'upload',role:'user',c:'这啊',files:items.map((item,i)=>({kind:'image',assetId:item.id,name:`original-${i+1}.png`,
+    url:`https://outside.invalid/${i}.png`,previewUrl:`file:///C:/outside/${i}.png`}))};
   const answer=await send(request,[],first);
   assert.equal(answer.content,question);
-  await save(request,[first,{...common,id:'clarify',role:'assistant',status:'completed',parentMessageId:first.id,c:answer.content}]);
+  assert.equal(answer.imageClarification,true);
+  await save(request,[first,{...common,id:'clarify',role:'assistant',status:'completed',parentMessageId:first.id,c:answer.content,agentImageClarification:answer.imageClarification}]);
   await service.close();
   const reopened=await start(dir);
   const {messages}=await reopened.request(path);
-  const result=await send(reopened.request,messages,{...common,id:'yes',role:'user',c:'确定',files:[],agentImageChoice:{mode:'',taskId:first.id,omit:[]}});
+  const follow={...common,id:'follow-up',role:'user',c:'不用，7款就7款吧',files:[],agentImageChoice:{mode:'',taskId:first.id,omit:[]}};
+  const task=selectAgentImageTask({messages:[...messages,follow],scope,current:follow});
+  assert.equal(task.continued,true);
+  assert.deepEqual(task.entries.map(entry=>entry.assetId),items.map(item=>item.id));
+  const result=await send(reopened.request,messages,follow);
   assert.deepEqual(calls.map(c=>[c.url,c.body.model]),Array(2).fill(['/v1/chat/completions','vision']));
   const wire=calls[1].body.messages;
   assert.equal(wire.at(-2).content,question);
-  assert.equal(wire.at(-1).content[0].text,'确定');
+  assert.equal(wire.at(-1).content[0].text,'不用，7款就7款吧');
+  assert.match(calls[1].body.messages[0].content,/不用，7款就7款吧/);
+  assert.match(calls[1].body.messages[0].content,/generate_image_batch/);
   assert.deepEqual(wire.at(-1).content.slice(1).map(p=>p.image_url.url),images.map(i=>`data:image/png;base64,${i.base64}`));
   assert.equal(result.batch?.status,'confirmation_required',result.content);
   assert.deepEqual(result.batch.items.map(row=>row.bindings[0].assetId),targets.map(row=>items[row.source-1].id));
   assert.ok(result.batch.items.every(row=>row.count===1 && row.prompt.includes(first.c)));
+  assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,0);
+});
+
+test('an upstream 404 leaves library originals in context for the next natural follow-up',async t=>{
+  const observed=[];
+  const {service,request,saveModels,calls}=await setup(t,(res,req)=>{
+    if(calls.at(-1).body.model==='missing-vision') {
+      res.writeHead(404,{'content-type':'application/json'});
+      res.end(JSON.stringify({error:{message:'The model does not exist or you do not have access to it.',type:'invalid_request_error',code:'model_not_found'}}));
+      return true;
+    }
+    observed.push(calls.at(-1));
+    res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:'我正在结合刚才的原图理解你的意思。'}}]}));return true;
+  },{...platform,captureAttachmentAccount:async()=>({account:'home-account',assertCurrent(){}})});
+  const models=[{id:'missing-vision',model:'missing-vision',adapter:'chat_completions',capabilities:['vision']}, {id:'working-vision',model:'working-vision',adapter:'chat_completions',capabilities:['vision','agent']}];
+  await saveModels(models);
+  const {project}=await request('/api/canvas/projects',{name:'失败后继续'});
+  const images=await Promise.all([1,2,3].map(async i=>({mime:'image/png',base64:(await sharp({create:{width:8,height:8,channels:3,background:{r:i*65,g:20,b:80}}}).png().toBuffer()).toString('base64')})));
+  const {items}=await request('/api/canvas/images',{images});
+  const scope={owner:'desktop',account:'home-account',project:project.id,thread:'failure-thread',session:'failure-thread'};
+  const common={ownerUserId:scope.owner,studioCreationThreadId:scope.thread,agentImageScope:scope};
+  const path=`/api/desktop/projects/${project.id}/chat`;
+  const first={...common,id:'first',role:'user',c:'给我八款衣服的白底图',files:items.map(item=>({kind:'image',assetId:item.id})),agentImageTask:{id:'first',keys:items.map(item=>`first:${item.id}`)}};
+  await request(path,{sessionId:'canvas',messages:[first]},'PUT');
+  const failed=await fetch(service.origin+'/api/chat',{method:'POST',headers:{'x-walangx-desktop-session':token,'content-type':'application/json'},body:JSON.stringify({
+    stream:false,modelId:'desktop:missing-vision',sessionId:scope.session,messages:[{role:'user',content:first.c}],
+    turnContext:{projectId:project.id,history:true,taskAttachments:{projectId:project.id,thread:scope.thread,messageId:first.id}},
+  })});
+  const failure=await failed.json();
+  assert.equal(failed.ok,false);
+  assert.equal(failure.code,'CUSTOM_API_UPSTREAM_404');
+  assert.equal(calls.length,1); assert.equal(calls[0].body.model,'missing-vision');
+  const errorRow={...common,id:'error-reply',role:'assistant',parentMessageId:first.id,status:'error',c:'',error:failure.error,errorCode:failure.code};
+  await request(path,{sessionId:'canvas',messages:[first,errorRow]},'PUT');
+  const {messages}=await request(path);
+  const follow={...common,id:'why',role:'user',c:'？',files:[],agentImageChoice:{mode:'',taskId:'',omit:[]}};
+  const task=selectAgentImageTask({messages:[...messages,follow],scope,current:follow});
+  assert.equal(task.continued,true);
+  assert.deepEqual(task.entries.map(entry=>entry.assetId),items.map(item=>item.id));
+  follow.agentImageTask={id:task.id,keys:task.entries.map(entry=>entry.key)};
+  await request(path,{sessionId:'canvas',messages:[...messages,follow]},'PUT');
+  const next=await request('/api/chat',{stream:false,modelId:'desktop:working-vision',sessionId:scope.session,messages:[{role:'user',content:'？'},{role:'assistant',content:''},{role:'user',content:'？'}],
+    turnContext:{projectId:project.id,history:true,taskAttachments:{projectId:project.id,thread:scope.thread,messageId:follow.id}}});
+  assert.match(next.content,/结合刚才的原图/);
+  assert.equal(calls.length,2); assert.equal(calls[1].body.model,'working-vision');
+  const sent=observed.at(-1).body.messages.at(-1);
+  assert.equal(sent.content[0].text,'？');
+  assert.deepEqual(sent.content.slice(1).map(p=>p.image_url.url),images.map(i=>`data:image/png;base64,${i.base64}`));
 });
 
 test('picker keeps six image templates in reference order; every starter parses without executing', () => {

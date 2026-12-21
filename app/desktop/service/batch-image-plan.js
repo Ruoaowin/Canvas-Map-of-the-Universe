@@ -8,14 +8,14 @@ const check = (ok, msg) => { if (!ok) throw desktopError(msg, 'DESKTOP_BATCH_PLA
 
 // The verified file number and the model's proposed region are separate coordinates.
 // Regions never resolve assets. They describe where to find a style in an unchanged original.
-function compileStyleSelection(args, book, body, choice) {
+function compileStyleSelection(args, book, body, context = {}) {
   const {observations, targets} = args;
-  // A bare yes selects no numeric count. The proposed total still has to match
-  // independent, region-bound observations and one target per distinct style.
-  const count = choice.count === null ? args.requestedCount : choice.count;
+  // The model interprets the user's request and proposes a count. The server
+  // checks it against region-bound observations and one target per distinct style.
+  const count = args.requestedCount;
   check(validCount(count, IMAGE_BATCH_LIMIT), `独立目标数必须为 1–${IMAGE_BATCH_LIMIT}`);
-  check(!body.editSelection && book.scoped && book.attachedCount > 0, '款式方案必须引用本任务已核验的原图');
-  check(args.requestedCount === count && args.requestedProductCount == null, '独立目标数必须与用户本轮选择的款数一致，不能作为商品件数');
+  check(!body.editSelection && book.scoped && book.attachedCount > 0, '分款方案必须引用本轮已核验的原图');
+  check(args.requestedProductCount == null, '分款方案的独立目标数不能作为商品件数');
   check(Array.isArray(observations) && observations.length <= IMAGE_BATCH_LIMIT && Array.isArray(targets) && targets.length <= count, '款式观察或目标明细无效');
   const regions = new Map(), products = new Map(), annotated = new Set(), uncertain = [], rows = [];
   for (const obs of observations) {
@@ -60,7 +60,7 @@ function compileStyleSelection(args, book, body, choice) {
     });
     check(new Set(bindings.map(row=>row.sha256)).size === bindings.length, '目标引用不能重复绑定同一原图');
     seen.add(primary.style);
-    const scopedPrompt = `${prompt}\n仅提取主体原图 ${source} 的「${primary.region}」款式，不合并其他款。此前用户交付要求：${String(choice.brief || '').slice(0,1000)}。本轮用户要求优先：${String(choice.choice || '').slice(0,500)}`;
+    const scopedPrompt = `${prompt}\n仅提取主体原图 ${source} 的「${primary.region}」款式，不合并其他款。此前用户交付要求：${String(context.brief || '').slice(0,1000)}。本轮用户要求优先：${String(context.choice || '').slice(0,500)}`;
     rows.push({targetKey:JSON.stringify([primary.style,purpose]),title,purpose,product:products.get(primary.style).label,styleKey:primary.style,colorKey:primary.color,
       prompt:scopedPrompt,count:1,bindings,draft:{kind:'image',body:{chatSession:body.sessionId,prompt:scopedPrompt,count:1,ratio,resolution,referenceImages:originals.map(row=>row.input),useAgentOriginals:true}}});
   }
@@ -69,8 +69,12 @@ function compileStyleSelection(args, book, body, choice) {
 }
 
 // Numbers address the verified turn catalogue; model labels never select files.
-export function compileImageBatch(args, book, body, stylePlan) {
-  if (stylePlan) return compileStyleSelection(args,book,body,stylePlan);
+export function compileImageBatch(args, book, body, taskContext) {
+  // Region-bound observations opt into the multi-style plan. This is a tool
+  // argument chosen by the model, not a classification of the user's wording.
+  if (Array.isArray(args?.observations) && args.observations.some(row => text(row?.region, 120))) {
+    return compileStyleSelection(args,book,body,taskContext);
+  }
   const { requestedCount, observations, targets } = args;
   const requestedProductCount = args.requestedProductCount ?? null;
   check(!body.editSelection, '选区底图请使用单项编辑');
@@ -156,19 +160,19 @@ export function compileImageBatch(args, book, body, stylePlan) {
 
 export const imageBatchTool = {
   name: 'generate_image_batch',
-  description: '为独立图片交付目标准备一张批量总确认卡（不执行）。以可见款式、配色和具体特征识别主体及近照；看不清标为 uncertain。每个款色/用途一个目标；多个同用途候选只写入 count。必须用本任务原图编号，不能猜测缺失目标。',
+  description: '为独立图片交付目标准备一张批量总确认卡（不执行）。根据用户意图和已核验图片决定目标数。以可见款式、配色和具体特征识别主体及近照；看不清标为 uncertain。若一张原图中的不同区域含多个独立款式，对每个可辨位置分别填写 region 的 subject 观察，目标也填匹配 region 并各一张；否则每个原件一条观察。多个同用途候选只写入 count。必须用目录原图编号，不猜测缺失目标或额外款式。',
   parameters: { type: 'object', required: ['requestedCount', 'observations', 'targets'], properties: {
     requestedCount: { type: 'integer', minimum: 1, maximum: IMAGE_BATCH_LIMIT, description: '用户要求独立交付的目标数，不是上传图数或候选数' },
     requestedProductCount: { type: 'integer', minimum: 1, maximum: IMAGE_BATCH_LIMIT, description: '仅当用户另行给出要求核对的主体款色数量时填写；不把目标数或候选数抄到这里' },
     observations: { type: 'array', maxItems: IMAGE_BATCH_LIMIT, items: { type: 'object', required: ['source', 'role'], properties: {
       source: { type: 'integer', minimum: 1 }, role: { type: 'string', enum: ['subject', 'detail', 'uncertain'] },
-      region: { type: 'string', description: '仅在确认款数方案必填：原图中的具体位置或区域，例如「左上」；每个可区分位置单独观察，同一来源可有多款' },
+      region: { type: 'string', description: '一张原图有多个需分别出图的款式/主体时必填：可辨别的位置或区域，例如「左上」；每个可区分位置一条 subject 观察，同一来源可有多款' },
       styleKey: { type: 'string', description: '无文件名的可见款式特征键，同款统一' }, colorKey: { type: 'string', description: '配色键，同色统一' },
       label: { type: 'string' }, evidence: { type: 'string', description: '为何能核实该款式/配色或与主体的关系，不能凭文件名' },
     } } },
     targets: { type: 'array', maxItems: IMAGE_BATCH_LIMIT, items: { type: 'object', required: ['source', 'targetKey', 'title', 'prompt', 'sources'], properties: {
-      source: { type: 'integer', minimum: 1, description: '主体原图编号；确认款数方案必须包含此原图作为参考' },
-      region: { type: 'string', description: '确认款数方案必填，须与该来源的主体观察区域完全对应' },
+      source: { type: 'integer', minimum: 1, description: '主体原图编号；分区域方案须对应某条 subject 观察的 source' },
+      region: { type: 'string', description: '分区域出款时必填，须与该来源的 subject 观察区域完全对应' },
       targetKey: { type: 'string', description: '具体用途/部位；相同用途规范化为相同键' }, title: { type: 'string' }, prompt: { type: 'string' },
       sources: { type: 'array', maxItems: 8, items: { type: 'integer', minimum: 1 }, description: '同款同色，按期望发送顺序绑定的本轮原图编号' },
       count: { type: 'integer', minimum: 1, maximum: 4, description: '相同目标的候选数，默认 1' }, ratio: { type: 'string' }, resolution: { type: 'string' },

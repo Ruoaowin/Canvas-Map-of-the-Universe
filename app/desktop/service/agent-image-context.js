@@ -75,11 +75,11 @@ export async function resolveAgentTurnImages(req, body, deps) {
   const trustedRoot = roots.length === 1 && saved.messages.indexOf(roots[0]) <= saved.messages.indexOf(current);
   assertCurrent();
   if (task.continued && !trustedRoot) throw unavailable();
-  const stylePlan = trustedRoot && task.styleCountChoice !== undefined ? {
-    count: task.styleCountChoice, brief: roots[0].accountOperationText || roots[0].c,
+  const taskContext = trustedRoot ? {
+    brief: roots[0].accountOperationText || roots[0].c,
     choice: current.accountOperationText || current.c,
   } : null;
-  return { references, continued:task.continued, stylePlan, ...(trustedRoot ? {taskId:task.id} : {}), scope, messageId, message:current };
+  return { references, continued:task.continued, taskContext, ...(trustedRoot ? {taskId:task.id} : {}), scope, messageId, message:current };
 }
 
 export function registerMessageImageLookup(app, deps) {

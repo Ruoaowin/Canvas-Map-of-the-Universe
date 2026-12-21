@@ -1642,11 +1642,13 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   align-items: center;
   gap: 4px;
   max-width: 190px;
-  padding: 2px 4px 2px 3px;
+  padding: 3px 5px 3px 4px;
+  border: 1px solid color-mix(in srgb, var(--ch-accent) 82%, transparent);
   border-radius: 999px;
-  background: var(--ch-chip);
+  background: color-mix(in srgb, var(--ch-accent) 8%, transparent);
   font-size: 12px;
 }
+.ch-file:hover { border-color: var(--ch-accent); background: color-mix(in srgb, var(--ch-accent) 13%, transparent); }
 .ch-file-open {
   display: inline-flex;
   align-items: center;

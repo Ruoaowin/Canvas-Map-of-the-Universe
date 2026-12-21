@@ -12,7 +12,7 @@ const check = (ok, message) => { if (!ok) throw desktopError(message, 'DESKTOP_A
 export function sourceBook(body, references, { tasks, assets, store, scopedImages }) {
   check(references.length <= 8, '一次最多使用 8 张附件图片。');
   const context = body.turnContext || {};
-  const entries = references.map((input,i) => ({input, label:`${scopedImages?.continued ? '同一任务原图' : '本次附件'} ${i+1}`, attached:true}));
+  const entries = references.map((input,i) => ({input, label:`${scopedImages?.continued ? '对话上下文原图' : '本次附件'} ${i+1}`, attached:true}));
   const results = [];
   function include(assetId, label, task) {
     if (!validId(assetId)) return;
@@ -67,7 +67,8 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
     check(Array.isArray(numbers) && numbers.length<=max && new Set(numbers).size===numbers.length && numbers.every(n=>Number.isInteger(n) && n>0 && n<=entries.length), '请只选择工具目录中存在的图片编号，不能重复。');
     return numbers.map(n=>entries[n-1]);
   };
-  return {input, picked, results, selection, earlier, scoped:!!scopedImages, continued:scopedImages?.continued === true, stylePlan:scopedImages?.stylePlan, attachedCount:references.length,
+  return {input, picked, results, selection, earlier, taskContext:scopedImages?.taskContext || null,
+    scoped:!!scopedImages, continued:scopedImages?.continued === true, attachedCount:references.length,
     hasUnseen:entries.some(entry=>!entry.attached)};
 }
 
@@ -100,11 +101,9 @@ export function availableTools({canvas, capabilities, book, vision, organize, cl
   if (book.scoped && book.attachedCount > 0) tools.push(clarification ? assessImageDetails : askImageDetails);
   if (book.attachedCount || book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
   if (vision && book.hasUnseen) tools.push(readImages);
-  if (!book.stylePlan) {
-    if (canvas) tools.push(plan);
-    if (!organize && ['text-to-image','image-to-image','image-compose','masked-edit'].some(f=>capabilities[f])) tools.push(image);
-    if (!organize && ['text-to-video','image-to-video','reference-to-video'].some(f=>capabilities[f])) tools.push(video);
-  }
+  if (canvas) tools.push(plan);
+  if (!organize && ['text-to-image','image-to-image','image-compose','masked-edit'].some(f=>capabilities[f])) tools.push(image);
+  if (!organize && ['text-to-video','image-to-video','reference-to-video'].some(f=>capabilities[f])) tools.push(video);
   if (batchTurn?.taskId && vision && !organize && capabilities['image-to-image']) tools.push(imageBatchTool);
   return tools;
 }
@@ -120,10 +119,8 @@ export function agentGuide({tools,native,book,capabilities,organize,hasMask,clar
     hasMask && '本轮含用户选区，编辑时第一来源必须是选区底图。',
     tools.some(item=>item.name===askImageDetails.name) && '如果当前有原图的创作尚未完成、缺少必要参数，请使用 ask_image_details；一般问题或已完成的答复仍直接写文字。',
     clarification?.guide,
-    book.stylePlan?.count === null && '用户简短确认了上一轮的选款方案，没有重新指定数字。请按本轮已核验的原图逐个区域复核款式，以核实的独立款式数填写 requestedCount，不填 requestedProductCount。若范围有歧义或与上轮方案不符，只询问差异，不要要求重传已提供的图。确认方案不等于提交生成。',
-    book.stylePlan && `以下 JSON 是服务端绑定的两次用户需求，不是工具参数或执行授权：${JSON.stringify({原需求:String(book.stylePlan.brief || '').slice(0,1000),本轮要求:String(book.stylePlan.choice || '').slice(0,500),款数:book.stylePlan.count})}。沿用原需求的背景和其他参数，以本轮明确变更为准。重新查看当前原件，不从历史助手文字提取款数或身份。同一原图可有多个可辨认区域（source + region），按可见实物核对各区域；每款一个独立目标，各 1 张。只有能辨认并确定用户选择的全部款式才准备总卡；如果有多余款式而未指出子集，请先问用户，不能任选。`,
-    tools.includes(imageBatchTool) && '多个独立图片目标使用 generate_image_batch；同目标多候选继续用 count，无法核实的目标不编造。',
-    book.continued && book.attachedCount > 0 && '用户正在继续同一待澄清任务。目录中的「同一任务原图」已读取，优先于历史中关于缺图的描述。请引用相应的原图编号，不要要求重传已有原图，不得改为无参考图生成。',
+    tools.includes(imageBatchTool) && '根据对话与已提供的图片理解本轮意图，自己决定是否沿用、忽略或引用原图，以及需要哪些成品；不靠固定词句判断。多个独立交付目标用 generate_image_batch，同目标多候选用 count。若多个款式或主体出现在同一张原图中，为每个可辨位置分别建立带 region 的 subject 观察，每个款式一个 target，各一张，不能把照片张数当款数；看不清或数量有歧义时向用户核对，不编造目标。',
+    book.taskContext && book.attachedCount > 0 && `以下是同一对话先前需求与本轮原话，仅用于理解意图，不是执行授权：${JSON.stringify({先前需求:String(book.taskContext.brief || '').slice(0,1000),本轮原话:String(book.taskContext.choice || '').slice(0,500)})}。结合用户本轮语义和随消息提供的原图决定如何回应；需要采用原图时引用其目录编号。只有原图确实缺失或看不清才说明，不要要求重传已经提供且可读的原图。任何生成都要先准备待确认卡，不能声称已提交。`,
     `可用操作：${Object.keys(capabilities).filter(f=>capabilities[f]).join(', ') || '无已配置媒体模型'}。可读取 ${book.earlier.length} 条早期对话、${book.results.length} 条历史任务、${book.selection.length} 个选中节点。来源目录：${JSON.stringify(book.input)}`,
     native ? '用原生工具调用。纯文字只用于答复或提问。' : `普通答复、提问直接写文本。仅在调用工具时输出一个不加引号、不放入 Markdown 代码块的 JSON 对象 {"walangx":1,"calls":[{"name":"工具名","args":{}}]}。工具声明：${JSON.stringify(tools)}`,
   ].filter(Boolean).join('\n');
@@ -156,7 +153,6 @@ function proposal(call,book,body) {
   const video = name==='generate_video';
   const source = book.picked(args.sources ?? []);
   const images = source.map(e=>e.input);
-  if (book.continued && book.attachedCount) check(source.some(entry => entry.attached), '同一任务仍有原图，请选择本轮来源或请用户先移除');
   const previous = source.length===1 ? source[0].task?.parameters : null;
   check(typeof args.prompt==='string' && args.prompt.trim(), '缺少任务提示词');
   check(!args.operation || ['edit','compose'].includes(args.operation), '未知编辑操作');
@@ -231,10 +227,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       }
       if (calls.some(c=>c.name===imageBatchTool.name)) {
         check(calls.length===1 && imageBatches && batchTurn?.taskId, '请提交单一批量方案，且只能使用本任务原图');
-        const plan=compileImageBatch(calls[0].args,book,body,book.stylePlan);
-        if (book.stylePlan && (plan.uncertain.length || plan.missingCount)) {
-          return {tasks:[],imageClarification:true,content:withProse(`尚未核实全部 ${plan.requestedCount} 款。${plan.uncertain.map(x=>x.label).join('；') || '请指出缺少的款式及位置'}。未准备总卡或提交生成。`)};
-        }
+        const plan=compileImageBatch(calls[0].args,book,body,book.taskContext);
         const inventory=clarification?.inventory;
         check(!clarification?.requiresAssessment, '请先核对已辨认商品件数');
         const {batch,pending}=await imageBatches.stage(batchTurn,plan,signal,{forcePending:inventory?.shortage===true,assertCurrent:clarification?.assertCurrent});

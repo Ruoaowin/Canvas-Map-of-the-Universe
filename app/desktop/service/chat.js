@@ -7,8 +7,7 @@ import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages } from
 import { openMemoryTurn } from './memory-chat.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
 import { hasScopedClarification, beginClarification, isLatestClarificationMessage } from './agent-clarification.js';
-import { isBareAgentContinue, isUnboundPartialChoice, requestedProductCount } from '../../shared/agent-clarification.js';
-import { selectedAgentStyleCount } from '../../shared/agent-image-context.js';
+import { requestedProductCount } from '../../shared/agent-clarification.js';
 
 // Only text and cost metadata are forwarded. The platform cannot supply local execution receipts.
 async function cloudReply(response, onEvent) {
@@ -154,14 +153,6 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           if (approval && prepareClarifiedRange) return finish(await prepareClarifiedRange(approval,{signal,assertCurrent:clarification.assertCurrent}));
           return finish(clarification.early);
         }
-      } else if (scopedImages && selectedAgentStyleCount(scopedText) !== null && !references.length) {
-        const {project,session,thread}=scopedImages.scope;
-        imageBatches?.startTurn({project,session,thread},scopedImages.taskId ?? null,attachmentAccount);
-        return finish({content:'当前没有可核验的参考原图，未准备或提交生成。请从原消息重新添入原图，或重新上传。',tasks:[],imageClarification:true});
-      } else if (scopedImages && (isBareAgentContinue(scopedText) || isUnboundPartialChoice(scopedText))) {
-        return finish(scopedImages.continued
-          ? {content:'已沿用当前任务及原图；继续不代表确认生成。',tasks:[],imageClarification:true}
-          : {content:'当前没有可以继续的待澄清任务，未提交生成。',tasks:[],imageTerminal:true});
       }
       if (imageBatches && attachmentAccount) {
         const {projectId:project, thread}=body.turnContext.taskAttachments;
