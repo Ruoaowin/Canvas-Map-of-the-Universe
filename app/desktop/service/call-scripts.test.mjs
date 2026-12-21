@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import sharp from 'sharp';
 import { builtInCallTemplates, makeCallScriptDocument } from '../../shared/desktop-call-templates.js';
 import { desktopAdapters } from '../../shared/desktop-model-config.js';
+import { selectAgentImageTask } from '../../shared/agent-image-context.js';
 import { runCallScript, validateCallSource } from './call-script-runtime.js';
 import { scriptMediaResult } from './call-script-broker.js';
 import { startDesktopService } from './index.mjs';
@@ -35,7 +36,7 @@ const platform = { status: async () => ({ connected: false }) };
 const scriptId = 'script_images_test';
 const savedEntry = builtInCallTemplates[0];
 
-async function setup(t, handleResponse) {
+async function setup(t, handleResponse, platformAdapter = platform) {
   const dirs = [];
   const instances = [];
   const calls = [];
@@ -76,7 +77,7 @@ async function setup(t, handleResponse) {
   async function start(existing) {
     const dir = existing || await mkdtemp(join(tmpdir(), 'walangx-call-script-'));
     if (!existing) dirs.push(dir);
-    const service = await startDesktopService({ dataDir: dir, sessionToken: token, platform, sealSecret: value => Buffer.from(value).toString('base64'), openSecret: value => Buffer.from(value, 'base64').toString() });
+    const service = await startDesktopService({ dataDir: dir, sessionToken: token, platform:platformAdapter, sealSecret: value => Buffer.from(value).toString('base64'), openSecret: value => Buffer.from(value, 'base64').toString() });
     instances.push(service);
     async function request(path, payload, method = payload === undefined ? 'GET' : 'POST', status) {
       const r = await fetch(service.origin + path, { method, headers: { 'x-walangx-desktop-session': token, 'content-type': 'application/json' }, body: payload === undefined ? undefined : JSON.stringify(payload) });
@@ -382,6 +383,50 @@ test('read_images is opt-in, rebinds by scope, and can combine prior outputs wit
   assert.match(JSON.stringify(turns[1]),/original illustration/);assert.match(JSON.stringify(turns[1]),/earlier scope/);
   assert.equal(turns[2].at(-1).content[1].image_url.url,image);
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,1);
+});
+
+test('home chat: 确定 after a five-photo clarification reuses originals in order and prepares seven targets without executing',async t=>{
+  const question='目前从这 5 张参考图里能区分出 7 款。请补传第 8 款的照片，或指出它在第几张图的哪个位置。如果实际是 7 款，也可以确认按这 7 款各做一张纯白底图。';
+  const observations=[1,1,2,3,3,4,5].map((source,i)=>({source,region:`位置${i}`,styleKey:`款${i}`,colorKey:`色${i}`,role:'subject',evidence:`纹理${i}`}));
+  const targets=observations.map(({source,region,styleKey})=>({source,region,sources:[source],title:styleKey,prompt:`${styleKey}纯白底`,targetKey:'hero'}));
+  const plan={requestedCount:7,observations,targets};
+  const answers=[question,JSON.stringify({walangx:1,calls:[{name:'generate_image_batch',args:plan}]})];
+  const {service,start,dir,request,saveModels,calls}=await setup(t,res=>{
+    res.setHeader('content-type','application/json');res.end(JSON.stringify({choices:[{message:{content:answers.shift()}}]}));return true;
+  },{...platform,captureAttachmentAccount:async()=>({account:'home-account',assertCurrent(){}})});
+  await saveModels([{id:'text',model:'text',adapter:'chat_completions',capabilities:['agent']},
+    {id:'vision',model:'vision',adapter:'chat_completions',capabilities:['vision','agent']},{id:'paint',model:'paint',adapter:'openai-images'}]);
+  const {project}=await request('/api/canvas/projects',{name:'多轮参考图'});
+  const images=await Promise.all([1,2,3,4,5].map(async i=>({mime:'image/png',base64:(await sharp({create:{width:8,height:8,channels:3,background:{r:i*25,g:40,b:90}}}).png().toBuffer()).toString('base64')})));
+  const {items}=await request('/api/canvas/images',{images});
+  const scope={owner:'desktop',account:'home-account',project:project.id,thread:'home-thread',session:'home-thread'};
+  const common={ownerUserId:scope.owner,studioCreationThreadId:scope.thread,agentImageScope:scope};
+  const path=`/api/desktop/projects/${project.id}/chat`;
+  const save=(api,messages)=>api(path,{sessionId:'canvas-session',messages},'PUT');
+  const send=async(api,history,row)=>{
+    const messages=[...history,row];
+    const task=selectAgentImageTask({messages,scope,current:row});
+    row.agentImageTask={id:task.id,keys:task.entries.map(entry=>entry.key)};
+    await save(api,messages);
+    return api('/api/chat',{stream:false,sessionId:scope.session,messages:messages.map(({role,c})=>({role,content:c})),
+      turnContext:{history:true,projectId:project.id,taskAttachments:{projectId:project.id,thread:scope.thread,messageId:row.id}}});
+  };
+  const first={...common,id:'upload',role:'user',c:'将图中八款分别生成白底图',files:items.map(item=>({kind:'image',assetId:item.id}))};
+  const answer=await send(request,[],first);
+  assert.equal(answer.content,question);
+  await save(request,[first,{...common,id:'clarify',role:'assistant',status:'completed',parentMessageId:first.id,c:answer.content}]);
+  await service.close();
+  const reopened=await start(dir);
+  const {messages}=await reopened.request(path);
+  const result=await send(reopened.request,messages,{...common,id:'yes',role:'user',c:'确定',files:[],agentImageChoice:{mode:'',taskId:first.id,omit:[]}});
+  assert.deepEqual(calls.map(c=>[c.url,c.body.model]),Array(2).fill(['/v1/chat/completions','vision']));
+  const wire=calls[1].body.messages;
+  assert.equal(wire.at(-2).content,question);
+  assert.equal(wire.at(-1).content[0].text,'确定');
+  assert.deepEqual(wire.at(-1).content.slice(1).map(p=>p.image_url.url),images.map(i=>`data:image/png;base64,${i.base64}`));
+  assert.equal(result.batch?.status,'confirmation_required',result.content);
+  assert.deepEqual(result.batch.items.map(row=>row.bindings[0].assetId),targets.map(row=>items[row.source-1].id));
+  assert.ok(result.batch.items.every(row=>row.count===1 && row.prompt.includes(first.c)));
 });
 
 test('picker keeps six image templates in reference order; every starter parses without executing', () => {

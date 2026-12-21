@@ -133,7 +133,7 @@ test('5 images, 3 styles, 7 items vs 8; passive repeats retain current proposal;
   const initial=await seed(f,scopeA,'A',{unanswered:[{key:'style',label:'风格'}]});
   assert.deepEqual(initial.actions.map(row=>row.id),['accept-recognized','reidentify','add-images','change-count']);
   assert.deepEqual(initial.unanswered,[{key:'style',label:'风格'}]);
-  for (const [i,text] of ['继续','继续生成','先做已确认 7 件'].entries()) {
+  for (const [i,text] of ['继续','继续生成','先做已确认 7 件','确定','好的'].entries()) {
     const next=await f.send(f.enqueue(scopeA,`passive${i}`,text));
     assert.deepEqual(next.data.clarification,initial);
   }
@@ -151,6 +151,30 @@ test('5 images, 3 styles, 7 items vs 8; passive repeats retain current proposal;
   f.confirmBatch(f.scopes[0]); f.confirmBatch(f.scopes[0]);
   assert.deepEqual(f.dispatches,[1,2,3,4,5,6,7]);
   assert.equal(f.scopes.length,1);
+});
+
+test('SSE resumes a broken 确定 exchange from saved references and blocks a missing original before the model',async t=>{
+  const f=await fixture(t);
+  const root=f.enqueue(scopeA,'styles','将图中八款分别生成白底图',{files:five});
+  const reply=(row,c)=>({...row,id:`reply_${row.id}`,role:'assistant',parentMessageId:row.id,status:'completed',c,files:[]});
+  const broken={...root,id:'old',c:'确定',files:[],agentImageTask:{id:'old',keys:[]},agentImageChoice:{taskId:root.id,mode:'',omit:[]}};
+  const messages=[root,reply(root,'能区分出 7 款。请补传第 8 款，或确认按这 7 款做。'),broken,
+    reply(broken,'好的，按 7 款做。当前工作台没有可引用的原图，请重新上传之前的 5 张参考图。')];
+  const resume=id=>{
+    f.store.saveChat(scopeA.project,{messages,sessionId:'canvas'});
+    return f.enqueue(scopeA,id,'确定',{choice:broken.agentImageChoice});
+  };
+  f.blocked.add('image4');
+  const blocked=await f.send(resume('missing'));
+  assert.equal(blocked.data.code,'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE');
+  assert.equal(f.observations.length,0);
+  f.blocked.clear();
+  f.replies.push({content:'已重新核对款式。'});
+  const result=await f.send(resume('resume'),undefined,{stream:true});
+  assert.match(result.data,/5 张已核验原图/);
+  assert.deepEqual(f.observations[0].at(-1).slice(1).map(p=>p.image_url.url),five.map(file=>`mock:${file.assetId}`));
+  assert.match(f.observations[0][0],/将图中八款分别生成白底图/);
+  assert.deepEqual(f.dispatches,[]);
 });
 
 test('normal sufficient request still creates only a normal confirmation card', async t=>{

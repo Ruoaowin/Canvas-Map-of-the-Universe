@@ -13,6 +13,50 @@ function task(current, messages = [a,r,next], options = {}) {
 const ids = result => result.entries.map(x=>x.assetId)
 
 describe('Agent image task boundaries', () => {
+  test('a short yes answers a pending image question, not an arbitrary completed exchange', () => {
+    const root = {...a, agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
+    const confirm = c => ({...next,c,agentImageChoice:{mode:'',taskId:a.id,omit:[]}})
+    for (const c of ['确定', '确认。', ' 好的！ ', '可以', '就按你说的做', 'OK']) {
+      expect(ids(task(confirm(c),[root,r]))).toEqual(['A','B'])
+    }
+    for (const c of ['不确定','确定？','不要确认','他说“确定”','好，换一个产品','先别做','确定取消']) {
+      expect(ids(task(confirm(c),[root,r]))).toEqual([])
+    }
+    const yes=confirm('确定')
+    const done={...r,agentImageClarification:false,c:'这是两件外套。'}
+    expect(ids(task(yes,[root,done]))).toEqual([])
+    expect(ids(task(yes,[root,{...r,agentBatch:{}}]))).toEqual([])
+    expect(ids(task(yes,[root,r],{history:false}))).toEqual([])
+    expect(ids(task({...yes,agentImageChoice:{mode:'new',taskId:a.id}},[root,r]))).toEqual([])
+    expect(ids(task({...yes,agentImageChoice:{mode:'',taskId:'stale'}},[root,r]))).toEqual([])
+    expect(ids(task({...yes,agentImageChoice:{...yes.agentImageChoice,omit:['reqA:B']}},[root,r]))).toEqual(['A'])
+  })
+  test('restores only a verified, adjacent pre-fix confirmation that was incorrectly asked to re-upload', () => {
+    const bound = {...scope,account:'account-A'}
+    const root={...a,agentImageScope:bound,c:'将图中八款分别生成白底图',agentImageTask:{id:a.id,keys:['reqA:A','reqA:B']}}
+    const question={...r,agentImageScope:bound,agentImageClarification:false,c:'能区分出 7 款。请补传第 8 款，或确认按这 7 款各做一张纯白底图。'}
+    const broken={...next,agentImageScope:bound,c:'确定',agentImageChoice:{mode:'',taskId:a.id,omit:[]},agentImageTask:{id:next.id,keys:[]}}
+    const missing=reply(next.id,{agentImageScope:bound,agentImageClarification:false,c:'当前工作台没有可引用的原图，请重新上传之前的参考图。'})
+    const current={...message('retry',[],'确定'),agentImageScope:bound}
+    const resume=(prev=broken,original=root,answer=missing)=>task(current,[original,question,prev,answer,current],{scope:bound})
+    expect(ids(resume())).toEqual(['A','B'])
+    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,omit:['reqA:A']}}))).toEqual(['B'])
+    expect(ids(resume({...broken,studioCreationUseHistory:false}))).toEqual([])
+    expect(ids(resume({...broken,c:'不确定'}))).toEqual([])
+    expect(ids(resume({...broken,agentImageChoice:{...broken.agentImageChoice,mode:'new'}}))).toEqual([])
+    expect(ids(resume(broken,{...root,files:[img('A'),img('X')]}))).toEqual([])
+    expect(ids(resume(broken,{...root,agentImageScope:{...bound,account:'other'}}))).toEqual([])
+    expect(ids(resume(broken,root,{...missing,c:'好的，已完成。'}))).toEqual([])
+    for (const c of ['就这七款','确定，按这 7 款做']) {
+      const explicit=task({...current,c},[root,question,broken,missing],{scope:bound})
+      expect(explicit.styleCountChoice).toBe(7)
+    }
+    const simple={...root,c:'帮我换个背景'}
+    const followup={...question,c:'使用白色背景，可以吗？'}
+    const restored=task(current,[simple,followup,broken,missing],{scope:bound})
+    expect(ids(restored)).toEqual(['A','B'])
+    expect(restored.styleCountChoice).toBeUndefined()
+  })
   test('automatically inherits only the current pending exchange on a short clarification', () => {
     expect(ids(task(next))).toEqual(['A','B'])
     expect(task(next).id).toBe(a.id)

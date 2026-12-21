@@ -10,7 +10,10 @@ const check = (ok, msg) => { if (!ok) throw desktopError(msg, 'DESKTOP_BATCH_PLA
 // Regions never resolve assets. They describe where to find a style in an unchanged original.
 function compileStyleSelection(args, book, body, choice) {
   const {observations, targets} = args;
-  const count = choice.count;
+  // A bare yes selects no numeric count. The proposed total still has to match
+  // independent, region-bound observations and one target per distinct style.
+  const count = choice.count === null ? args.requestedCount : choice.count;
+  check(validCount(count, IMAGE_BATCH_LIMIT), `独立目标数必须为 1–${IMAGE_BATCH_LIMIT}`);
   check(!body.editSelection && book.scoped && book.attachedCount > 0, '款式方案必须引用本任务已核验的原图');
   check(args.requestedCount === count && args.requestedProductCount == null, '独立目标数必须与用户本轮选择的款数一致，不能作为商品件数');
   check(Array.isArray(observations) && observations.length <= IMAGE_BATCH_LIMIT && Array.isArray(targets) && targets.length <= count, '款式观察或目标明细无效');

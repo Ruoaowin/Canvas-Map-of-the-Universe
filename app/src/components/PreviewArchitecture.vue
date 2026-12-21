@@ -305,6 +305,7 @@
           :conversation-history="studioCreationHistory"
           :conversation-busy="chatBusy || projectBusy"
           :agent-originals="Boolean(homeImageTask?.entries?.length)"
+          :inherits-agent-images="inheritsHomeAgentImages"
           :supplement-via-panel="homeClarificationHasSupplement"
           @new-conversation="selectStudioCreationThread('')"
           @open-conversation="selectStudioCreationThread"
@@ -2943,7 +2944,7 @@ import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
-import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
+import { agentImageId, agentMessageImageEntries, AGENT_IMAGE_MISSING, bindAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
 import { matchesClarificationAction } from '../../shared/agent-clarification.js'
 import { createImageOriginalStatus, imageStatusKey } from '../utils/chat-image-original-status.js'
 import { assetToCreationAttachment, creationAttachmentIssue, mergeCreationAttachments } from '../utils/creationAttachments.js'
@@ -13132,6 +13133,10 @@ function toggleAgentImageOmit(choice, key) {
   choice.mode = 'continue'
 }
 function collectAgentImageChoice(choice, task) { return { taskId:task?.id || '', mode:choice.mode, omit:[...choice.omit] } }
+function inheritsHomeAgentImages(text, choice = collectAgentImageChoice(homeImageChoice, homeImageTask.value)) {
+  const prior = homeImageTask.value
+  return !!prior && bindAgentImageTask(prior, { id:'', c:text, agentImageChoice:choice }).entries.length > 0
+}
 watch([activeProjectId,studioCreationThreadId], () => { resetAgentImageChoice(homeImageChoice); endChatImageDrag(); imageOriginalStatus.cancelPending() })
 // Branch selection is wired below, where the branch state is declared.
 const studioCreationThreads = computed(() => {
@@ -14107,9 +14112,8 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
   const threadId = mode === 'agent' ? studioCreationThreadId.value || crypto.randomUUID() : ''
   const imageChoice = collectAgentImageChoice(homeImageChoice,homeImageTask.value)
   const clarificationAction = mode === 'agent' && params.useHistory !== false ? getClarificationSupplement('home',files) : undefined
-  const inheritsImages = mode === 'agent' && selectAgentImageTask({ messages:chatMsgs.value, scope:imageScope('home',threadId),
-    current:{id:'', c:text, agentImageChoice:clarificationAction ? {...imageChoice,mode:'continue'} : imageChoice}, history:params.useHistory !== false,
-  }).entries.length > 0
+  const inheritsImages = mode === 'agent' && params.useHistory !== false &&
+    inheritsHomeAgentImages(text, clarificationAction ? {...imageChoice,mode:'continue'} : imageChoice)
   const feature = mode === 'agent' ? (images.length || inheritsImages ? 'vision' : 'agent')
     : mode === 'image' ? (images.length ? 'image-to-image' : 'text-to-image')
     : videos.length || images.length > 1 ? 'reference-to-video' : (images.length ? 'image-to-video' : 'text-to-video')

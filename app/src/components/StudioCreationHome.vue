@@ -441,6 +441,7 @@ const props = defineProps({
   conversationBusy: { type: Boolean, default: false },
   // 上个待澄清任务的原图已在悬浮面板中展示；此时隐藏大 +，保留补图入口。
   agentOriginals: { type: Boolean, default: false },
+  inheritsAgentImages: { type: Function, default: null },
   // 四的澄清快照已提供「补图」动作时，补图入口只保留面板/胶囊中的那一处，输入区不再重复。
   supplementViaPanel: { type: Boolean, default: false },
 })
@@ -559,7 +560,10 @@ const videoFileCount = computed(() => files.value.filter((file) => creationAttac
 /** 当前输入实际走的功能：带图/带视频会切到对应操作，后端也用同一套规则复核。 */
 const currentFeature = computed(() => {
   const mode = currentMode.value
-  if (mode === 'agent') return imageFileCount.value > 0 ? 'vision' : 'agent'
+  if (mode === 'agent') {
+    const inherited = activeParams.value.useHistory && props.inheritsAgentImages?.(activeDraft.value.text)
+    return imageFileCount.value > 0 || inherited ? 'vision' : 'agent'
+  }
   if (mode === 'image') return imageFileCount.value > 0 ? 'image-to-image' : 'text-to-image'
   if (mode === 'video') {
     if (videoFileCount.value > 0 || imageFileCount.value > 1) return 'reference-to-video'

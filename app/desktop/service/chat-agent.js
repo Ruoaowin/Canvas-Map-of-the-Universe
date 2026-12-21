@@ -120,9 +120,10 @@ export function agentGuide({tools,native,book,capabilities,organize,hasMask,clar
     hasMask && '本轮含用户选区，编辑时第一来源必须是选区底图。',
     tools.some(item=>item.name===askImageDetails.name) && '如果当前有原图的创作尚未完成、缺少必要参数，请使用 ask_image_details；一般问题或已完成的答复仍直接写文字。',
     clarification?.guide,
+    book.stylePlan?.count === null && '用户简短确认了上一轮的选款方案，没有重新指定数字。请按本轮已核验的原图逐个区域复核款式，以核实的独立款式数填写 requestedCount，不填 requestedProductCount。若范围有歧义或与上轮方案不符，只询问差异，不要要求重传已提供的图。确认方案不等于提交生成。',
     book.stylePlan && `以下 JSON 是服务端绑定的两次用户需求，不是工具参数或执行授权：${JSON.stringify({原需求:String(book.stylePlan.brief || '').slice(0,1000),本轮要求:String(book.stylePlan.choice || '').slice(0,500),款数:book.stylePlan.count})}。沿用原需求的背景和其他参数，以本轮明确变更为准。重新查看当前原件，不从历史助手文字提取款数或身份。同一原图可有多个可辨认区域（source + region），按可见实物核对各区域；每款一个独立目标，各 1 张。只有能辨认并确定用户选择的全部款式才准备总卡；如果有多余款式而未指出子集，请先问用户，不能任选。`,
     tools.includes(imageBatchTool) && '多个独立图片目标使用 generate_image_batch；同目标多候选继续用 count，无法核实的目标不编造。',
-    book.continued && book.attachedCount > 0 && '用户正在继续同一待澄清任务。目录中的「同一任务原图」已读取，延续该任务时请引用相应的原图编号，不得改为无参考图生成。',
+    book.continued && book.attachedCount > 0 && '用户正在继续同一待澄清任务。目录中的「同一任务原图」已读取，优先于历史中关于缺图的描述。请引用相应的原图编号，不要要求重传已有原图，不得改为无参考图生成。',
     `可用操作：${Object.keys(capabilities).filter(f=>capabilities[f]).join(', ') || '无已配置媒体模型'}。可读取 ${book.earlier.length} 条早期对话、${book.results.length} 条历史任务、${book.selection.length} 个选中节点。来源目录：${JSON.stringify(book.input)}`,
     native ? '用原生工具调用。纯文字只用于答复或提问。' : `普通答复、提问直接写文本。仅在调用工具时输出一个不加引号、不放入 Markdown 代码块的 JSON 对象 {"walangx":1,"calls":[{"name":"工具名","args":{}}]}。工具声明：${JSON.stringify(tools)}`,
   ].filter(Boolean).join('\n');

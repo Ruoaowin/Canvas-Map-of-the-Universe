@@ -1,4 +1,4 @@
-import { isBareAgentContinue, requestedProductCount } from './agent-clarification.js'
+import { isAgentAffirmation, isBareAgentContinue, requestedProductCount } from './agent-clarification.js'
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -54,12 +54,13 @@ export function agentMessageMatches(message, scope, allowLegacy = false) {
 }
 
 function requestsClarification(reply) {
-  if (!reply || reply.status !== 'completed' || reply.customApiTasks?.length || reply.action || reply.generation || reply.agentImageTerminal) return false
-  if (reply.agentImageClarification === true) return true
+  if (!passiveReply(reply)) return false
+  if (reply.agentImageClarification === true || reply.agentClarification) return true
   // Compatibility with legacy plain-text replies. Do not classify every question (e.g. a completed offer) as pending.
   const last = String(reply.c || '').trim().split(/\n/).at(-1) || ''
+  if (/(?:请(?:你|您)?确认|是否确认|回复[“「【]?确定|可以确认按)/u.test(last)) return true
   return /[?？](?:[\s”」]*)$/.test(last) && /(?:比例|尺寸|大小|分辨率|风格|颜色|数量|几张|背景|aspect ratio|resolution|size|style|colou?r|background)/i.test(last)
-    && /(?:什么|哪|多少|几|请|要|选|确认|what|which|how many|prefer|choose)/i.test(last)
+    && /(?:什么|哪|多少|几|请|要|选|确认|可以吗|what|which|how many|prefer|choose)/i.test(last)
 }
 
 export function shortClarification(text) {
@@ -74,7 +75,7 @@ const styleNumbers = '零一二三四五六七八九'
 
 // A short, positive choice of scope, not a new brief or an execution action.
 export function selectedAgentStyleCount(text) {
-  const value = String(text || '').normalize('NFKC').trim().replace(/[。！!]+$/, '')
+  const value = String(text || '').normalize('NFKC').trim().replace(/[。！!]+$/, '').replace(/^(?:确认|确定)[,、\s]*/, '')
   const match = /^(?:(?<agree>好(?:的)?|可以|行)[,，、\s]+)?(?<link>那(?:么)?就|就|先)?\s*(?<verb>按(?:照)?|改(?:为|用|成)|用|做|只做)?\s*(?<known>这|现有|已有|已(?:确认|辨认|识别)|能辨认|目前)?[的]?\s*(?<number>\d{1,2}|十[一二三四五六]?|[一二两三四五六七八九])\s*款\s*(?:(?:分别|各|每款)\s*)?(?<make>生成|出图|做图|做|制作|来|出)?\s*(?:吧|就好|即可)?(?:[,，、\s]*(?:背景|底色|版式|比例|尺寸|分辨率)(?:改成|改为|换成|换为|用|为|保持|不变)[^!?？。；;\n]{0,32})?$/u.exec(value)
   if (!match || !['agree','link','verb','make'].some(part => match.groups[part])
       || /(?:不要|不想|不用|取消|停止|算了|暂缓|稍后|先别|不生成|不出图)/.test(value)) return null
@@ -85,6 +86,7 @@ export function selectedAgentStyleCount(text) {
 
 export function continuesAgentImageTask(text, prior) {
   const value = String(text || '').trim().replace(/[。！!]+$/, '')
+  if (isAgentAffirmation(value)) return Boolean(prior?.awaitingReply || prior?.styleClarification)
   return (prior?.styleClarification && selectedAgentStyleCount(value) !== null) || shortClarification(value)
     || /^(?:先做已确认(?:的)?\s*(?:[1-9]\d*|[一二三四五六七八九十])\s*件)$/u.test(value)
 }
@@ -106,29 +108,35 @@ function styleClarification(root, reply) {
   return passiveReply(reply) && !reply.agentClarification
     && /款/.test(request) && /图|照片|背景|底色/.test(request) && /分开|分别|每款|各(?:自|出|给|一|1)|一款一张/.test(request)
     && /(?:\d+|[一二两三四五六七八九十]+)\s*款|款数|款式数量/.test(answer)
-    && /(?:[?？]|请(?:再|先)?(?:确认|补充|补传)|还(?:缺|差)|能否)/.test(answer)
+    && /(?:[?？]|请(?:再|先)?(?:确认|补充|补传)|确认按|还(?:缺|差)|能否)/.test(answer)
 }
 
-function recoverBrokenStyleTurn(before, previousUser, reply) {
+// Older clients sometimes persisted an empty task for a short answer. Repair only
+// the immediately preceding, explicitly linked exchange; never scan for arbitrary uploads.
+function recoverBrokenImageTurn(before, previousUser, reply) {
   const choice = previousUser.agentImageChoice
   if (!passiveReply(reply) || reply.agentClarification || reply.agentImageClarification || previousUser.files?.length
       || !/(?:重(?:新)?(?:上传|发|传|附)|再(?:次)?(?:上传|传|附)|没有(?:可用的?)?(?:原图|参考图))/.test(String(reply.c || ''))
       || before.filter(row => row.role === 'user' && row.id === previousUser.id).length !== 1
       || previousUser.agentImageTask?.id !== previousUser.id || !Array.isArray(previousUser.agentImageTask.keys) || previousUser.agentImageTask.keys.length
       || choice?.mode !== '' || !validId(choice.taskId) || !Array.isArray(choice.omit)
-      || selectedAgentStyleCount(turnText(previousUser)) === null) return null
+      || previousUser.studioCreationUseHistory === false
+      || (selectedAgentStyleCount(turnText(previousUser)) === null && !isAgentAffirmation(turnText(previousUser)))) return null
   const preceding = before.slice(0, before.indexOf(previousUser))
   const root = preceding.findLast(row => row.role === 'user')
   if (!root || root.id !== choice.taskId || root.agentImageTask?.id !== root.id
       || before.filter(row => row.role === 'user' && row.id === root.id).length !== 1
-      || typeof root.agentImageScope?.account !== 'string' || !previousUser.agentImageScope
-      || !styleClarification(root, linkedReply(preceding,root))) return null
+      || typeof root.agentImageScope?.account !== 'string' || !previousUser.agentImageScope) return null
+  const question = linkedReply(preceding,root)
+  if (question?.agentClarification) return null
+  const prior = {styleClarification:styleClarification(root,question), awaitingReply:requestsClarification(question)}
+  if (!continuesAgentImageTask(turnText(previousUser), prior)) return null
   const ordered = normalizeImageEntries(root.files, root.id)
   const keys = root.agentImageTask.keys
   if (!ordered.length || ordered.length > AGENT_IMAGE_LIMIT || !Array.isArray(keys) || keys.length !== ordered.length
       || ordered.some((entry,i) => !entry.assetId || entry.key !== keys[i]) || choice.omit.length > keys.length
       || new Set(choice.omit).size !== choice.omit.length || choice.omit.some(key => !keys.includes(key))) return null
-  return {id:root.id, entries:ordered.filter(entry => !choice.omit.includes(entry.key)), styleClarification:true}
+  return {id:root.id, entries:ordered.filter(entry => !choice.omit.includes(entry.key)), ...prior}
 }
 
 // Only the immediately preceding exchange in this scope may supply an active task.
@@ -142,11 +150,12 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   const reply = linkedReply(before, previousUser)
   const saved = previousUser.agentImageTask
   if (!reply || reply.customApiTasks?.length || reply.action || reply.generation || reply.agentBatch || reply.agentImageTerminal) return null
-  const recovered = recoverBrokenStyleTurn(before, previousUser, reply)
+  const recovered = recoverBrokenImageTurn(before, previousUser, reply)
   if (recovered) return recovered
   // A committed binding is available for an explicitly continued task even when the
   // model asked in prose rather than using the clarification tool. It is not automatically sent.
-  if (!requestsClarification(reply) && reply.errorCode !== 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE'
+  const awaitingReply = requestsClarification(reply)
+  if (!awaitingReply && reply.errorCode !== 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE'
       && !(reply.status === 'completed' && validId(saved?.id) && Array.isArray(saved.keys))) return null
   const byMessage = new Map(before.filter(row => row.role === 'user').map(row => [row.id, row]))
   const sourceEntries = saved && Array.isArray(saved.keys) ? saved.keys.slice(0, AGENT_IMAGE_LIMIT).flatMap(key => {
@@ -160,27 +169,34 @@ export function priorAgentImageTask(messages, scope, currentId = '', { allowLega
   // Removing every image leaves a binding with no images, not a reason to
   // recreate the old list or silently change the active task ID.
   if (!sourceEntries.length && !(id !== previousUser.id && normalizeImageEntries(byMessage.get(id)?.files, id).length)) return null
-  return { id, entries: sourceEntries, styleClarification: styleClarification(byMessage.get(id),reply),
+  return { id, entries: sourceEntries, awaitingReply, styleClarification: styleClarification(byMessage.get(id),reply),
     ...(reply.agentClarification?.taskId === id ? {clarification:reply.agentClarification} : {}) }
 }
 
 export function selectAgentImageTask({ messages, scope, current, allowLegacy = true, history = true }) {
   const prior = history ? priorAgentImageTask(messages, scope, current.id, { allowLegacy }) : null
+  return bindAgentImageTask(prior, current)
+}
+
+// The model picker can reuse the computed prior instead of scanning chat history on every keystroke.
+export function bindAgentImageTask(prior, current) {
   const choice = current.agentImageChoice || {}
   // Explicit slot selections may be queued while an earlier turn runs. A choice
   // captured for one pending task cannot remove/activate attachments in another.
   const matchedChoice = Boolean(prior && choice.taskId === prior.id)
   const explicitContinuation = choice.mode === 'continue' && matchedChoice
   const own = normalizeImageEntries(current.files, current.id)
-  const styleCount = selectedAgentStyleCount(turnText(current))
+  const text = turnText(current)
+  const styleCount = selectedAgentStyleCount(text)
   const continued = !!prior && choice.mode !== 'new' && (explicitContinuation ||
-    (choice.mode !== 'continue' && continuesAgentImageTask(turnText(current),prior)))
-  const styleCountChoice = continued && prior.styleClarification ? styleCount : null
+    (choice.mode !== 'continue' && (!choice.taskId || matchedChoice) && continuesAgentImageTask(text,prior)))
+  // null means reconfirm visible styles from the originals. Never copy a number from assistant prose.
+  const choosingStyles = continued && prior.styleClarification && (styleCount !== null || isAgentAffirmation(text))
   // Explicit continuation adds submitted attachments in order. Removing the old
   // chip and submitting a replacement is atomic; a new task never sees old chips.
   const dropped = new Set(matchedChoice && Array.isArray(choice.omit) ? choice.omit.slice(0, AGENT_IMAGE_LIMIT) : [])
   const seen = new Set()
   const entries = [...(continued ? prior.entries.filter(row => !dropped.has(row.key)) : []), ...own]
     .filter(({key, assetId}) => { const id = assetId || key; return !seen.has(id) && seen.add(id) })
-  return { id: continued ? prior.id : current.id, entries, continued, ...(styleCountChoice !== null ? {styleCountChoice} : {}) }
+  return { id: continued ? prior.id : current.id, entries, continued, ...(choosingStyles && entries.length ? {styleCountChoice:styleCount} : {}) }
 }
