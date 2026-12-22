@@ -604,6 +604,13 @@ function registerIpc() {
     setImmediate(checkLiveRelease)
     return { buildId: liveRelease.id, version }
   }, WORKBENCH_URL)
+  register('live-release-notes', target => {
+    if(!liveRelease||target!==liveRelease.nextBuild())return null
+    const file=join(liveRelease.root,'versions',target,'update-notes.json')
+    if(!existsSync(file))return null
+    const value=JSON.parse(readFileSync(file,'utf8'))
+    return value&&Array.isArray(value.entries)?value:null
+  }, WORKBENCH_URL)
   register('defer-live-update', (target, reason) => {
     if (!liveRelease || livePending?.target !== target) return
     livePending.reason = LIVE_EDITOR_REASONS.has(reason) ? reason : 'busy'

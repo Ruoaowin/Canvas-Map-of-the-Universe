@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const desktop = fileURLToPath(new URL('../', import.meta.url))
@@ -194,6 +194,10 @@ export async function publishLive({ from, root = join(workspace, '.studio-live')
       await rename(staged, destination)
     }
     await ensureLauncher(root, scratch, env)
+    // Announcement content belongs to the target build, so even an older
+    // renderer never has to predict future release notes.
+    const { desktopUpdateHistory } = await import(pathToFileURL(join(workspace,'app','src','data','desktopUpdateHistory.js')).href+'?release='+Date.now())
+    await writeAtomic(join(destination,'update-notes.json'),JSON.stringify({version:artifact.version,entries:desktopUpdateHistory.map(({version,title,summary})=>({version,title,summary}))},null,2)+'\n')
     if (previous !== artifact.id) await writeAtomic(join(root, 'current'), `${artifact.id}\n`)
     if (await readCurrent(root) !== artifact.id) throw new Error('发布索引未通过回读')
     result = { ...artifact, root, previous, changed: previous !== artifact.id }

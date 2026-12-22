@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
   exit: () => invoke('exit'),
   restart: () => invoke('restart'),
   markWorkbenchReady: () => invoke('live-workbench-ready'),
+  liveReleaseNotes: target => invoke('live-release-notes', target),
   deferLiveUpdate: (buildId, reason) => invoke('defer-live-update', buildId, reason),
   applyLiveUpdate: buildId => invoke('apply-live-update', buildId),
   onLiveUpdate: callback => {

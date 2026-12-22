@@ -9213,13 +9213,16 @@ function startDesktopLiveUpdates() {
       }
     }
   }
-  const unsubscribe = bridge.onLiveUpdate((id, version) => {
+  const unsubscribe = bridge.onLiveUpdate(async (id, version) => {
     if (disposed || !version || notifiedBuild === id || desktopRestarting.value) return
     cancelInstallWait()
     notifiedBuild = id
     installError.value = ''
     const parse=v=>String(v||'').replace(/^v/i,'').split('.').map(Number),current=parse(desktopVersion.value),target=parse(version),compare=(a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2]
-    const announcements=desktopUpdateHistory.filter(row=>{const v=parse(row.version);return (!current.every(Number.isFinite)||compare(v,current)>0)&&compare(v,target)<=0}).reverse()
+    let history=desktopUpdateHistory
+    try{const manifest=await bridge.liveReleaseNotes?.(id);if(Array.isArray(manifest?.entries)&&manifest.version===version)history=manifest.entries}catch{}
+    if(disposed||desktopRestarting.value)return
+    const announcements=history.filter(row=>{const v=parse(row.version);return (!current.every(Number.isFinite)||compare(v,current)>0)&&compare(v,target)<=0}).sort((a,b)=>compare(parse(a.version),parse(b.version))).reverse()
     const releaseNotes=announcements.length?announcements.map(row=>`v${row.version} · ${row.title}\n${row.summary}`).join('\n'):'本机新版已准备好并通过校验，具体变更请在“版本与更新”中查看。'
     updateNotice.value = {ok:true, newer:true, latest:version, liveId:id, notes:`${releaseNotes}\n本机新版已准备好并通过校验。`, size:0, installed:false}
     installerState.value = {version,phase:'ready'}
