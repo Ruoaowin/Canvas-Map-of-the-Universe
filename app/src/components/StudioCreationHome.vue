@@ -115,17 +115,17 @@
               </button>
             </div>
             <div v-if="!conversationTitle && currentMode === 'agent'" ref="usageRoot" class="ch-usage">
-              <button type="button" class="ch-usage-ring" data-ch="context-usage" :title="usageTitle" :aria-label="usageTitle" :aria-expanded="usageOpen" @click.stop="usageOpen = !usageOpen">
+              <button type="button" class="ch-usage-ring" data-ch="context-usage" :title="usageTitle" :aria-label="usageTitle" :aria-expanded="usageOpen" @click.stop="toggleUsage">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" class="ch-usage-track" /><circle cx="12" cy="12" r="8" class="ch-usage-fill" :stroke-dasharray="`${50.27 * (usageSnapshot.percent || 0) / 100} 50.27`" /></svg>
               </button>
-              <section v-if="usageOpen" class="ch-usage-panel" role="dialog" aria-label="上下文与调用统计" @click.stop>
+              <Teleport to="body"><section v-if="usageOpen" ref="usagePanel" class="ch-usage-panel" :style="usagePanelStyle" role="dialog" aria-label="上下文与调用统计" @click.stop>
                 <header><strong>上下文与调用</strong><button type="button" aria-label="关闭用量详情" @click="usageOpen = false">×</button></header>
                 <div class="ch-usage-tabs"><button type="button" :aria-pressed="usageMode === 'round'" @click="usageMode = 'round'">本轮</button><button type="button" :aria-pressed="usageMode === 'session'" @click="usageMode = 'session'">本会话</button></div>
                 <dl><dt>当前模型</dt><dd>{{ currentModelLabel }}</dd><dt>用户配置容量</dt><dd>{{ usageNumber(usageSnapshot.configured) }}</dd><dt>模型声明上限</dt><dd>{{ usageSnapshot.modelLimit === null ? '暂无数据（按配置容量）' : usageNumber(usageSnapshot.modelLimit) }}</dd><dt>实际有效容量</dt><dd>{{ usageNumber(usageSnapshot.effective) }}</dd><dt>最近请求占用</dt><dd>{{ usageNumber(usageSnapshot.used) }}<small v-if="usageSnapshot.used !== null"> · 剩余 {{ usageNumber(usageSnapshot.remaining) }} · {{ usageSnapshot.percent.toFixed(1) }}%</small></dd><dt>自动压缩</dt><dd>{{ activeDraft.params.autoCompact ? '开启' : '关闭' }} · 阈值 {{ activeDraft.params.compactThreshold }}%</dd><dt>累计压缩次数</dt><dd>{{ props.compressionCount }}</dd><dt>最近压缩前后</dt><dd>{{ props.compressionNotice }}</dd></dl>
                 <h4>模型请求 <small>真实回执，缺失不估算</small></h4><dl><dt>请求次数</dt><dd>{{ usageSnapshot.requests }}</dd><dt>累计输入 / 输出 Token</dt><dd>{{ usageNumber(usageSnapshot.input) }} / {{ usageNumber(usageSnapshot.output) }}</dd><dt>缓存命中 Token</dt><dd>{{ usageNumber(usageSnapshot.cached) }}</dd><dt>累计耗时</dt><dd>{{ usageSnapshot.elapsedMs === null ? '暂无数据' : (usageSnapshot.elapsedMs / 1000).toFixed(2) + ' 秒' }}</dd></dl>
                 <h4>工具调用 <small>逻辑调用次数，不等于展开任务数</small></h4><dl><dt>调用总数 / 成功 / 失败</dt><dd>{{ toolStats.calls }} / {{ toolStats.success }} / {{ toolStats.failed }}</dd><dt>自动纠错次数</dt><dd>{{ toolStats.corrections }}</dd><dt>展开目标数</dt><dd>{{ toolStats.list.reduce((n, g) => n + g.expandedTasks, 0) }}</dd><dt>工具累计耗时</dt><dd>{{ (toolStats.elapsedMs / 1000).toFixed(2) }} 秒</dd></dl><details v-if="toolStats.list.length" class="ch-usage-tools"><summary>按工具展开（{{ toolStats.list.length }}种）</summary><ul><li v-for="tool in toolStats.list" :key="tool.name"><span>{{ tool.name }}</span><small>{{ tool.calls }}次 · 成功{{ tool.success }} · 失败{{ tool.failed }} · {{ tool.elapsedMs }}ms<template v-if="tool.expandedTasks"> · 展开{{ tool.expandedTasks }}项</template></small></li></ul></details>
                 <p>上下文占用取最近一次真实请求快照；未返回 usage 时显示暂无数据，不以历史累计替代。</p>
-              </section>
+              </section></Teleport>
             </div>
             <button v-if="!conversationTitle" type="button" class="ch-library" data-ch="open-library" @click="emit('open-cases')">提示词库</button>
           </div>
@@ -306,15 +306,15 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg>
             </button>
             <div v-if="conversationTitle && currentMode === 'agent'" ref="usageRoot" class="ch-usage">
-              <button type="button" class="ch-usage-ring" data-ch="context-usage" :title="usageTitle" :aria-label="usageTitle" :aria-expanded="usageOpen" @click.stop="usageOpen = !usageOpen"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" class="ch-usage-track" /><circle cx="12" cy="12" r="8" class="ch-usage-fill" :stroke-dasharray="`${50.27 * (usageSnapshot.percent || 0) / 100} 50.27`" /></svg></button>
-              <section v-if="usageOpen" class="ch-usage-panel" role="dialog" aria-label="上下文与调用统计" @click.stop>
+              <button type="button" class="ch-usage-ring" data-ch="context-usage" :title="usageTitle" :aria-label="usageTitle" :aria-expanded="usageOpen" @click.stop="toggleUsage"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" class="ch-usage-track" /><circle cx="12" cy="12" r="8" class="ch-usage-fill" :stroke-dasharray="`${50.27 * (usageSnapshot.percent || 0) / 100} 50.27`" /></svg></button>
+              <Teleport to="body"><section v-if="usageOpen" ref="usagePanel" class="ch-usage-panel" :style="usagePanelStyle" role="dialog" aria-label="上下文与调用统计" @click.stop>
                 <header><strong>上下文与调用</strong><button type="button" aria-label="关闭用量详情" @click="usageOpen = false">×</button></header>
                 <div class="ch-usage-tabs"><button type="button" :aria-pressed="usageMode === 'round'" @click="usageMode = 'round'">本轮</button><button type="button" :aria-pressed="usageMode === 'session'" @click="usageMode = 'session'">本会话</button></div>
                 <dl><dt>当前模型</dt><dd>{{ currentModelLabel }}</dd><dt>用户配置容量</dt><dd>{{ usageNumber(usageSnapshot.configured) }}</dd><dt>模型声明上限</dt><dd>{{ usageSnapshot.modelLimit === null ? '暂无数据（按配置容量）' : usageNumber(usageSnapshot.modelLimit) }}</dd><dt>实际有效容量</dt><dd>{{ usageNumber(usageSnapshot.effective) }}</dd><dt>最近请求占用</dt><dd>{{ usageNumber(usageSnapshot.used) }}<small v-if="usageSnapshot.used !== null"> · 剩余 {{ usageNumber(usageSnapshot.remaining) }} · {{ usageSnapshot.percent.toFixed(1) }}%</small></dd><dt>自动压缩</dt><dd>{{ activeDraft.params.autoCompact ? '开启' : '关闭' }} · 阈值 {{ activeDraft.params.compactThreshold }}%</dd><dt>累计压缩次数</dt><dd>{{ props.compressionCount }}</dd><dt>最近压缩前后</dt><dd>{{ props.compressionNotice }}</dd></dl>
                 <h4>模型请求 <small>真实回执，缺失不估算</small></h4><dl><dt>请求次数</dt><dd>{{ usageSnapshot.requests }}</dd><dt>累计输入 / 输出 Token</dt><dd>{{ usageNumber(usageSnapshot.input) }} / {{ usageNumber(usageSnapshot.output) }}</dd><dt>缓存命中 Token</dt><dd>{{ usageNumber(usageSnapshot.cached) }}</dd><dt>累计耗时</dt><dd>{{ usageSnapshot.elapsedMs === null ? '暂无数据' : (usageSnapshot.elapsedMs / 1000).toFixed(2) + ' 秒' }}</dd></dl>
                 <h4>工具调用 <small>逻辑调用次数，不等于展开任务数</small></h4><dl><dt>调用总数 / 成功 / 失败</dt><dd>{{ toolStats.calls }} / {{ toolStats.success }} / {{ toolStats.failed }}</dd><dt>自动纠错次数</dt><dd>{{ toolStats.corrections }}</dd><dt>展开目标数</dt><dd>{{ toolStats.list.reduce((n, g) => n + g.expandedTasks, 0) }}</dd><dt>工具累计耗时</dt><dd>{{ (toolStats.elapsedMs / 1000).toFixed(2) }} 秒</dd></dl><details v-if="toolStats.list.length" class="ch-usage-tools"><summary>按工具展开（{{ toolStats.list.length }}种）</summary><ul><li v-for="tool in toolStats.list" :key="tool.name"><span>{{ tool.name }}</span><small>{{ tool.calls }}次 · 成功{{ tool.success }} · 失败{{ tool.failed }} · {{ tool.elapsedMs }}ms<template v-if="tool.expandedTasks"> · 展开{{ tool.expandedTasks }}项</template></small></li></ul></details>
                 <p>上下文占用取最近一次真实请求快照；未返回 usage 时显示暂无数据。</p>
-              </section>
+              </section></Teleport>
             </div>
             <button v-if="conversationTitle" type="button" class="ch-icon" data-ch="open-library" aria-label="提示词库" title="提示词库" @click="emit('open-cases')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v14m0-14C9 4 6 4 3 5v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1Z" /></svg>
@@ -796,7 +796,17 @@ const acceptLabel = computed(() => (localVideoBlocked.value && currentMode.value
 const files = computed(() => activeDraft.value.files)
 const attachmentLimit = computed(() => creationAttachmentLimit(currentMode.value))
 const visibleFiles = computed(() => currentMode.value === 'agent' ? files.value.slice(0, 4) : files.value)
-const usageMode = ref('round'), usageOpen = ref(false), usageRoot = ref(null)
+const usageMode = ref('round'), usageOpen = ref(false), usageRoot = ref(null), usagePanel = ref(null), usagePanelStyle = reactive({})
+function toggleUsage() {
+  if (!usageOpen.value) {
+    const rect = usageRoot.value?.getBoundingClientRect()
+    if (rect) {
+      usagePanelStyle.top = `${Math.min(window.innerHeight - 80, rect.bottom + 8)}px`
+      usagePanelStyle.right = `${Math.max(8, window.innerWidth - rect.right)}px`
+    }
+  }
+  usageOpen.value = !usageOpen.value
+}
 const usageRows = computed(() => (props.usageRecords || []).filter(row => usageMode.value === 'session' || row.round))
 const toolStats = computed(() => {
   const rows = (props.toolTraces || []).filter(row => usageMode.value === 'session' || row.round)
@@ -821,7 +831,7 @@ const usageSnapshot = computed(() => {
 })
 const usageTitle = computed(() => usageSnapshot.value.used === null ? '上下文用量：暂无数据' : `已用 ${usageSnapshot.value.used} / 有效容量 ${usageSnapshot.value.effective} · ${usageSnapshot.value.percent.toFixed(1)}% · 剩余 ${usageSnapshot.value.remaining}`)
 const usageNumber = value => value === null || value === undefined ? '暂无数据' : Number(value).toLocaleString('zh-CN')
-function closeUsageOnOutside(event) { if (usageOpen.value && !usageRoot.value?.contains(event.target)) usageOpen.value = false }
+function closeUsageOnOutside(event) { if (usageOpen.value && !usageRoot.value?.contains(event.target) && !usagePanel.value?.contains(event.target)) usageOpen.value = false }
 function closeUsageOnEscape(event) { if (event.key === 'Escape' && usageOpen.value) usageOpen.value = false }
 watch(usageOpen, open => { if (open) { document.addEventListener('pointerdown', closeUsageOnOutside, true); document.addEventListener('keydown', closeUsageOnEscape, true) } else { document.removeEventListener('pointerdown', closeUsageOnOutside, true); document.removeEventListener('keydown', closeUsageOnEscape, true) } })
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', closeUsageOnOutside, true); document.removeEventListener('keydown', closeUsageOnEscape, true) })
@@ -2321,7 +2331,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-usage-ring circle { fill: none; stroke-width: 2.4; }
 .ch-usage-track { stroke: var(--ch-card-border); }
 .ch-usage-fill { stroke: var(--ch-accent); stroke-linecap: round; }
-.ch-usage-panel { position: absolute; z-index: 60; right: 0; top: 36px; width: min(360px, calc(100vw - 24px)); max-height: min(520px, calc(100dvh - 80px)); overflow: auto; padding: 14px; border: 1px solid var(--ch-card-border); border-radius: 14px; color: var(--ch-text); background: var(--ch-panel, #20242b); box-shadow: 0 16px 42px rgba(0,0,0,.32); font-size: 12px; }
+.ch-usage-panel { position: fixed; z-index: 10000; right: 12px; top: 80px; width: min(360px, calc(100vw - 24px)); max-height: min(520px, calc(100dvh - 80px)); overflow: auto; padding: 14px; border: 1px solid rgba(128,138,155,.36); border-radius: 14px; color: #e8ecf5; background: #181d27; box-shadow: 0 16px 42px rgba(0,0,0,.48); font-size: 12px; isolation: isolate; scrollbar-gutter: stable; }
 .ch-usage-panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .ch-usage-panel header button { border: 0; color: inherit; background: transparent; cursor: pointer; }
 .ch-usage-panel h4 { margin: 12px 0 4px; font-size: 12px; }

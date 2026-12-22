@@ -339,7 +339,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }
         }
       };
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,trace:event=>emit({_toolTrace:event})});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan:scopedImages&&imageBatches?()=>imageBatches.pendingForScope(scopedImages.scope):null,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');

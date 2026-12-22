@@ -359,6 +359,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   app.get('/api/function-routes', async (_req, res) => res.json({ ok: true, routes: await models.functionRoutes() }));
 
   const taskBases = ['/api/desktop/tasks', '/api/me/custom-api/tasks'];
+  app.get('/api/desktop/creative-targets/:id', (req,res)=>{const target=tasks.getCreativeTarget(req.params.id);if(!target)throw error('创作目标不存在','DESKTOP_CREATIVE_TARGET_MISSING',404);res.json({target});});
+  app.post('/api/desktop/creative-targets/:id/adopt', (req,res)=>res.json({target:tasks.adoptOutput(req.params.id,req.body?.outputId)}));
   app.post(taskBases, async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.create(req.body?.kind, req.body || {})) }));
   app.get(taskBases.map(path => `${path}/:id`), async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.status(req.params.id)) }));
   app.get('/api/desktop/generation-plans/:id/models',async (req,res)=>{

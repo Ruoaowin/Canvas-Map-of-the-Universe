@@ -126,7 +126,7 @@ header, .status-block { display: grid; gap: 8px; min-width: 0; }
 h2, p, ul { margin: 0; letter-spacing: 0; color: inherit; }
 h2 { font-size: 20px; line-height: 1.4; font-weight: 650; }
 p, .metrics { font-size: 13px; color: var(--sub); }
-ul { list-style: none; padding: 0; max-height: min(28dvh, 180px); overflow: auto; }
+ul { list-style: none; padding: 0; max-height: none; overflow: visible; }
 li + li { margin-top: 8px; }
 .status-line, .metrics, .update-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .status-line, .metrics { font-variant-numeric: tabular-nums; justify-content: space-between; }

@@ -376,6 +376,12 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const skipped = new Set();
     let svgError;
     const formats = task.imagePreferences?.formats;
+    const referenceRecords=(task.references||[]).flatMap(input=>{const record=input?.assetId?assets.get(input.assetId):null;return record?[{input,record}]:[]});
+    const generatedInputs=referenceRecords.filter(({record})=>record.provenance?.sourceTaskId),directInputs=referenceRecords.filter(({record})=>!record.provenance?.sourceTaskId);
+    const inheritedTargets=[...new Set(generatedInputs.map(({record})=>record.provenance.creativeTargetId).filter(Boolean))];
+    const inheritedRevisions=generatedInputs.map(({record})=>Number(record.provenance.revision)||0);
+    const originalReferences=[...directInputs.map(({input,record})=>({assetId:record.id,role:input.role||'reference'})),...generatedInputs.flatMap(({record})=>(record.provenance.originalReferences||record.provenance.originalRefIds?.map(id=>({assetId:id,role:'reference'}))||[]))];
+    const lineage={creativeTargetId:inheritedTargets.length===1?inheritedTargets[0]:`target_${task.id}`,parentOutputIds:generatedInputs.map(({record})=>record.id),originalRefIds:[...new Set([...directInputs.map(({record})=>record.id),...generatedInputs.flatMap(({record})=>record.provenance.originalRefIds||[])])],originalReferences:[...new Map(originalReferences.map(item=>[`${item.assetId}:${item.role}`,item])).values()],revision:generatedInputs.length?Math.max(...inheritedRevisions)+1:1,sourceTaskId:task.id,sourceBatchId:task.batchProposalId||null,sourceTargetId:task.batchTargetId||null,revisionRequest:String(task.prompt||'').slice(0,4000),createdAt:Date.now()};
     for (const [index, value] of inputs.entries()) {
       if (signal.aborted) throw signal.reason;
       const data = task.selection.source === 'platform'
@@ -422,9 +428,11 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       signal.throwIfAborted();
       task.assertCurrent?.();
       const asset = await assets.save({ ...data, id: `${task.id.slice(0, 100)}-output-${index + 1}`, source: 'generated' });
+      const provenance={...lineage,outputId:asset.id,outputIndex:index+1};
+      store.write('asset',asset.id,{...store.read('asset',asset.id),provenance});
       const format = resultFormat(asset.mime);
       if (formats && !formats.includes(format.id)) skipped.add(format.label);
-      else outputs.push(asset);
+      else outputs.push({...asset,provenance});
     }
     if (stopping || !active.has(requireTask(task.id).status)) return requireTask(task.id);
     task.assertCurrent?.();
@@ -434,7 +442,27 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     }
     if (!outputs.length && svgError) throw svgError;
     if (task.parameters.acceptSvg) outputs.sort((a, b) => Number(b.mime === 'image/svg+xml') - Number(a.mime === 'image/svg+xml'));
+    if(outputs.length){
+      const targetId=lineage.creativeTargetId,previous=store.read('creativeTarget',targetId),inheritsCurrent=Boolean(previous?.currentOutputId&&generatedInputs.some(({record})=>record.id===previous.currentOutputId));
+      const versions=[...(previous?.versions||[])],key=versions.findIndex(row=>row.taskId===task.id);
+      const record={revision:lineage.revision,outputIds:outputs.map(output=>output.id),taskId:task.id,parentOutputIds:lineage.parentOutputIds,createdAt:Date.now()};
+      if(key>=0)versions[key]=record;else versions.push(record);
+      const currentOutputId=previous?.currentOutputId
+        ? ((!previous.currentOutputId||inheritsCurrent)&&outputs.length===1?outputs[0].id:previous.currentOutputId)
+        : (outputs.length===1?outputs[0].id:null);
+      const target={id:targetId,originalRefIds:lineage.originalRefIds,currentOutputId,versions,updatedAt:Date.now()};
+      store.write('creativeTarget',targetId,target);
+      for(const output of outputs){output.provenance={...output.provenance,current:output.id===currentOutputId};store.write('asset',output.id,{...store.read('asset',output.id),provenance:output.provenance});}
+      for(const version of versions)for(const outputId of version.outputIds){if(outputs.some(output=>output.id===outputId))continue;const asset=store.read('asset',outputId);if(asset?.provenance)store.write('asset',outputId,{...asset,provenance:{...asset.provenance,current:outputId===currentOutputId}});}
+    }
     return update(current, { ...fields, status: 'completed', progress: 100, outputs });
+  }
+  function getCreativeTarget(targetId){return store.read('creativeTarget',String(targetId||''))}
+  function adoptOutput(targetId,outputId){
+    const target=getCreativeTarget(targetId);if(!target||!target.versions.some(version=>version.outputIds.includes(outputId)))throw desktopError('成图版本不属于该创作目标','DESKTOP_CREATIVE_VERSION',404);
+    const updated=store.write('creativeTarget',target.id,{...target,currentOutputId:outputId,updatedAt:Date.now()});
+    for(const version of updated.versions)for(const id of version.outputIds){const asset=store.read('asset',id);if(asset?.provenance)store.write('asset',id,{...asset,provenance:{...asset.provenance,current:id===outputId}});}
+    return updated;
   }
   const errorFields = error => ({ code: error?.code || 'DESKTOP_GENERATION_FAILED', message: error?.status || error?.httpStatus ? error.message : '处理生成任务失败，请检查模型和参数' });
   function submissionOutcome(task,error) {
@@ -610,5 +638,5 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     await Promise.allSettled([...submissions.values(), ...imageAdmission.values(), ...polls.values()]);
   }
   const runtimeInfo = () => ({ ...taskRuntimeConfig(runtimePreferences()), active: submissions.size, queued: imageAdmission.size, cooldowns:Object.fromEntries([...resourceCooldowns].filter(([,until])=>until>Date.now())) });
-  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, cancelQueued, view, close, queueUsage, runtimeInfo };
+  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, cancelQueued, view, close, queueUsage, runtimeInfo, getCreativeTarget, adoptOutput };
 }

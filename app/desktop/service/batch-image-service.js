@@ -347,6 +347,14 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     monitor(batchProposalId,principal);
     return refresh(batchProposalId,principal,{waitReview:true});
   }
+  async function pendingForScope(scope) {
+    const principal=await authorize();principal.assertCurrent();
+    const normalized={...validateScope(scope),account:principal.account},key=scopeKey(normalized);
+    const revision=store.read('imageBatchRevision',key);
+    const batches=store.list(category).filter(batch=>batch.key===key&&!batch.confirmed&&batch.turnRevision===revision?.revision)
+      .sort((a,b)=>(Number(b.createdAt)||0)-(Number(a.createdAt)||0));
+    return batches[0]?view(batches[0]):null;
+  }
   async function control(batchProposalId, scope, action) {
     const principal = await scoped(batchProposalId, scope);
     const batch = get(batchProposalId);
@@ -435,7 +443,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
       } catch { /* Account unavailable: keep durable batch untouched for later access. */ }
     })();
   }
-  return { authorize, startTurn, stage, confirm, status, control, manifest, retry, hasWork: () => running.size > 0 || reviews.size > 0 || monitors.size > 0 || refreshing.size > 0,
+  return { authorize, startTurn, stage, confirm, status, control, manifest, pendingForScope, retry, hasWork: () => running.size > 0 || reviews.size > 0 || monitors.size > 0 || refreshing.size > 0,
     close: async()=>{
       stopping=true;
       for(const gate of gates.values())gate.setPaused(false);

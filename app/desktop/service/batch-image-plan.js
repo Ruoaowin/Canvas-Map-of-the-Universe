@@ -55,6 +55,9 @@ export function compileMediaPlan(args, book, body = {}, context = {}) {
     const picked = book.picked(references, 8);
     check(picked.every(entry => entry.usable !== false && entry.input?.assetId && text(entry.label, 200)),
       `${at}.references 包含无法从资产库读取的素材，请只使用当前来源目录中的可用编号`);
+    const roles = raw.roles === undefined ? [] : raw.roles;
+    const allowedRoles=['base','current','structure','color','style','reference'];
+    check(Array.isArray(roles)&&roles.every(role=>allowedRoles.includes(role))&&(!roles.length||roles.length===references.length),`${at}.roles 需为空或与 references 一一对应，可选：${allowedRoles.join('、')}`);
     const dependsOn = raw.dependsOn === undefined ? [] : raw.dependsOn;
     check(Array.isArray(dependsOn) && dependsOn.length <= IMAGE_BATCH_LIMIT && dependsOn.every(value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) && new Set(dependsOn).size === dependsOn.length),
       `${at}.dependsOn 需为同一计划中不重复的任务编号数组`);
@@ -64,7 +67,7 @@ export function compileMediaPlan(args, book, body = {}, context = {}) {
     check(operation !== 'compose' || references.length + dependsOn.length >= 2, `${at} 指定 compose 时至少需要两组参考输入`);
     return {
       id, tool, kind: tool === 'generate_video' ? 'video' : 'image', title, description, prompt, count,
-      referenceNumbers: references, references: picked, dependsOn, operation,
+      referenceNumbers: references, references: picked, roles, dependsOn, operation,
       ...(typeof raw.region === 'string' && text(raw.region, 160) ? { region: text(raw.region, 160) } : {}),
       ...(raw.ratio === undefined ? {} : { ratio: String(raw.ratio).trim().slice(0, 24) }),
       ...(raw.resolution === undefined ? {} : { resolution: String(raw.resolution).trim().slice(0, 24) }),
@@ -76,9 +79,9 @@ export function compileMediaPlan(args, book, body = {}, context = {}) {
   }
   validateDependencies(tasks);
   const rows = tasks.map(task => {
-    const bindings = task.references.map((entry, i) => ({ number: task.referenceNumbers[i], assetId: entry.input.assetId, sha256: entry.input.expectedOriginalSha256 || null, role: 'reference' }));
+    const bindings = task.references.map((entry, i) => ({ number: task.referenceNumbers[i], assetId: entry.input.assetId, sha256: entry.input.expectedOriginalSha256 || null, role: task.roles[i] || 'reference' }));
     const markerInputs = task.dependsOn.map(id => ({ dependencyPlanId: id }));
-    const inputs = [...task.references.map(entry => entry.input), ...markerInputs];
+    const inputs = [...task.references.map((entry, i) => ({ ...entry.input, role: task.roles[i] || 'reference' })), ...markerInputs];
     // Prompts stay task-local. The model decides which shared constraints are
     // applicable and writes them into each task instead of a global tail being
     // copied blindly onto every independent deliverable.
@@ -110,6 +113,7 @@ export const mediaTasksTool = {
         description: { type: 'string', description: '可选的具体交付说明' },
         prompt: { type: 'string', description: '这条任务自包含的完整提示词；只写本目标需要的对象、参考、限制和适用的公共风格，不要把无关的全局要求复制给所有任务' },
         references: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 8, description: '来源目录里的参考图编号；可复用、可多图合并；空数组表示纯文本生成' },
+        roles: { type: 'array', items: { type: 'string', enum: ['base','current','structure','color','style','reference'] }, description: '可选：与 references 按位置对应，说明每张参考在本任务中的作用。base/current为编辑底图，structure结构、color颜色、style风格、reference普通辅助' },
         count: { type: 'integer', minimum: 1, maximum: 4, description: '此任务希望生成的候选结果数，默认 1；各任务独立，不代表识别了多少对象' },
         dependsOn: { type: 'array', items: { type: 'string' }, description: '必须先完成的同计划任务 id；这些任务的成图会作为本任务的参考输入' },
         operation: { type: 'string', enum: ['edit', 'compose'], description: '图片任务的编辑方式：edit 修改参考，compose 融合多个来源；普通生成可省略' },

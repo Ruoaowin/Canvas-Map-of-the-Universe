@@ -1,11 +1,14 @@
 <script setup>
 import { computed, ref } from 'vue'
 
-const props = defineProps({ items: { type: Array, required: true }, desktop: Boolean })
-defineEmits(['open'])
+const props = defineProps({ items: { type: Array, required: true }, desktop: Boolean, adoptedOutputs: { type: Object, default: () => ({}) } })
+const emit = defineEmits(['open', 'adopt'])
 const downloadError = ref('')
 const downloading = new Set()
 const multiple = computed(() => props.items.length > 1)
+const targetOf = entry => entry.item?.provenance?.creativeTargetId || ''
+const outputOf = entry => entry.item?.provenance?.outputId || entry.item?.id || ''
+const isAdopted = entry => { const target = targetOf(entry); return Boolean(target && (Object.hasOwn(props.adoptedOutputs, target) ? props.adoptedOutputs[target] === outputOf(entry) : entry.item?.provenance?.current === true)) }
 
 async function downloadOriginal(event, entry) {
   if (!props.desktop) return
@@ -49,6 +52,7 @@ async function downloadOriginal(event, entry) {
         </button>
         <div class="reply-image-overlay">
           <span class="reply-image-caption" :title="entry.label">{{ entry.label }}</span>
+          <button v-if="desktop && targetOf(entry)" type="button" class="reply-image-adopt" :class="{ 'is-current': isAdopted(entry) }" :disabled="isAdopted(entry)" :title="isAdopted(entry) ? '当前采用版本' : '设为当前采用版本，不删除旧版、不重新生成'" :aria-label="`${isAdopted(entry) ? '当前采用版本' : '设为当前版本'} ${index + 1}`" @click.stop="emit('adopt', entry.item)">{{ isAdopted(entry) ? '当前' : '设为当前' }}</button>
           <a
             class="reply-image-download" :href="entry.original" :download="desktop ? (entry.item.name || '') : undefined"
             :target="desktop ? undefined : '_blank'" rel="noopener"
@@ -77,6 +81,9 @@ async function downloadOriginal(event, entry) {
 .reply-image-caption{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-shadow:0 1px 2px #000;pointer-events:auto}
 .reply-image-download{display:grid;place-items:center;flex:none;width:34px;height:32px;border-radius:6px;color:inherit;pointer-events:auto}
 .reply-image-download:hover{background:rgb(255 255 255 / .2)}
+.reply-image-adopt{flex:none;padding:3px 7px;border:1px solid rgb(255 255 255 / .35);border-radius:999px;color:#fff;background:rgb(0 0 0 / .28);pointer-events:auto;font:inherit;font-size:11px;line-height:1.3;cursor:pointer}
+.reply-image-adopt:hover:not(:disabled){background:rgb(255 255 255 / .2)}
+.reply-image-adopt.is-current{border-color:rgb(116 213 165 / .7);color:#a7f3cf;cursor:default}
 .reply-image-download-error{margin:4px 0;color:var(--ui-danger,currentColor);font-size:12px}
 .reply-image-download svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .reply-image-rail:focus-visible{outline:2px solid var(--ui-action,currentColor);outline-offset:2px}

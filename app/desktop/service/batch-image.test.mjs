@@ -310,6 +310,22 @@ test('a claim of completed generation without any tool receipt is semantically r
   assert.equal(answer.tasks.length,0);assert.equal(answer.batch,undefined);assert.equal(mock.wires.length,0);assert.equal(mock.reviews.length,1);
 });
 
+test('fact audit continue verdict sends the actionable gap back to the main Agent instead of ending with excuse text',async t=>{
+  const files=(await makeFiles()).slice(0,2),plan={goal:'按成图继续修改',tasks:[{id:'edit-a',tool:'generate_image',title:'修改第一张',prompt:'基于第一张成图提高清晰度',references:[1],count:1},{id:'edit-b',tool:'generate_image',title:'修改第二张',prompt:'基于第二张成图提高清晰度',references:[2],count:1}]};
+  let decisions=0,continued=0;
+  const mock=mockOutbound(t,{decision:()=>{decisions++;return decisions===1?'我已经完成了修改。':call('plan_media_tasks',plan)},review:({messages})=>{
+    const system=String(messages[0].content||''),evidence=JSON.parse(messages[1].content);
+    if(system.startsWith('[EXECUTION_FACT_AUDIT]')&&evidence.draft==='我已经完成了修改。'){
+      continued++;return{verdict:'continue',reason:'用户要求修改已有成图，但尚无计划或产物回执。',remainingGoal:'准备两项修改计划',requiredEvidence:['pending_edit_plan']};
+    }
+    return{verdict:'accept',reason:'真实回执与描述一致'};
+  }});
+  const fixture=await serviceFixture(t,{mock,assets:files}),answer=await fixture.chat();
+  assert.equal(continued,1);assert.equal(decisions,2);assert.equal(answer.batch.items.length,2);assert.equal(answer.batch.status,'confirmation_required');assert.equal(mock.wires.length,0);
+  const factReview=JSON.parse(mock.reviews.find(row=>String(row.chat.messages[0].content).startsWith('[EXECUTION_FACT_AUDIT]')&&row.verdict.verdict==='continue').chat.messages[1].content);
+  assert.match(factReview.request.originalRequest,/按我的要求完成/);assert.ok(factReview.request.availableTools.length>0);assert.ok(factReview.request.remainingDecisionBudget>=0);assert.equal(JSON.stringify(factReview).includes('localPath'),false);
+});
+
 test('independent semantic plan review catches omitted deliverables and reference omissions, then accepts the repaired plan',async t=>{
   const files=await makeFiles();
   let proposal=0,audits=0;
@@ -512,6 +528,7 @@ test('model tools are read-only on query, and natural-language selection updates
     if(decisions===1)return call('list_media_models',{feature:'image-to-image',parameters:{ratio:'1:1',resolution:'1K',count:1}});
     if(decisions===2)return '当前默认为第一个候选，价格未知。';
     if(choiceCall&&decisions===4)return call('choose_media_model',choiceCall);
+    if(choiceCall&&decisions===5)return '已切换 2 项任务到所选模型，参数与素材关系保持不变。计费：价格未知；计划尚未确认，不会提交生成。';
     if(decisions<=4)return call('plan_media_tasks',plan);
     return call('plan_media_tasks',plan);
   }});
@@ -529,9 +546,9 @@ test('model tools are read-only on query, and natural-language selection updates
   // “换第二个” is understood by the model, which calls the same atomic service
   // as the dropdown; there is no natural-language keyword router on the server.
   const ref=second.ref,staleRevision=catalog.revision;choiceCall={planId:batch.batchProposalId,revision:staleRevision,snapshotId:catalog.snapshotId,candidateRef:ref,groupKey:catalog.groups[0].key};
-  const chosen=await fixture.chat();assert.match(chosen.content,/已切换 2 项任务/);assert.match(chosen.content,/价格未知/);assert.equal(mock.wires.length,0);
-  const updated=chosen.modelSelection;assert.ok(updated);
-  assert.equal(updated.revision,1);assert.equal(updated.groups[0].selectedRef,ref);assert.equal(updated.pricePreview.display,'价格未知');assert.equal(updated.pricePreview.affectedTasks,2);
+  const chosen=await fixture.chat();assert.match(chosen.content,/已切换 2 项任务/);assert.match(chosen.content,/价格未知/);assert.equal(mock.wires.length,0);assert.equal(decisions,5);
+  const updated=(await fixture.req(`/api/desktop/generation-plans/${batch.batchProposalId}/models`));
+  assert.equal(updated.revision,1);assert.equal(updated.groups[0].selectedRef,ref);
   const reader=openStore(fixture.dataDir);const stored=reader.read('imageBatch',batch.batchProposalId);const tasks=stored.items.map(item=>reader.read('task',item.taskId));assert.ok(tasks.every(task=>task.selection.modelId==='fixture-image-b'));assert.ok(tasks.every(task=>task.prompt===plan.tasks.find(row=>row.title===task.title).prompt));assert.ok(tasks.every(task=>task.parameters.count===1&&task.references.length===1));assert.equal(stored.modelSelection.g1.ref,ref);reader.close();
   await fixture.req(`/api/desktop/image-batches/${batch.batchProposalId}/confirm`,{scope,revision:staleRevision},'POST',409);
   await fixture.mutate(batch,'confirm',{revision:1});const done=await fixture.wait(batch);assert.equal(done.status,'completed');assert.equal(done.acceptance.verdict,'complete');assert.equal(mock.wires.length,2);assert.ok(mock.wires.every(row=>row.modelName==='same-real-model-name'));
@@ -710,6 +727,63 @@ test('template semantic review preserves original common defaults and all overri
   const old={tasks:plan.rows.map(row=>({tool:row.tool,title:row.title,prompt:row.prompt,count:row.count,references:row.bindings.map(b=>b.number),dependsOn:row.dependsOn}))};
   const oldText=JSON.stringify(old),newText=JSON.stringify(evidence);assert.ok(Buffer.byteLength(newText)<Buffer.byteLength(oldText));assert.ok(estimateTokens(newText)<estimateTokens(oldText));
   assert.equal((newText.match(/公共提示词只出现一次/g)||[]).length,1);
+});
+
+test('generated outputs persist editable lineage back to source task, original references and inherited revision',async t=>{
+  const files=(await makeFiles()).slice(0,1),plan={goal:'建立可追溯成图关系',tasks:[{id:'v1',tool:'generate_image',title:'第一版',prompt:'生成第一版商品图',references:[1],roles:['color'],count:1}]};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan)}),fixture=await serviceFixture(t,{mock,assets:files});
+  const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const done=await fixture.wait(created.batch);assert.equal(done.status,'completed');
+  const item=done.items[0],output=item.outputs[0];assert.equal(output.provenance.sourceTaskId,item.taskId);
+  const reader=openStore(fixture.dataDir),stored=reader.read('asset',output.id),inputId=stored.provenance.originalRefIds[0];reader.close();
+  assert.equal(stored.provenance.creativeTargetId,`target_${item.taskId}`);assert.equal(stored.provenance.revision,1);assert.equal(stored.provenance.outputId,output.id);assert.equal(stored.provenance.sourceBatchId,done.batchProposalId);assert.equal(stored.provenance.originalRefIds.length,1);assert.notEqual(inputId,output.id);
+  assert.deepEqual(stored.provenance.originalReferences,[{assetId:inputId,role:'color'}]);
+  const target=(await fixture.req(`/api/desktop/creative-targets/${stored.provenance.creativeTargetId}`)).target;assert.equal(target.currentOutputId,output.id);assert.deepEqual(target.versions[0].outputIds,[output.id]);assert.deepEqual(target.originalRefIds,stored.provenance.originalRefIds);
+  const adopted=await fixture.req(`/api/desktop/creative-targets/${target.id}/adopt`,{outputId:output.id},'POST');assert.equal(adopted.target.currentOutputId,output.id);await fixture.req(`/api/desktop/creative-targets/${target.id}/adopt`,{outputId:inputId},'POST',404);
+});
+
+test('editing the current generated output creates revision two under the same target and preserves original references',async t=>{
+  const files=(await makeFiles()).slice(0,1);let round=0,targetIdForCall='',outputIdForCall='';
+  const mock=mockOutbound(t,{decision:(chat)=>{round++;if(round===3)return call('get_artifact_lineage',{targetId:targetIdForCall});if(round===4){const observation=JSON.parse([...chat.messages].findLast(row=>row.role==='tool').content);assert.equal(observation.ok,true);assert.equal(observation.target.currentOutputId,edited.id);assert.deepEqual(observation.target.versions.map(v=>v.revision),[1,2]);assert.equal(observation.target.versions[0].outputIds[0],original.id);assert.equal(JSON.stringify(observation).includes('localPath'),false);return call('adopt_artifact_version',{targetId:targetIdForCall,outputId:outputIdForCall});}if(round===5){const observation=JSON.parse([...chat.messages].findLast(row=>row.role==='tool').content);assert.equal(observation.creativeTargetId,targetIdForCall);assert.equal(observation.currentOutputId,outputIdForCall);return '已将当前采用版本切换到修订1。';}return call('plan_media_tasks',{goal:round===1?'生成初版':round===2?'基于成图提高清晰度':'从旧分支派生方案',tasks:[{id:round===1?'v1':round===2?'v2':'v3',tool:'generate_image',title:round===1?'初版':round===2?'清晰版':'分支版',prompt:round===1?'生成第一版商品图':round===2?'在现有成图上提高清晰度并保持构图':'基于第二修订分支继续调整',references:round===1?[1]:round===2?[2]:[3],...(round===1?{roles:['color']}:{}),count:1}]})}}),fixture=await serviceFixture(t,{mock,assets:files});
+  const first=await fixture.chat();await fixture.mutate(first.batch,'confirm');const firstDone=await fixture.wait(first.batch);assert.equal(firstDone.status,'completed');const original=firstDone.items[0].outputs[0],targetId=original.provenance.creativeTargetId;
+  assert.deepEqual(original.provenance.originalReferences,[{assetId:original.provenance.originalRefIds[0],role:'color'}]);
+  const second=await fixture.chat();assert.equal(second.batch.items.length,1);await fixture.mutate(second.batch,'confirm');const secondDone=await fixture.wait(second.batch);assert.equal(secondDone.status,'completed');const edited=secondDone.items[0].outputs[0];assert.notEqual(edited.id,original.id);assert.equal(edited.provenance.creativeTargetId,targetId);assert.equal(edited.provenance.revision,2);assert.deepEqual(edited.provenance.parentOutputIds,[original.id]);assert.deepEqual(edited.provenance.originalRefIds,original.provenance.originalRefIds);assert.deepEqual(edited.provenance.originalReferences,[{assetId:original.provenance.originalRefIds[0],role:'color'}]);
+  const target=(await fixture.req(`/api/desktop/creative-targets/${targetId}`)).target;assert.equal(target.currentOutputId,edited.id);assert.deepEqual(target.versions.map(v=>v.revision),[1,2]);assert.equal(target.versions[1].parentOutputIds[0],original.id);const reader=openStore(fixture.dataDir);assert.equal(reader.read('asset',edited.id).provenance.current,true);assert.equal(reader.read('asset',original.id).provenance.current,false);reader.close();const old=(await fixture.req(`/api/desktop/creative-targets/${targetId}/adopt`,{outputId:original.id},'POST')).target;assert.equal(old.currentOutputId,original.id);const reader2=openStore(fixture.dataDir);assert.equal(reader2.read('asset',original.id).provenance.current,true);assert.equal(reader2.read('asset',edited.id).provenance.current,false);reader2.close();
+  // Switch back to revision two, then let the Agent explicitly adopt revision
+  // one through its real tool. This changes only the pointer, not asset files.
+  await fixture.req(`/api/desktop/creative-targets/${targetId}/adopt`,{outputId:edited.id},'POST');targetIdForCall=targetId;outputIdForCall=original.id;
+  const adopted=await fixture.chat();assert.match(adopted.content,/修订 ?1/);assert.equal(adopted.tasks.length,0);const finalTarget=(await fixture.req(`/api/desktop/creative-targets/${targetId}`)).target;assert.equal(finalTarget.currentOutputId,original.id);const reader3=openStore(fixture.dataDir);assert.equal(reader3.read('asset',original.id).provenance.current,true);assert.equal(reader3.read('asset',edited.id).provenance.current,false);reader3.close();assert.equal(mock.wires.length,2);
+  const branch=await fixture.chat();assert.equal(branch.batch.items.length,1);await fixture.mutate(branch.batch,'confirm');const branchDone=await fixture.wait(branch.batch);assert.equal(branchDone.status,'completed');const branchOutput=branchDone.items[0].outputs[0],afterBranch=(await fixture.req(`/api/desktop/creative-targets/${targetId}`)).target;
+  assert.equal(branchOutput.provenance.creativeTargetId,targetId);assert.equal(branchOutput.provenance.revision,3);assert.deepEqual(branchOutput.provenance.parentOutputIds,[edited.id]);assert.equal(branchOutput.provenance.current,false);assert.equal(afterBranch.currentOutputId,original.id,'deriving from a non-current branch must not steal adoption');assert.deepEqual(afterBranch.versions.map(v=>v.revision),[1,2,3]);assert.equal(mock.wires.length,3);
+});
+
+test('multiple initial candidates are retained as versions without automatic adoption until explicitly selected',async t=>{
+  const files=(await makeFiles()).slice(0,1),plan={goal:'生成两个候选',tasks:[{id:'pair',tool:'generate_image',title:'双候选',prompt:'生成两个可比较候选',references:[1],count:2}]};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan)}),fixture=await serviceFixture(t,{mock,assets:files});const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');const done=await fixture.wait(created.batch);assert.equal(done.status,'completed');assert.equal(done.items[0].outputs.length,2);
+  const [a,b]=done.items[0].outputs,id=a.provenance.creativeTargetId;assert.equal(b.provenance.creativeTargetId,id);let target=(await fixture.req(`/api/desktop/creative-targets/${id}`)).target;assert.equal(target.currentOutputId,null);assert.deepEqual(target.versions[0].outputIds,[a.id,b.id]);assert.equal(a.provenance.current,false);assert.equal(b.provenance.current,false);target=(await fixture.req(`/api/desktop/creative-targets/${id}/adopt`,{outputId:b.id},'POST')).target;assert.equal(target.currentOutputId,b.id);const reader=openStore(fixture.dataDir);assert.equal(reader.read('asset',a.id).provenance.current,false);assert.equal(reader.read('asset',b.id).provenance.current,true);reader.close();
+});
+
+test('repeated audit gap with unchanged evidence stops after one correction instead of looping',async t=>{
+  const files=(await makeFiles()).slice(0,1);let decisions=0,audits=0;
+  const mock=mockOutbound(t,{decision:()=>{decisions++;return '你可以直接按刚才的要求修改，我没有创建新的任务。'},review:({messages})=>{const system=String(messages[0].content||'');if(system.startsWith('[EXECUTION_FACT_AUDIT]')){audits++;return{verdict:'continue',reason:'仍缺少本次修改计划或明确阻塞原因。',remainingGoal:'准备修改计划或说明真实阻塞',requiredEvidence:['pending_edit_plan']};}return{verdict:'accept',reason:'ok'};}}),fixture=await serviceFixture(t,{mock,assets:files});
+  const answer=await fixture.chat();assert.equal(decisions,2);assert.equal(audits,2);assert.match(answer.content,/仍缺少本次修改计划/);assert.equal(answer.tasks.length,0);assert.equal(answer.batch,undefined);assert.equal(mock.wires.length,0);
+});
+
+test('await_confirmation returns the existing valid pending card without duplicate creation',async t=>{
+  const files=(await makeFiles()).slice(0,1),plan={goal:'准备一次可确认任务',tasks:[{id:'one',tool:'generate_image',title:'待确认任务',prompt:'准备一张白底图',references:[1],count:1}]};let decisions=0;
+  const mock=mockOutbound(t,{decision:()=>{decisions++;if(decisions===1)return call('plan_media_tasks',plan);return '请核对现有待确认计划。';},review:({messages})=>{const system=String(messages[0].content||''),evidence=JSON.parse(messages[1].content);if(system.startsWith('[EXECUTION_FACT_AUDIT]')&&evidence.draft==='请核对现有待确认计划。')return{verdict:'await_confirmation',reason:'已有真实有效的待确认计划'};return{verdict:'accept'};}}),fixture=await serviceFixture(t,{mock,assets:files});
+  const first=await fixture.chat();assert.equal(first.batch.status,'confirmation_required');const reused=await fixture.chat();assert.equal(reused.batch.batchProposalId,first.batch.batchProposalId);assert.equal(reused.batch.items.length,1);assert.equal(reused.tasks.length,0);assert.equal(decisions,2);assert.equal(mock.wires.length,0);
+  const reader=openStore(fixture.dataDir);assert.equal(reader.list('imageBatch').filter(batch=>!batch.confirmed).length,1);reader.close();
+});
+
+test('await_confirmation without a real pending plan re-enters Agent decision and can prepare one',async t=>{
+  const files=(await makeFiles()).slice(0,1),plan={goal:'补建实际待确认计划',tasks:[{id:'actual',tool:'generate_image',title:'真实待确认任务',prompt:'准备白底图',references:[1],count:1}]};let decisions=0,phantom=0;
+  const mock=mockOutbound(t,{decision:()=>{decisions++;return decisions===1?'请直接确认那张已经存在的计划。':call('plan_media_tasks',plan);},review:({messages})=>{const system=String(messages[0].content||''),evidence=JSON.parse(messages[1].content);if(system.startsWith('[EXECUTION_FACT_AUDIT]')&&evidence.draft==='请直接确认那张已经存在的计划。'){phantom++;return{verdict:'await_confirmation',reason:'声称已有计划但实际上没有'};}return{verdict:'accept'};}}),fixture=await serviceFixture(t,{mock,assets:files});
+  const answer=await fixture.chat();assert.equal(phantom,1);assert.equal(decisions,2);assert.equal(answer.batch.status,'confirmation_required');assert.equal(answer.batch.items.length,1);assert.equal(mock.wires.length,0);
+});
+
+test('audit transport or invalid protocol response never passes an unverified action claim',async t=>{
+  const files=(await makeFiles()).slice(0,1),mock=mockOutbound(t,{decision:()=> '我已经把三张图全部修改完成。',review:()=>{throw Error('audit fixture unavailable');}}),fixture=await serviceFixture(t,{mock,assets:files});
+  const answer=await fixture.chat();assert.match(answer.content,/暂时无法完成执行事实核验/);assert.doesNotMatch(answer.content,/已经把三张图全部修改完成/);assert.equal(answer.tasks.length,0);assert.equal(answer.batch,undefined);assert.equal(mock.wires.length,0);
 });
 
 test('a 300-target parent plan creates three nonduplicating execution partitions for one confirmation',async t=>{

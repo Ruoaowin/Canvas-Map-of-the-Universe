@@ -274,8 +274,9 @@ onBeforeUnmount(() => { disposed = true; epoch++; clearTimeout(timer) })
 .batch-controls small { color: var(--plan-muted); font-size: 11px; }
 .batch-delivery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 9px; }
 .batch-delivery small { color: var(--plan-muted); font-size: 11px; }
-.batch-task-model { display: flex; align-items: center; gap: 7px; margin-top: 7px; color: var(--plan-muted); font-size: 11px; }
-.batch-task-model select { min-width: 0; max-width: 100%; height: 28px; padding: 0 7px; border: 1px solid var(--plan-line); border-radius: 7px; color: var(--plan-ink); background: var(--plan-surface); font: inherit; }
+.batch-task-model { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; margin-top: 7px; color: var(--plan-muted); font-size: 11px; }
+.batch-task-model > span { flex: none; white-space: nowrap; }
+.batch-task-model select { flex: 0 1 min(100%, 280px); width: auto; min-width: 0; max-width: 100%; height: 28px; padding: 0 7px; border: 1px solid var(--plan-line); border-radius: 7px; color: var(--plan-ink); background: var(--plan-surface); font: inherit; text-overflow: ellipsis; }
 .batch-progress { font-size: 12px; font-variant-numeric: tabular-nums; }
 .batch-card progress { flex: 0 1 120px; min-width: 40px; height: 5px; }
 .batch-card .media-model-picker { margin-top: 8px; }
@@ -288,13 +289,13 @@ onBeforeUnmount(() => { disposed = true; epoch++; clearTimeout(timer) })
 .batch-state,.batch-meta,.batch-prompt .batch-bound { color: var(--plan-muted); font-size: 12px; }
 .batch-item.is-completed .batch-state { color: var(--desk-success, var(--ui-success, var(--plan-ink))); }
 .batch-meta { margin-top: 2px; gap: 2px 12px; }
-.batch-prompt { min-width: 0; }
+.batch-prompt { grid-column: 1; grid-row: 1; min-width: 0; }
 .batch-prompt summary { cursor: pointer; display: block; list-style: none; border-radius: 5px; }
 .batch-prompt summary:hover .batch-prompt-label,.batch-prompt[open] .batch-prompt-label { color: var(--plan-ink); }
 .batch-prompt p { margin-top: 6px; white-space: pre-wrap; }
 .batch-card :where(button:not(.task-confirm)) { cursor: pointer; background: transparent; color: inherit; font: inherit; }
 .batch-card button:not(.task-confirm):disabled { opacity: .55; cursor: default; }
-.batch-results { display: flex; flex: none; gap: 4px; }
+.batch-results { grid-column: 2; grid-row: 1; display: flex; flex: none; gap: 4px; }
 .batch-results.is-multi { display: grid; grid-template-columns: repeat(2, 44px); }
 .batch-card .batch-result { position: relative; display: block; flex: none; width: 82px; height: 68px; padding: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--border, #9d9dab66) 90%, transparent); border-radius: 9px; background: #111820; }
 .batch-results.is-multi .batch-result { width: 44px; height: 44px; border-radius: 7px; }
@@ -302,7 +303,7 @@ onBeforeUnmount(() => { disposed = true; epoch++; clearTimeout(timer) })
 .batch-result svg { width: 22px; height: 22px; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
 .batch-result:hover { border-color: var(--accent, #6d9cff); filter: brightness(1.06); }
 .batch-result > span { position: absolute; right: 3px; bottom: 3px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: #fff; background: #10151fd9; font-size: 10px; line-height: 1; }
-.batch-result-placeholder { display: grid; place-items: center; width: 54px; height: 44px; border-radius: 9px; background: color-mix(in srgb, currentColor 5%, transparent); }
+.batch-result-placeholder { grid-column: 2; grid-row: 1; display: grid; place-items: center; width: 54px; height: 44px; border-radius: 9px; background: color-mix(in srgb, currentColor 5%, transparent); }
 .batch-result-placeholder span { width: 12px; height: 12px; border: 2px solid color-mix(in srgb, currentColor 24%, transparent); border-top-color: var(--accent, #6d9cff); border-radius: 50%; animation: batch-result-spin 1s linear infinite; }
 .batch-item-alert,.batch-retry { grid-column: 1 / -1; }
 .batch-card button.batch-retry,.batch-card > button { justify-self: start; padding: 4px 9px; border-radius: 8px; border: 1px solid var(--plan-line); font-size: 12px; }

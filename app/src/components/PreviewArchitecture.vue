@@ -352,7 +352,7 @@
                 <LalangTaskCard v-if="isChatImageActionCard(message.action)" :title="message.action.title || '参考图生成任务'" :status="message.action.status" :mode="message.action.mode || 'edit'" :instruction="message.action.instruction || ''" :error="message.action.error || ''" :inputs="message.action.inputs || []" :busy="chatBusy || updatingChatImageActions.has(message.action.id)" :meta="chatImageActionMeta(message.action)" :billing="chatActionBillingText(message.action)" @preview-error="markChatAttachmentPreviewFailed" @cancel="doChat('取消', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" @confirm="doChat('确认', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" />
                   <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" />
                   <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
-                    <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
+                    <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" />
                     <UserCustomApiTaskCard v-else :task="group.task" :api="api" :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
                   </template>
                 </template>
@@ -371,7 +371,7 @@
                 <p v-if="message.error" role="alert">{{ message.error }}<code v-if="message.errorCode" class="studio-creation-error-code">{{ message.errorCode }}</code></p>
                 <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" />
                 <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
-                  <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
+                  <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" />
                   <UserCustomApiTaskCard v-else :task="group.task" :api="api"
                     :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
                 </template>
@@ -1776,7 +1776,7 @@
                     <UserCustomApiCard v-if="m.customApi" :card="m.customApi" :api="api" :is-current="() => customApiMessageIsCurrent(m)" @update="m.customApi=$event;persistChatMessages()" @recharge="doChat('开通自定义 API')" />
                     <BatchGenerationCard v-if="m.agentBatch" :locator="m.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(m)" @open="openChatGenResult" />
                     <template v-for="group in groupReplyTasks(m.customApiTasks)" :key="group.key">
-                      <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" @open="openChatGenResult" />
+                      <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" />
                       <UserCustomApiTaskCard v-else :ref="el=>el ? pendingChatCards.set(group.task.id,el) : pendingChatCards.delete(group.task.id)" :task="group.task" :api="api" :auto-poll="!m.studioCreationMode" :fixed-parameters="!!m.studioCreationMode && m.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(m)" @update="updateCustomApiTask(m,$event)" />
                     </template>
                     <AccountActionCard v-if="m.accountCard && visibleChatAccountMessage(m)" :card="m.accountCard" :api="api" :is-current="() => accountCardIsCurrent(m)" @update="updateAccountCard(m, $event)" @changed="refreshAccountCardBalances" />
@@ -2980,6 +2980,7 @@ import { desktopAudioFeature } from '../../shared/desktop-model-config.js'
 import DesktopMediaImportDialog from './DesktopMediaImportDialog.vue'
 import CanvasImageInfoDialog from './CanvasImageInfoDialog.vue'
 import { isDesktopStudio, studioRequest } from '../utils/desktopStudio.js'
+import { desktopChatGuard, localPreviewScope } from '../utils/desktopChatScope.js'
 import { resultFormat } from '../../shared/canvas-result-preferences.js'
 import { exportConversations, importConversations } from '../../shared/project-conversations.js'
 import { aiEditFunctionKey as editFunctionKey, availableAiEditModels, selectAiEditModelId } from '../utils/ai-edit-model-catalog.js'
@@ -3032,6 +3033,7 @@ import { createLalangChatRun, isLalangReplyActive, restoreLalangChatMessages, ch
 import { useLalangChatScroll } from '../composables/useLalangChatScroll.js'
 import { fetchLatestRelease, readSnooze, writeSnooze, clearSnooze, updateRemindIntervalMs, updatePhaseLabel } from '../utils/updateNotice.js'
 import { fitMessagesToContext, messageTokens } from '../../shared/context-budget.js'
+import { desktopUpdateHistory } from '../data/desktopUpdateHistory.js'
 import RechargePlansPreview from './RechargePlansPreview.vue'
 import PaymentQrCode from './PaymentQrCode.vue'
 import { normalizeChatRecharge, createChatRechargeController, chatRechargeProductBenefits, chatRechargePaidBenefits, chatRechargeQrSource, formatPaymentFen, formatPaymentCountdown, paymentSecondsRemaining, paymentMethodMeta } from '../utils/paymentOrder.js'
@@ -9216,7 +9218,10 @@ function startDesktopLiveUpdates() {
     cancelInstallWait()
     notifiedBuild = id
     installError.value = ''
-    updateNotice.value = {ok:true, newer:true, latest:version, liveId:id, notes:'本机新版已准备好并通过校验。', size:0, installed:false}
+    const parse=v=>String(v||'').replace(/^v/i,'').split('.').map(Number),current=parse(desktopVersion.value),target=parse(version),compare=(a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2]
+    const announcements=desktopUpdateHistory.filter(row=>{const v=parse(row.version);return (!current.every(Number.isFinite)||compare(v,current)>0)&&compare(v,target)<=0}).reverse()
+    const releaseNotes=announcements.length?announcements.map(row=>`v${row.version} · ${row.title}\n${row.summary}`).join('\n'):'本机新版已准备好并通过校验，具体变更请在“版本与更新”中查看。'
+    updateNotice.value = {ok:true, newer:true, latest:version, liveId:id, notes:`${releaseNotes}\n本机新版已准备好并通过校验。`, size:0, installed:false}
     installerState.value = {version,phase:'ready'}
     updatePromptOpen.value = readSnooze() !== id
   })
@@ -13218,7 +13223,6 @@ try { customApiChatSessionId = localStorage.getItem('custom_api_chat_session') |
 if (!/^[a-zA-Z0-9_-]{1,50}$/.test(customApiChatSessionId)) customApiChatSessionId = crypto.randomUUID();
 try { localStorage.setItem('custom_api_chat_session', customApiChatSessionId) } catch {}
 const chatMsgs = ref(restoreLalangChatMessages(restoredChatState.messages).map(message => message.recharge ? { ...message, recharge: normalizeChatRecharge(message.recharge) } : message))
-onMounted(() => { if (isDesktopStudio) void hydrateLocalPathPreviews(chatMsgs.value, { project:typeof activeProjectId !== 'undefined' ? activeProjectId.value || '' : '', session:restoredChatState.sessionId || '', thread:studioThreadId || '' }) })
 const chatSummary = ref(localStorage.getItem('chat_summary') || '')
 function syncedCardLabel(card) {
   const states = { confirmation_required: '待确认', pending: '待处理', submitting: '提交中', processing: '生成中', completed: '已完成', failed: '失败', cancelled: '已取消' }
@@ -13385,6 +13389,17 @@ const workbenchChatMessages = computed(() => isDesktopStudio
   ? chatMsgs.value.filter(message => !message.studioCreationThreadId && message.studioCreationMode !== 'agent')
   : chatMsgs.value)
 const studioCreationConversation = computed(() => studioCreationThreads.value.get(studioCreationThreadId.value))
+const adoptedCreativeVersions = reactive({})
+async function adoptImageVersion(output) {
+  const targetId = output?.provenance?.creativeTargetId, outputId = output?.provenance?.outputId || output?.id
+  if (!isDesktopStudio || !targetId || !outputId) return
+  try {
+    const result = await api('POST', `/api/desktop/creative-targets/${encodeURIComponent(targetId)}/adopt`, { outputId })
+    adoptedCreativeVersions[targetId] = result.target.currentOutputId
+    window.$toast?.(`已设为当前采用版本（修订 ${output.provenance.revision || ''}），旧版仍保留。`, 'success', 3000)
+  } catch (reason) { window.$toast?.(reason?.message || '切换采用版本失败，请重试。', 'error', 3600) }
+}
+
 const creationUsageRecords = computed(() => {
   const messages = studioCreationConversation.value?.messages || []
   const lastUser = messages.findLastIndex(message => message.role === 'user')
@@ -14371,6 +14386,8 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
   if (!model.desktopFeatures.includes(feature)) throw new Error('当前模型的功能路由不支持这些输入，请选用其他模型。')
   if (mode === 'agent') {
     if (chatBusy.value) throw new Error('请等待当前回复完成。')
+    const issue = isDesktopStudio && desktopChatGuard(projectId, activeProjectId.value, desktopChatProjectId)
+    if (issue) throw new Error(issue)
     const submission = {
       text, accountOperationText: text,
       files: files.map(file => {
@@ -14490,8 +14507,11 @@ async function submitAssistantComposer() {
   }
   let attachmentAccount
   if (isDesktopStudio && activePage.value === 'workspace' && !attachFiles.value.some(item => isChatVideoAttachment(item) || isVideoFile(item.file))) {
+    const project = activeProjectId.value
     try { attachmentAccount = await refreshDesktopAttachmentAccount() }
     catch (error) { warnMsg.value = error.message; return false }
+    const issue = desktopChatGuard(project, activeProjectId.value, desktopChatProjectId)
+    if (issue) { warnMsg.value = issue; return false }
   }
   const submission = {
     id: createChatRequestId(),
@@ -15022,23 +15042,31 @@ const localFilePaths = new WeakMap()
 const hydratedLocalPreviews = new WeakMap()
 const hydratedPreviewUrls = new Set()
 onUnmounted(() => { for (const url of hydratedPreviewUrls) URL.revokeObjectURL(url); hydratedPreviewUrls.clear() })
-async function hydrateLocalPathPreviews(messages, scope) {
+async function hydrateLocalPathPreviews(messages, project, session) {
   if (!isDesktopStudio || !Array.isArray(messages)) return
+  const stillCurrent = () => !chatDisposed && activeProjectId.value === project && chatMsgs.value === messages
   for (const message of messages) {
-    for (const file of message?.files || []) {
+    if (!stillCurrent()) return
+    const scope = localPreviewScope(message, project, session)
+    if (!scope || !Array.isArray(message?.files)) continue
+    for (const file of message.files) {
       if (!file?.assetId || !file.localPath || file.file || !String(file.type || file.mime || '').startsWith('image/')) continue
       try {
         let url = hydratedLocalPreviews.get(file)
         if (!url) {
-          const query = new URLSearchParams(message.agentImageScope || scope || {}).toString()
+          const query = new URLSearchParams(scope).toString()
           const blob = await studioRequest(`local-materials/${encodeURIComponent(file.assetId)}/content?${query}`, 'GET', undefined, { responseType: 'blob' })
+          if (!stillCurrent()) return
           url = URL.createObjectURL(blob)
           hydratedLocalPreviews.set(file, url)
           hydratedPreviewUrls.add(url)
         }
         file.previewUrl = url
         file.previewFailed = false
-      } catch { file.previewFailed = true }
+      } catch {
+        if (!stillCurrent()) return
+        file.previewFailed = true
+      }
     }
   }
 }
@@ -17451,6 +17479,7 @@ syncRestoredGenerationMessages()
 
 let chatPersistTimer = null
 let desktopChatProjectId = ''
+let desktopChatRestoreEpoch = 0
 let webSyncChatProjectId = ''
 let webLocalChat = null
 let desktopChatSave = Promise.resolve(true)
@@ -17592,26 +17621,35 @@ async function restoreWebProjectChat(projectId, conversations) {
 }
 
 async function restoreDesktopProjectChat(projectId) {
+  const epoch = ++desktopChatRestoreEpoch
+  const current = () => !chatDisposed && epoch === desktopChatRestoreEpoch && activeProjectId.value === projectId
   clearTimeout(chatPersistTimer)
   chatPersistTimer = null
   desktopChatProjectId = ''
   await desktopChatSave
+  if (!current()) return
   try {
     const result = await studioRequest('projects/' + encodeURIComponent(projectId) + '/chat')
+    if (!current()) return
     branchCurrent.value=result.tree?.current || newRootChat()
     branchArchives.value=result.tree?.archives || []
     chatMsgs.value = restoreLalangChatMessages(result.messages)
-    void hydrateLocalPathPreviews(chatMsgs.value, { project:projectId, session:result.sessionId, thread:studioThreadId || '' })
     chatSummary.value = result.summary || ''
     customApiChatSessionId = result.sessionId || crypto.randomUUID()
     await nextTick()
-    desktopChatProjectId = projectId
   } catch (error) {
+    if (!current()) return
     branchCurrent.value=newRootChat();branchArchives.value=[]
     chatMsgs.value = []
     chatSummary.value = ''
     projectError.value = canvasProjectErrorMessage(error, '项目对话暂不可用')
+    return
   }
+  if (!current()) return
+  desktopChatProjectId = projectId
+  // Previews are optional. A missing file must not invalidate the loaded conversation.
+  void hydrateLocalPathPreviews(chatMsgs.value, projectId, customApiChatSessionId)
+    .catch(() => console.warn('部分本地附件预览未能恢复'))
 }
 
 async function recoverSavedChatTaskCards() {
@@ -18773,12 +18811,17 @@ async function doChat(msg, options = {}) {
       ? threadPrefix(sameAccountMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
     const body = buildCompactChatMessagesForRequest(history,userChatMessage)
     if (scopedTurn) {
-      if (desktopChatProjectId !== imageTurnScope.project || imageTurnScope.project !== activeProjectId.value) throw Error('项目已切换，请在原对话中重试。')
+      const checkProject = () => {
+        const issue = desktopChatGuard(imageTurnScope.project, activeProjectId.value, desktopChatProjectId)
+        if (issue) throw Error(issue)
+      }
+      checkProject()
       const task = selectAgentImageTask({ messages:chatMsgs.value, scope:imageTurnScope, current:userChatMessage,
         history:creation?.useHistory !== false, allowLegacy:Boolean(studioThreadId) || !(branchCurrent.value?.parent || branchCurrent.value?.at) })
       assistantChatMessage.clarificationTaskId = task.id
       userChatMessage.agentImageTask = { id:task.id, keys:task.entries.map(entry => entry.key) }
       if (!await run.waitFor(() => persistChatMessages())) throw Error('无法保存附件引用，请重试。')
+      checkProject()
     }
     const turnContext = desktopTurn ? {
       history:creation?.useHistory !== false, projectId:imageTurnScope?.project || workflowProjectId, organize:submission?.organize === true,
