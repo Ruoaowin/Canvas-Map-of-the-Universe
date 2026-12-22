@@ -25,6 +25,12 @@ const remoteError = () => desktopError('上游请求失败，请检查服务地�
 // Only probe the compatibility endpoint for unsupported request/endpoint responses.
 // Transient gateway errors must reach the model queue without a second call to the same provider.
 const RESPONSES_COMPAT_STATUS = new Set([400, 404, 405, 415, 422, 501]);
+// Only an explicit rejection of the optional parameter is retryable. A
+// successful reply without a summary, transport error or partial stream isn't.
+function summaryRejected(mode, diagnostic) {
+  const field = mode === 'responses' ? /\breasoning(?:[. _-]summary)?\b/i : /\b(?:include_?thoughts|thinking_?config)\b/i;
+  return field.test(diagnostic) && /unsupported|not (?:supported|allowed|permitted|available)|unknown (?:name|field|parameter)|unrecognized|invalid (?:parameter|field)|extra_forbidden|不支持|未知参数|不允许/i.test(diagnostic);
+}
 const isData = value => /^data:/i.test(String(value || ''));
 const withDeadline = (signal, deadline) => signal ? AbortSignal.any([signal, deadline]) : deadline;
 
@@ -45,6 +51,7 @@ const dataUri = row => `data:${row.mime};base64,${row.bytes.toString('base64')}`
 const platformImage = row => ({ base64: row.bytes.toString('base64'), mime: row.mime, name: row.name || 'reference', type: 'reference' });
 
 export function createUpstream({ assets, credentials, store, referenceHost }) {
+  const summaryCooldown = new Map();
   async function download(value, selection, signal, authorize = false, kind, assertCurrent) {
     const { baseUrl, protocol } = selection?.connection || {};
     const url = resolveRemoteMediaUrl(value, baseUrl);
@@ -188,11 +195,11 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       video: { ...binding, createPath: '/v1/videos', statusPath: '/v1/videos/{task_id}', contentPath: '/v1/videos/{task_id}/content' } };
   }
 
-  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384, assertAttachmentAccount } = {}) {
+  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384, assertAttachmentAccount, requestSummary = false } = {}) {
     const config = modelConfig(selection);
     const key = await getKey(selection);
-    const build = endpointMode => {
-      const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens });
+    const build = (endpointMode, withSummary) => {
+      const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens, requestSummary:withSummary });
       if (!tools.length) delete request.body.tools;
       if (maxTokens<16_384) {
         if (config.protocol==='gemini') request.body.generationConfig={...request.body.generationConfig,maxOutputTokens:maxTokens};
@@ -204,14 +211,33 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       }
       return request;
     };
-    const send = async endpointMode => {
-      const request = build(endpointMode);
+    const send = async (endpointMode, withSummary = false) => {
+      const request = build(endpointMode, withSummary);
       const response = await requestFor(selection, request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal, assertAttachmentAccount });
       return { response, collector: createCustomAgentCollector(config.protocol, endpointMode, onEvent, { completedReply:true }) };
     };
-    let attempt = await send(config.agent.endpointMode);
+    const mode = config.agent.endpointMode;
+    const route = JSON.stringify([selection.connection.id, config.baseUrl, mode, config.agent.model]);
+    const withSummary = requestSummary && (mode === 'responses' || mode === 'generate_content') &&
+      (summaryCooldown.get(route) || 0) <= Date.now();
+    let attempt = await send(mode, withSummary);
+    let retriedSummary = false;
+    if (withSummary && [400,422].includes(attempt.response.status) && !signal?.aborted) {
+      // limitedResponse consumes a bounded error diagnostic. No successful
+      // provider output has been read or dispatched at this point.
+      try { await limitedResponse(attempt.response); }
+      catch (error) {
+        signal?.throwIfAborted();
+        if (summaryRejected(mode, error.message)) {
+          if (summaryCooldown.size >= 256) summaryCooldown.delete(summaryCooldown.keys().next().value);
+          summaryCooldown.set(route, Date.now() + 10 * 60_000);
+          retriedSummary = true;
+          attempt = await send(mode);
+        } else if (mode !== 'responses') throw error;
+      }
+    }
     // 不少中转只实现了 /v1/chat/completions：Responses 端点报错时按同一模型自动降级重试一次。
-    if (config.agent.endpointMode === 'responses' && RESPONSES_COMPAT_STATUS.has(attempt.response.status) && !signal?.aborted) {
+    if (!retriedSummary && mode === 'responses' && RESPONSES_COMPAT_STATUS.has(attempt.response.status) && !signal?.aborted) {
       try { await attempt.response.body?.cancel?.() } catch { /* 丢弃失败响应体 */ }
       attempt = await send('chat_completions');
     }
@@ -220,8 +246,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     return result;
   }
 
-  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens, assertAttachmentAccount } = {}) {
-    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens, assertAttachmentAccount });
+  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens, assertAttachmentAccount, requestSummary = false } = {}) {
+    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens, assertAttachmentAccount, requestSummary });
     const latest = messages.findLast(message => message.role === 'user');
     const content = latest?.content;
     const parts = Array.isArray(content) ? content : [];
@@ -235,7 +261,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
         const turns = next === prompt ? messages : messages.map(message => message === latest
           ? { ...message, content: parts.length ? [{ type: 'text', text: next }, ...parts.filter(part => part.type !== 'text')] : next }
           : message);
-        nativeResult = await agentBuiltin(selection, turns, { signal: requestSignal, tools, assertAttachmentAccount });
+        nativeResult = await agentBuiltin(selection, turns, { signal: requestSignal, tools, assertAttachmentAccount, requestSummary });
         return { content: nativeResult.content };
       },
     });

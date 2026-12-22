@@ -390,6 +390,54 @@ test('read_images is opt-in, rebinds by scope, and can combine prior outputs wit
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,1);
 });
 
+test('Responses requests a public summary only on main turns and does not repeat a successful empty-summary reply',async t=>{
+  let withSummary=true;
+  const {request,saveModels,calls}=await setup(t,res=>{
+    const {instructions}=calls.at(-1).body;
+    const review=instructions.startsWith('[EXECUTION_FACT_AUDIT]');
+    const output=[];
+    if (review || withSummary) output.push({type:'reasoning',summary:[{type:'summary_text',text:review?'复核标记':'模型公开说明'}]});
+    output.push({type:'message',content:[{type:'output_text',text:review?'{"verdict":"accept"}':'正常答复'}]});
+    res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({output}));return true;
+  },{...platform,captureAttachmentAccount:async()=>({account:'fixture',assertCurrent(){}})});
+  await saveModels([{id:'response-main',model:'example',adapter:'responses',capabilities:['agent']}]);
+  const {project}=await request('/api/canvas/projects',{name:'公开摘要'});
+  const scope={project:project.id,owner:'desktop',thread:'demo',session:'demo',account:'fixture'};
+  const message={id:'query',role:'user',ownerUserId:'desktop',c:'你好',studioCreationThreadId:'demo',agentImageScope:scope,agentImageTask:{id:'query',keys:[]}};
+  await request(`/api/desktop/projects/${project.id}/chat`,{messages:[message],sessionId:'canvas'},'PUT');
+  const body={stream:false,sessionId:'demo',messages:[{role:'user',content:'你好'}],turnContext:{projectId:project.id,taskAttachments:{projectId:project.id,messageId:'query',thread:'demo'}}};
+  const first=await request('/api/chat',body);
+  assert.equal(first.thinking,'模型公开说明');assert.equal(first.content,'正常答复');
+  withSummary=false;
+  const second=await request('/api/chat',body);
+  assert.equal(second.thinking,undefined);assert.equal(second.content,'正常答复');
+  assert.deepEqual(calls.map(row=>row.body.reasoning),[{summary:'auto'},undefined,{summary:'auto'},undefined]);
+});
+
+test('unsupported summary parameter falls back once on the same route, without changing other models',async t=>{
+  const {request,saveModels,calls}=await setup(t,res=>{
+    const {body,url}=calls.at(-1);
+    const gemini=url.includes('streamGenerateContent');
+    if(body.model==='first' && body.reasoning || gemini && body.generationConfig?.thinkingConfig){
+      res.writeHead(gemini?422:400,{'content-type':'application/json'});
+      res.end(JSON.stringify({error:{message:gemini?'Unknown name "includeThoughts"':'Unsupported parameter: reasoning.summary'}}));return true;
+    }
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify(gemini?{candidates:[{content:{parts:[{text:'正常答复'}]},finishReason:'STOP'}]}:{output:[{type:'message',content:[{type:'output_text',text:'正常答复'}]}]}));return true;
+  });
+  await saveModels(['first','second','gem'].map(id=>({id,model:id,adapter:id==='gem'?'generate_content':'responses',capabilities:['agent']})));
+  const candidates=['first','second','gem'].map(modelId=>({source:'custom',modelId}));
+  await request('/api/desktop/routes/agent',{candidates,default:candidates[0]},'PUT');
+  for (const id of ['first','first','second','gem','gem']) {
+    const reply=await request('/api/chat',{modelId:`desktop:${id}`,stream:false,messages:[{role:'user',content:'你好'}]});
+    assert.equal(reply.content,'正常答复');assert.equal(reply.thinking,undefined);
+  }
+  assert.deepEqual(calls.slice(0,4).map(row=>[row.url,row.body.model,row.body.reasoning?.summary]),[
+    ['/v1/responses','first','auto'],['/v1/responses','first',undefined],['/v1/responses','first',undefined],['/v1/responses','second','auto'],
+  ]);
+  assert.deepEqual(calls.slice(4).map(row=>row.body.generationConfig.thinkingConfig?.includeThoughts),[true,undefined,undefined]);
+});
+
 test('desktop streams public summaries across tool rounds, never audit messages or duplicate snapshots',async t=>{
   let round=0;
   const {service,request,saveModels,calls}=await setup(t,res=>{

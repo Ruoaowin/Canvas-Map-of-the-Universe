@@ -5,30 +5,45 @@ import { replyToolsDefaultCollapsed, setReplyToolsDefaultCollapsed, shouldShowRe
 const props = defineProps({ message: { type: Object, required: true }, streaming: Boolean, canLocate: Boolean })
 defineEmits(['locate'])
 const steps = computed(() => taskExecutionRows(props.message, props.streaming))
+const toolCount = computed(() => steps.value.filter(step => step.id !== 'thinking').length)
 const active = computed(() => props.streaming || steps.value.some(step => ['running', 'queued', 'confirmation_required'].includes(step.status)))
 const manualOpen = ref(null)
+const manualSummaryOpen = ref(null)
 const groupId = `reply-tools-${useId()}`
 const trigger = ref(null)
 const panel = ref(null)
-const open = computed(() => shouldShowReplyTools(active.value, manualOpen.value, replyToolsDefaultCollapsed.value))
+const open = computed(() => !toolCount.value || shouldShowReplyTools(active.value, manualOpen.value, replyToolsDefaultCollapsed.value))
 const issues = computed(() => steps.value.filter(step => step.id !== 'thinking' && ['failed', 'partial', 'cancelled', 'interrupted'].includes(step.status)))
-watch(() => props.message.id, () => { manualOpen.value = null })
+watch(() => props.message.id, () => { manualOpen.value = manualSummaryOpen.value = null })
 watch(open, shown => {
   if (!shown && panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
 }, { flush: 'pre' })
-function toggleStep(event) {
+function summaryOpen(step) {
+  return step.id === 'thinking' ? (manualSummaryOpen.value ?? step.status === 'running') : undefined
+}
+function toggleStep(event, step) {
+  if (step.id === 'thinking') {
+    event.preventDefault()
+    manualSummaryOpen.value = !summaryOpen(step)
+    return
+  }
+  if (event.type !== 'keydown') return // Native summary click.
   const detail = event.currentTarget.parentElement
   detail.open = !detail.open
 }
-const labels = { queued: '排队中', running: '进行中', confirmation_required: '待确认', completed: '完成', partial: '部分完成', failed: '失败', cancelled: '已取消', interrupted: '中断', unavailable: '未提供' }
+const labels = { queued: '排队中', running: '进行中', confirmation_required: '待确认', completed: '完成', partial: '部分完成', failed: '失败', cancelled: '已取消', interrupted: '中断' }
+function statusText(step) {
+  if (step.id === 'analyze' && step.status === 'running' && props.streaming && !props.message.c && !steps.value.some(s => s.id === 'thinking')) return '思考中…'
+  return labels[step.status] || step.status
+}
 </script>
 
 <template>
   <section v-if="steps.length" class="execution-steps" aria-label="任务编排">
-    <div v-show="!active" class="tools-header">
+    <div v-show="!active && toolCount" class="tools-header">
       <button :id="`${groupId}-trigger`" ref="trigger" class="tools-trigger" type="button" :aria-expanded="open" :aria-controls="groupId" @click="manualOpen = !open">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>
-        <span>工具调用</span><span class="tools-count">{{ steps.length }} 项</span>
+        <span>工具调用</span><span class="tools-count">{{ toolCount }} 项</span>
         <svg class="tools-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
       <label class="tools-preference" title="默认折叠已完成回复的工具调用，不更改手动展开或收起的回复">
@@ -39,14 +54,14 @@ const labels = { queued: '排队中', running: '进行中', confirmation_require
     <ul v-if="!open && issues.length" class="tools-issues" aria-label="工具调用异常">
       <li v-for="step in issues" :key="step.id"><strong>{{ step.title }} · {{ labels[step.status] }}</strong><span v-if="step.detail">：{{ step.detail }}</span></li>
     </ul>
-    <div v-show="open" :id="groupId" ref="panel" class="tools-panel" role="group" :aria-labelledby="active ? undefined : `${groupId}-trigger`" :aria-label="active ? '进行中的工具调用' : undefined">
-    <details v-for="step in steps" :key="step.id" class="execution-step" :class="{ 'is-thinking': step.id === 'thinking' }">
-      <summary @keydown.enter.stop.prevent="toggleStep" @keydown.space.stop.prevent="toggleStep">
+    <div v-show="open" :id="groupId" ref="panel" class="tools-panel" role="group" :aria-labelledby="active || !toolCount ? undefined : `${groupId}-trigger`" :aria-label="active ? '进行中的工具调用' : !toolCount ? '模型摘要' : undefined">
+    <details v-for="step in steps" :key="step.id" class="execution-step" :open="summaryOpen(step)" :class="{ 'is-thinking': step.id === 'thinking' }">
+      <summary :aria-expanded="summaryOpen(step)" @click="toggleStep($event, step)" @keydown.enter.stop.prevent="toggleStep($event, step)" @keydown.space.stop.prevent="toggleStep($event, step)">
         <svg v-if="step.id === 'thinking'" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-3.4-4-8a7 7 0 0 1 14 0c0 4.6-4 5-4 8H9ZM9.5 20h5M11 22h2M9.5 9.5l2.5 2.4 2.5-2.4M12 12v5"/></svg>
         <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>
         <span class="step-title">{{ step.title }}</span>
         <span class="step-status" :data-step-status="step.status" role="status">
-          <svg v-if="step.status === 'completed'" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>{{ labels[step.status] || step.status }}
+          <svg v-if="step.status === 'completed'" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>{{ statusText(step) }}
         </span>
         <span v-if="step.sourceLabel" class="step-source">{{ step.sourceLabel }}</span>
         <svg class="step-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>

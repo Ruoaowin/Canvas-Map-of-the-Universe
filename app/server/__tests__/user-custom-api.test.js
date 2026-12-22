@@ -99,6 +99,26 @@ describe('protocol adapters with split SSE and tool round trips',()=>{
  ])('decodes UTF-8 across split frames for %s/%s',async(protocol,mode,...events)=>{
   const frames=events.map(e=>'data: '+JSON.stringify(e)+'\r\n\r\n');const collector=createCustomAgentCollector(protocol,mode);const result=await readCustomAgentResponse(sse(frames),collector);expect(result.content).toBe('中文');
  });
+  it('asks for display summaries only on opted-in native endpoints, without changing budgets or tool definitions',()=>{
+    const build=(protocol,endpointMode,requestSummary)=>buildCustomAgentRequest(
+      {...CUSTOM_API_DEFAULT_CONFIG,protocol,agent:{model:'demo',endpointMode}},key,[{role:'user',content:'你好'}],{requestSummary}).body;
+    const responses = build('openai','responses',false);
+    expect(responses.reasoning).toBeUndefined();
+    expect(build('openai','responses',true)).toEqual({...responses,reasoning:{summary:'auto'}});
+    const gemini = build('gemini','generate_content',false);
+    expect(build('gemini','generate_content',true)).toEqual({...gemini,generationConfig:{...gemini.generationConfig,thinkingConfig:{includeThoughts:true}}});
+    for(const [protocol,mode] of [['openai','chat_completions'],['anthropic','messages']]) {
+      expect(build(protocol,mode,true)).toEqual(build(protocol,mode,false));
+    }
+  });
+  it('collects only summary entries from typed provider details and ignores protected blocks',()=>{
+    const events=[];
+    const collector=createCustomAgentCollector('openai','chat_completions',e=>events.push(e));
+    const details=[{type:'reasoning.encrypted',data:'opaque'},{type:'reasoning.summary',summary:'公开说明'}];
+    collector.event({choices:[{delta:{reasoning_details:details}}]});
+    collector.event({choices:[{message:{reasoning_details:details,content:'答复'},finish_reason:'stop'}]});
+    expect(events).toEqual([{_thinking:{text:'公开说明'}},{content:'答复'}]);
+  });
   it('streams public Responses summary parts once, even with identical terminal snapshots',async()=>{
     const events=[];
     const item={type:'reasoning',summary:[{type:'summary_text',text:'确认配色'},{type:'summary_text',text:'准备计划'}],encrypted_content:'not-for-display'};

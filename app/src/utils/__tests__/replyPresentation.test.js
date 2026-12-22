@@ -13,8 +13,9 @@ describe('reply presentation', () => {
     setExecutionStep(message, 'input', 'completed')
     setExecutionStep(message, 'textModel', 'running', 'model')
     setExecutionStep(message, 'analyze', 'running')
-    expect(taskExecutionRows(message, true)[2]).toMatchObject({ title:'思考过程', status:'running' })
+    expect(taskExecutionRows(message, true).map(row=>row.id)).toEqual(['input','textModel','analyze'])
     message.thinking = '模型摘要第一段\n\n' + '长文本'.repeat(200)
+    expect(taskExecutionRows(message, true)[2]).toMatchObject({ title:'思考过程', status:'running' })
     message.planSummary = '另一份计划说明'
     message.c = '回复正文'
     message.status = 'completed'
@@ -27,10 +28,28 @@ describe('reply presentation', () => {
     expect(restored.c).toBe('回复正文')
   })
 
-  it('labels the plan fallback, missing summaries and interruptions without duplicating legacy chat disclosures', () => {
+  it('never inserts a placeholder for an empty message or a plan, including historical and pending cards', () => {
+    const message = { studioCreationMode:'agent', agentTasks:true, executionSteps:[
+      {id:'input',status:'completed'},{id:'textModel',status:'completed'},
+      {id:'thinking',status:'unavailable',detail:'旧占位'},{id:'analyze',status:'completed'},
+    ], customApiTasks:[{id:'1',kind:'image',model:'fixture',status:'confirmation_required'}] }
+    for (const thinking of [null, undefined, '', ' \n ', 123]) {
+      for (const streaming of [true,false]) {
+        const current = {...message,thinking,planSummary:'七个独立目标'}
+        const rows = taskExecutionRows(current,streaming)
+        expect(hasThinkingStep(current)).toBe(false)
+        expect(rows.some(step=>step.id==='thinking')).toBe(false)
+        expect(rows.find(step=>step.id==='1:run').status).toBe('confirmation_required')
+        expect(JSON.stringify(rows)).not.toMatch(/七个独立目标|未提供|等待模型返回|旧占位/)
+      }
+    }
+    const withSummary = taskExecutionRows({...message,thinking:'确实返回的摘要'})
+    expect(withSummary.filter(step=>step.id==='thinking')).toHaveLength(1)
+    expect(withSummary[2].detail).toBe('确实返回的摘要')
+  })
+
+  it('preserves actual partial summaries and keeps legacy chat disclosures separate', () => {
     const message = { executionSteps:[{id:'textModel',status:'completed'}],status:'completed' }
-    expect(taskExecutionRows(message)[1].status).toBe('unavailable')
-    expect(taskExecutionRows({...message,planSummary:'七个独立目标'})[1]).toMatchObject({sourceLabel:'计划摘要',detail:'七个独立目标'})
     expect(taskExecutionRows({...message,thinking:'首段',status:'cancelled'})[1].status).toBe('cancelled')
     expect(hasThinkingStep({thinking:'旧消息'})).toBe(false)
     expect(taskExecutionRows({executionSteps:[{id:'audio',status:'completed'}]})).toHaveLength(1)

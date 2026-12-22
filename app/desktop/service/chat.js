@@ -300,7 +300,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             }
             const system={role:'system',content:systemText};
             attachmentAccount?.assertCurrent();
-            const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent,assertAttachmentAccount:attachmentAccount?.assertCurrent});
+            const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent,requestSummary:true,assertAttachmentAccount:attachmentAccount?.assertCurrent});
             attachmentAccount?.assertCurrent();
             const reply=completed(result);
             stage('textModel','completed',trace());

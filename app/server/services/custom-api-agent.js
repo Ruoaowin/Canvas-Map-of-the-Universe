@@ -27,7 +27,7 @@ function geminiParts(content) {
   });
 }
 
-export function buildCustomAgentRequest(config, apiKey, messages, { stream = true, tools = toolDefinitions, messagesMaxTokens = 8192 } = {}) {
+export function buildCustomAgentRequest(config, apiKey, messages, { stream = true, tools = toolDefinitions, messagesMaxTokens = 8192, requestSummary = false } = {}) {
   const model = config.agent.model;
   const url = joinCustomApiUrl(config.baseUrl, customApiEndpointPath(config, 'agent'), { model });
   const headers = { 'Content-Type': 'application/json' };
@@ -62,6 +62,13 @@ export function buildCustomAgentRequest(config, apiKey, messages, { stream = tru
       });
       body = { model, instructions: system, input, max_output_tokens: 8192, stream, tools: tools.map(tool => ({ type: 'function', ...tool, strict: false })) };
     } else body = { model, messages, max_tokens: 8192, stream, tools: tools.map(tool => ({ type: 'function', function: tool })) };
+  }
+  // Request only the provider's optional display summary. Do not change the
+  // reasoning budget/effort, or send Responses parameters to Chat Completions.
+  if (requestSummary && config.protocol === 'openai' && config.agent.endpointMode === 'responses') {
+    body.reasoning = { summary: 'auto' };
+  } else if (requestSummary && config.protocol === 'gemini' && config.agent.endpointMode === 'generate_content') {
+    body.generationConfig.thinkingConfig = { includeThoughts: true };
   }
   return { url: config.protocol === 'gemini' && stream ? url.replace(':generateContent', ':streamGenerateContent') + '?alt=sse' : url, headers, body };
 }
@@ -162,7 +169,14 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
         }
         if (Array.isArray(message.tool_calls)) calls.clear();
       } else emitText(text);
-      displaySummary(delta.reasoning_summary ?? delta.reasoning_content, 'chat', Boolean(message && !choice.delta));
+      const snapshot = Boolean(message && !choice.delta);
+      if (typeof delta.reasoning_summary === 'string') {
+        displaySummary(delta.reasoning_summary, 'chat', snapshot);
+      } else if (Array.isArray(delta.reasoning_details)) {
+        for (const part of delta.reasoning_details) {
+          if (part?.type === 'reasoning.summary') displaySummary(part.summary, `summary:${part.index ?? 0}`, snapshot);
+        }
+      }
       for (const item of delta.tool_calls || []) call(item.index ?? item.id ?? calls.size, { ...(item.id ? { id: item.id } : {}), ...(item.function?.name ? { name: item.function.name } : {}), arguments: item.function?.arguments || '' }, true);
     }
   }

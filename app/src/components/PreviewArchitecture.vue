@@ -18552,10 +18552,8 @@ function applyLalangStreamEvent(p, message) {
     updateCustomApiTask(message, p._customApiTask)
   }
   if (isDesktopStudio && p._agentBatch?.scope?.project === activeProjectId.value && p._agentBatch.batchProposalId) {
-    const { batchProposalId, scope, goal } = p._agentBatch
+    const { batchProposalId, scope } = p._agentBatch
     message.agentBatch = { batchProposalId, scope }
-    // Retain only the plan's public description, not its prompts or inputs.
-    if (typeof goal === 'string' && goal.trim()) message.planSummary = goal.trim().slice(0, 2000)
   }
   if (p._customApiRoute) message.customApiRoute = p._customApiRoute
   if (p._recharge || p.recharge) chatRechargeController.live(message, p._recharge || p.recharge)
