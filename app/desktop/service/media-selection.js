@@ -285,10 +285,12 @@ export function createMediaSelectionService({ store, models }) {
     if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== Number(found.plan.revision)) throw fail('确认卡版本已过期，请刷新后再确认', 'DESKTOP_PLAN_REVISION_CONFLICT');
     if (!found.plan.modelSnapshotId) return true;
     const snapshot = store.read('mediaModelSnapshot', found.plan.modelSnapshotId);
+    const liveOption=async(feature,option)=> (await models.generationOptions(feature)).find(row => optionId(row) === option)
+      || await models.configuredGenerationOption?.(option,feature);
     for (const [key,selected] of Object.entries(found.plan.modelSelection || {})) {
       if (key.startsWith('task:') || !selected) continue;
       const group = snapshot?.groups?.find(row => row.key === key),feature = group?.candidates?.[0]?.feature || found.tasks.find(t => group?.tasks?.includes(t.id))?.feature || found.tasks[0]?.feature || 'text-to-image';
-      const current = (await models.generationOptions(feature)).find(row => optionId(row) === selected.optionId);
+      const current = await liveOption(feature,selected.optionId);
       if (!current) throw fail('已选模型候选已失效，请刷新选择器后再确认', 'DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
       if ((current.billing?.price ?? null) !== (selected.billing?.price ?? null)) throw fail('模型价格已变化，请刷新后再确认', 'DESKTOP_PLAN_PRICE_CHANGED');
     }
@@ -296,7 +298,7 @@ export function createMediaSelectionService({ store, models }) {
       const selected = task.modelSelection || found.plan.modelSelection?.[`task:${task.id}`] || found.plan.modelSelection?.[Object.keys(found.plan.modelSelection||{}).find(key=>snapshot?.groups?.find(group=>group.key===key)?.tasks.includes(task.id))];
       if (!selected || !task.modelSelection) continue;
       const feature = task.feature || found.tasks[0]?.feature;
-      const current = (await models.generationOptions(feature)).find(row => optionId(row) === selected.optionId);
+      const current = await liveOption(feature,selected.optionId);
       if (!current) throw fail('任务已选模型候选已失效，请刷新选择器后再确认', 'DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
       if ((current.billing?.price ?? null) !== (selected.billing?.price ?? null)) throw fail('任务模型价格已变化，请刷新后再确认', 'DESKTOP_PLAN_PRICE_CHANGED');
       if (!compatible(current, task) || selectedId(task) !== selected.optionId) throw fail('任务选择与计划不一致，请刷新后再确认', 'DESKTOP_PLAN_MODEL_STALE');

@@ -502,6 +502,22 @@ export function createModelService({ store, credentials, getPlatformCatalog }) {
         ratios:outputs?.ratio?.values,resolutions:outputs?.resolution?.values}];
     });
   }
+  // A task may have frozen a model before the user changed routing. Routing
+  // controls new proposals; confirmation may still use that model when its
+  // connection is configured and the model itself supports the feature.
+  async function configuredGenerationOption(optionIdValue, feature) {
+    if (!FEATURES.includes(feature)) return null;
+    const id = text(optionIdValue, 250).replace(/^desktop:/, '');
+    if (String(optionIdValue).startsWith('platform:')) {
+      const cloud = await getPlatformCatalog();
+      const model = (cloud.models || []).find(item => item.id === id && platformSupports(item, feature, cloud.routes));
+      return model ? {value:optionIdValue,source:'platform',label:model.label || model.name || id,modelName:model.name || id,billing:{unit:'平台积分',price:null,display:'价格未知'},limits:{features:[feature]}} : null;
+    }
+    const match = modelRows().find(({model}) => model.id === id);
+    if (!match || !match.model.capabilities?.includes(feature)) return null;
+    const model = customCatalog(match.connection, match.model), outputs=model.capabilitySpec?.outputs;
+    return {value:`desktop:${id}`,source:'custom',label:model.label || model.name || id,modelName:model.model || id,provider:'已配置渠道',billing:{unit:'上游供应商计量单位（以实际账单为准）',price:null,display:'价格未知'},limits:{features:[...(model.desktopFeatures||model.capabilities||[])],ratios:outputs?.ratio?.values,resolutions:outputs?.resolution?.values,counts:outputs?.count?{min:outputs.count.min,max:outputs.count.max}:undefined}};
+  }
   async function catalog() {
     const cloud = await getPlatformCatalog();
     const custom = modelRows().filter(({ model }) => ADAPTERS[model.adapter]?.kind !== 'audio')
@@ -530,5 +546,5 @@ export function createModelService({ store, credentials, getPlatformCatalog }) {
     remove: id => change(() => scriptLibrary.remove(id)),
     import: document => change(() => scriptLibrary.importDocument(document)),
   };
-  return { settings, get, save, remove, saveChannel, removeChannel, exportChannels, importChannels, callScripts, saveRoute, select, generationOptions, agentCapabilities, fallbackFor, savedModel, catalog, functionRoutes, normalizedConnection, clearUnusedCredentials: () => change(clearUnusedCredentials) };
+  return { settings, get, save, remove, saveChannel, removeChannel, exportChannels, importChannels, callScripts, saveRoute, select, generationOptions, configuredGenerationOption, agentCapabilities, fallbackFor, savedModel, catalog, functionRoutes, normalizedConnection, clearUnusedCredentials: () => change(clearUnusedCredentials) };
 }

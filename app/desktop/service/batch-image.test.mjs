@@ -1055,6 +1055,16 @@ test('task-level model assignments stay pending-plan scoped, validate per task, 
   const restored=await service.update({planId:'mixed-plan',revision:1,snapshotId:snapshot.id,candidateRef:candidate.ref,groupKey:group.key});assert.equal(restored.assignments.a.label,'模型二');assert.equal(store.read('task','a').selection.modelId,'m2');assert.equal(store.read('task','b').selection.modelId,'m2');assert.equal(store.read('imageBatch','mixed-plan').modelSelection['task:a'],undefined);
 });
 
+test('confirmed task keeps a configured compatible model after it is removed from routing, but still rejects deleted or incompatible models',async t=>{
+  const base=process.env.BATCH_TEST_TMP||join(import.meta.dirname,'..','node_modules','.cache'),dir=await mkdtemp(join(base,'.frozen-route-')),store=openStore(dir);t.after(async()=>{try{store.close()}catch{};await rm(dir,{recursive:true,force:true})});
+  const selected={optionId:'desktop:nano',billing:{unit:'张',price:null},ref:'M1',snapshotId:'snap',label:'Nano'},task={id:'frozen-task',feature:'image-to-image',parameters:{ratio:'1:1',resolution:'1K',count:1},status:'confirmation_required',kind:'image',selection:{source:'custom',modelId:'nano'},modelSelection:selected};store.write('task',task.id,task);store.write('imageBatch','frozen-plan',{id:'frozen-plan',confirmed:false,revision:1,modelSelection:{'task:frozen-task':selected},modelSnapshotId:'snap',items:[{taskId:task.id}],scope:{project:'p',session:'s',thread:''}});store.write('mediaModelSnapshot','snap',{id:'snap',groups:[]});
+  let configured={value:'desktop:nano',source:'custom',billing:{price:null},limits:{ratios:['1:1'],resolutions:['1K'],counts:{min:1,max:4}}};
+  const models={async generationOptions(){return[];},async configuredGenerationOption(){return configured;}};const service=createMediaSelectionService({store,models});
+  assert.equal(await service.validateForConfirm('frozen-plan',1),true);
+  configured=null;await assert.rejects(()=>service.validateForConfirm('frozen-plan',1),e=>e.code==='DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
+  configured={value:'desktop:nano',source:'custom',billing:{price:null},limits:{ratios:['16:9'],resolutions:['1K'],counts:{min:1,max:4}}};await assert.rejects(()=>service.validateForConfirm('frozen-plan',1),e=>e.code==='DESKTOP_PLAN_MODEL_STALE');
+});
+
 test('runtime channel and model concurrency caps admit only available resources before global capacity is exhausted',async t=>{
   const files=(await makeFiles()).slice(0,2),plan={goal:'分层限流',tasks:Array.from({length:6},(_,i)=>({id:`limit_${i+1}`,tool:'generate_image',title:`限流项 ${i+1}`,prompt:`处理素材 ${i+1}`,references:[i%2+1],count:1}))};
   const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),pause:row=>row.sequence<=2?120:0});const fixture=await serviceFixture(t,{mock,assets:files});
