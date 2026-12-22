@@ -2,7 +2,7 @@
   "name": "walangx-studio",
   "productName": "Walangx Studio",
   "author": "Walangx Studio",
-  "version": "2.1.187",
+  "version": "2.1.188",
   "private": true,
   "type": "module",
   "main": "main.mjs",

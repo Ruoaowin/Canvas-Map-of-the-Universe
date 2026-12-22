@@ -222,16 +222,24 @@
 }
 /* Embedded bars inherit the world transform. Their original 1× geometry is
    the reference for a larger floor; 1× preference leaves legacy sizing intact. */
-:where(.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card) :is(.canvas-node-bar--embedded, .workflow-prompt-actions) {
+:where(.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card) :is(.canvas-node-bar--embedded) {
   zoom: max(1, calc(var(--canvas-control-minimum) / var(--canvas-scale, 1)));
 }
-/* Workflow generation has its own bottom strip rather than CanvasNodeBar.
-   Let it grow out from the bottom center instead of shrinking its hit targets. */
+/* Keep the generation strip inside its prompt card. It must never grow past
+   the card and cover neighbouring nodes; the model label shrinks first. */
 .infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions {
-  left: 50%; right: auto; width: max-content;
-  max-width: calc(var(--canvas-control-room) / max(var(--canvas-scale, 1), var(--canvas-control-minimum)));
-  min-width: min(max(0px, calc(var(--prompt-card-w) - 64px)), calc(var(--canvas-control-room) / max(var(--canvas-scale, 1), var(--canvas-control-minimum))));
-  transform: translateX(-50%);
+  left: 10px; right: 10px; width: auto; max-width: calc(100% - 20px);
+  min-width: 0; transform: none; zoom: 1; gap: 6px; justify-content: stretch;
+}
+.infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions button {
+  min-height: 36px; height: 36px; padding: 5px 10px; font-size: 12px; gap: 5px;
+}
+.infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions .workflow-settings {
+  flex: 1 1 0; min-width: 0; overflow: hidden;
+}
+.infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions .workflow-primary { padding-inline: 11px; }
+.infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions .workflow-primary svg {
+  display: none;
 }
 :where(.infinite-cv) .ctp-form .canvas-node-bar--embedded {
   zoom: var(--canvas-control-minimum, 1);
