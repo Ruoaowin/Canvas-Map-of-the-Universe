@@ -15,7 +15,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { accessSync, constants, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -247,9 +247,14 @@ if (!options['skip-build'] && !options['dry-run']) {
 
   if (!options['no-push']) {
     const notesFile = options.notes ? resolve(options.notes) : join(workspace, '版本发布说明.md')
-    const notesArgs = existsSync(notesFile)
-      ? ['--notes-file', notesFile]
-      : ['--notes', `浪浪创意工作台 ${nextVersion}。变更见 https://github.com/${repoSlug}/compare/v${previousVersion}...${tag}`]
+    let notesArgs
+    if (existsSync(notesFile)) notesArgs = ['--notes-file', notesFile]
+    else {
+      const { desktopUpdateHistory } = await import(pathToFileURL(join(workspace,'app','src','data','desktopUpdateHistory.js')).href+'?release='+Date.now())
+      const currentNotes = desktopUpdateHistory.find(row => row.version === nextVersion)
+      if (!currentNotes?.title || !currentNotes?.summary) fail(`缺少 v${nextVersion} 的真实更新记录，不能使用默认占位公告发布`)
+      notesArgs = ['--notes', `# 浪浪创意工作台 v${nextVersion}\n\n## ${currentNotes.title}\n\n${currentNotes.summary}\n`]
+    }
     git(['tag', '-a', tag, '-m', `Walangx Studio ${nextVersion}`], mirror)
     push(`refs/tags/${tag}`)
     const existing = spawnSync(process.env.GH_BIN || 'gh', ['release', 'view', tag, '--repo', repoSlug], { stdio: 'ignore', windowsHide: true })

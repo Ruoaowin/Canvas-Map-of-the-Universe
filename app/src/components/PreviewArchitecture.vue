@@ -325,6 +325,7 @@
           :supplement-via-panel="homeClarificationHasSupplement"
           @new-conversation="selectStudioCreationThread('')"
           @open-conversation="selectStudioCreationThread"
+          @delete-conversation="deleteStudioCreationThread"
           @reuse-chat-image="reuseChatMessageImage($event, 'home')"
           @toggle-agent-materials="homeMaterialsOpen = !homeMaterialsOpen"
           @open-agent-materials="homeMaterialsOpen = true"
@@ -13445,6 +13446,22 @@ function selectStudioCreationThread(id) {
   if (id && !studioCreationThreads.value.has(id)) return
   studioCreationThreadId.value = id
   if (!id) nextTick(() => studioCreationHome.value?.focusPrompt())
+}
+async function deleteStudioCreationThread(id) {
+  if (chatBusy.value || projectBusy.value || studioCreationHome.value?.busy) return
+  const thread = studioCreationThreads.value.get(id)
+  if (!thread?.messages.length) return
+  const previous = chatMsgs.value.slice(), previousThread = studioCreationThreadId.value, removed = new Set(thread.messages)
+  chatMsgs.value = chatMsgs.value.filter(message => !removed.has(message))
+  if (previousThread === id) studioCreationThreadId.value = ''
+  try {
+    if (await persistChatMessages() === false) throw new Error('保存失败')
+    window.$toast?.('已删除这条创作记录。', 'success', 2400)
+  } catch {
+    chatMsgs.value = previous
+    studioCreationThreadId.value = previousThread
+    window.$toast?.('删除创作记录失败，已恢复原记录。', 'error', 3600)
+  }
 }
 watch(activeProjectId, () => { studioCreationThreadId.value = '' })
 const studioCreationReplies = computed(() => {

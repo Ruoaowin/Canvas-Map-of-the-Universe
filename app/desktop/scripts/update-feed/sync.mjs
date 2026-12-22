@@ -138,6 +138,15 @@ export async function synchronize(root, request = fetch) {
       check(prev.sha256 === sha256 && prev.size === size, 'An existing release changed its bytes')
       const file = join(current, fileName)
       check((await lstat(file)).size === size && await fileDigest(file) === sha256, 'Cached package did not verify')
+      const next = JSON.stringify(manifest)+'\n', previous = existing.trimEnd()+'\n'
+      if (previous !== next) {
+        const metadata = join(current, `.latest-${randomUUID()}.tmp`)
+        try {
+          await writeFile(metadata, next, { flag:'wx', mode:0o644 })
+          await rename(metadata, join(current, 'latest.json'))
+        } finally { await unlink(metadata).catch(() => {}) }
+        return { version, sha256, changed: true, metadata: true }
+      }
       return { version, sha256, changed: false }
     }
   }

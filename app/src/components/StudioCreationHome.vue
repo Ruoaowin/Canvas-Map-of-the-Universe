@@ -472,11 +472,21 @@
       </div>
     </div>
 
-    <section v-if="conversationHistory.length" ref="historyPanel" :id="historyId" class="ch-history" popover="auto" aria-label="创作记录">
+    <section v-if="conversationHistory.length" ref="historyPanel" :id="historyId" class="ch-history" popover="auto" aria-label="创作记录" @toggle="pendingDeleteConversation = ''">
       <h2>创作记录</h2>
-      <button v-for="item in conversationHistory" :key="item.id" type="button" :aria-current="item.id === conversationId ? 'true' : undefined" :disabled="busy || conversationBusy" :title="item.title" @click="openConversation(item.id)">
-        <span>{{ item.title }}</span><svg v-if="item.id === conversationId" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10 3 3 7-7" /></svg>
-      </button>
+      <div v-for="item in conversationHistory" :key="item.id" class="ch-history-row" :class="{ 'is-confirming': pendingDeleteConversation === item.id }">
+        <button type="button" class="ch-history-pick" :aria-current="item.id === conversationId ? 'true' : undefined" :disabled="busy || conversationBusy" :title="item.title" @click="chooseCreationHistory(item.id)">
+          <span>{{ item.title }}</span><svg v-if="item.id === conversationId" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10 3 3 7-7" /></svg>
+        </button>
+        <button type="button" class="ch-history-delete" :aria-label="`删除创作记录：${item.title}`" title="删除这条创作记录" aria-haspopup="dialog" :aria-expanded="pendingDeleteConversation === item.id" :disabled="busy || conversationBusy" @click.stop="requestDeleteConversation(item.id)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 6h11M8 3.8h4M6 6l.7 10h6.6L14 6M8.5 8.8v4.5m3-4.5v4.5" /></svg>
+        </button>
+        <div v-if="pendingDeleteConversation === item.id" class="ch-history-delete-confirm" role="dialog" aria-label="确认删除这条创作记录" @click.stop>
+          <span>删除这条创作记录？</span>
+          <button type="button" class="ch-history-delete-cancel" @click="pendingDeleteConversation = ''">取消</button>
+          <button type="button" class="ch-history-delete-confirm-yes" @click="confirmDeleteConversation(item.id)">删除</button>
+        </div>
+      </div>
     </section>
 
     <input
@@ -636,7 +646,7 @@ const props = defineProps({
   bootPhase: { type: String, default: 'done' },
   historyPrompts: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image', 'toggle-agent-materials', 'open-agent-materials'])
+const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'delete-conversation', 'reuse-chat-image', 'toggle-agent-materials', 'open-agent-materials'])
 
 const historyId = `studio-history-${useId()}`
 const historyPanel = ref(null)
@@ -672,6 +682,10 @@ function openConversation(id) {
   emit('open-conversation', id)
   historyPanel.value?.hidePopover()
 }
+const pendingDeleteConversation = ref('')
+function chooseCreationHistory(id) { pendingDeleteConversation.value = ''; openConversation(id) }
+function requestDeleteConversation(id) { pendingDeleteConversation.value = pendingDeleteConversation.value === id ? '' : id }
+function confirmDeleteConversation(id) { pendingDeleteConversation.value = ''; emit('delete-conversation', id) }
 
 const MODES = Object.freeze([
   {
@@ -2907,6 +2921,19 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 }
 .ch-history button:hover:not(:disabled) { background: var(--ch-chip-hover); }
 .ch-history button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-history-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 8px; }
+.ch-history-row.is-confirming { background: var(--ch-chip-hover); }
+.ch-history-row.is-confirming .ch-history-pick, .ch-history-row.is-confirming .ch-history-delete { visibility: hidden; }
+.ch-history .ch-history-pick { flex: 1; width: auto; min-width: 0; }
+.ch-history .ch-history-delete { flex: none; width: 30px; min-height: 30px; margin: 0 3px; padding: 0; display: grid; place-items: center; border-radius: 8px; color: var(--ch-muted); opacity: .78; }
+.ch-history .ch-history-delete svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ch-history .ch-history-delete:hover:not(:disabled), .ch-history .ch-history-delete[aria-expanded="true"] { opacity: 1; color: var(--ch-danger); background: color-mix(in srgb, var(--ch-danger) 14%, transparent); }
+.ch-history-delete-confirm { position: absolute; z-index: 2; inset: 0; display: flex; align-items: center; justify-content: flex-end; gap: 5px; padding: 4px 6px 4px 10px; border-radius: 8px; background: var(--ch-chip-hover); font-size: 12px; white-space: nowrap; }
+.ch-history-delete-confirm > span { margin-right: auto; }
+.ch-history .ch-history-delete-confirm button { width: auto; min-height: 26px; padding: 3px 8px; font-size: 12px; font-weight: 600; }
+.ch-history .ch-history-delete-cancel { background: transparent; }
+.ch-history .ch-history-delete-confirm-yes { background: #b64250; color: #fff; }
+.ch-history .ch-history-delete-confirm-yes:hover { background: #99313e; }
 @media (max-width: 760px) {
   .is-conversation .ch-scroll { padding-inline: calc(var(--ch-dock) + 6px) 12px; padding-block-end: 12px; }
   .is-conversation .ch-stage { gap: 12px; }
