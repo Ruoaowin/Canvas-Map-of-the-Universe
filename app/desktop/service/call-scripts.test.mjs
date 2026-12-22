@@ -390,6 +390,41 @@ test('read_images is opt-in, rebinds by scope, and can combine prior outputs wit
   assert.equal(calls.filter(c=>c.url.startsWith('/v1/images/')).length,1);
 });
 
+test('desktop streams public summaries across tool rounds, never audit messages or duplicate snapshots',async t=>{
+  let round=0;
+  const {service,request,saveModels,calls}=await setup(t,res=>{
+    const review=calls.at(-1).body.messages[0].content.startsWith('[EXECUTION_FACT_AUDIT]');
+    if (!review) round++;
+    const summary=review?'审核专用标记':round===1?'查看可用工具':'整理回答';
+    const message={reasoning_summary:summary,content:review?'{"verdict":"accept"}':round===1?'':'最终答复'};
+    if (round===1&&!review) message.tool_calls=[{id:'fixture-read',type:'function',function:{name:'read_tools',arguments:'{}'}}];
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    for (const choice of [{delta:{reasoning_summary:summary}},{message,finish_reason:message.tool_calls?'tool_calls':'stop'}]) {
+      res.write('data: '+JSON.stringify({choices:[choice]})+'\n\n');
+    }
+    res.end('data: [DONE]\n\n');return true;
+  },{...platform,captureAttachmentAccount:async()=>({account:'test',assertCurrent(){}})});
+  await saveModels([{id:'text',model:'text',adapter:'chat_completions',capabilities:['agent'],tools:true}]);
+  const {project}=await request('/api/canvas/projects',{name:'摘要测试'});
+  const scope={project:project.id,owner:'desktop',thread:'demo',session:'demo',account:'test'};
+  const message={id:'query',role:'user',ownerUserId:'desktop',c:'查看工具',studioCreationThreadId:'demo',agentImageScope:scope,agentImageTask:{id:'query',keys:[]}};
+  await request(`/api/desktop/projects/${project.id}/chat`,{messages:[message],sessionId:'canvas'},'PUT');
+  const body={sessionId:'demo',messages:[{role:'user',content:'查看工具'}],turnContext:{projectId:project.id,taskAttachments:{projectId:project.id,messageId:'query',thread:'demo'}}};
+  const reply=await fetch(service.origin+'/api/chat',{method:'POST',headers:{'x-walangx-desktop-session':token,'content-type':'application/json'},body:JSON.stringify(body)});
+  const raw=await reply.text();
+  const events=raw.split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6)));
+  assert.equal(events.map(e=>e._thinking?.text).join(''),'查看可用工具\n\n整理回答',raw);
+  assert.equal(events.map(e=>e.content).join(''),'最终答复');
+  assert.equal(events.filter(e=>e._toolTrace).length,1);
+  assert.doesNotMatch(raw,/审核专用标记/);
+  assert.equal(calls.length,3);
+  assert.doesNotMatch(JSON.stringify(calls[1].body.messages.slice(1)),/查看可用工具/);
+  round=0;
+  const json=await request('/api/chat',{...body,stream:false});
+  assert.equal(json.thinking,'查看可用工具\n\n整理回答');
+  assert.equal(json.content,'最终答复');
+});
+
 test('home chat: natural reply after five library originals reaches the model and prepares seven targets without executing',async t=>{
   const question='看到了！这 5 张原图目前能确认 7 个款色。第 8 款是哪件？如果在这几张图里，告诉我第几张、哪个位置；如果没拍到，补一张原图就行。';
   const sources=[1,1,2,3,3,4,5];

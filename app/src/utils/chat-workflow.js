@@ -82,8 +82,35 @@ function taskRows(task, key) {
   ]
 }
 
-export function taskExecutionRows(message) {
+// The thinking disclosure is a view of this message, never another tool call.
+// Keep long summaries out of setExecutionStep's 400-character status field.
+export function hasThinkingStep(message) {
+  return message?.studioCreationMode === 'agent' || (Array.isArray(message?.executionSteps) &&
+    message.executionSteps.some(step => step.id === 'textModel' || step.id === 'analyze'))
+}
+
+function insertThinkingStep(steps, message, streaming) {
+  if (!hasThinkingStep(message)) return
+  const summary = typeof message.thinking === 'string' ? message.thinking.trim() : ''
+  const plan = typeof message.planSummary === 'string' ? message.planSummary.trim() : ''
+  const model = steps.findIndex(step => step.id === 'textModel')
+  const analyze = steps.findIndex(step => step.id === 'analyze')
+  if (model < 0 && analyze < 0 && !summary && !plan) return
+  const pending = streaming && !message.c && !plan
+  const ended = ['cancelled', 'interrupted', 'error', 'failed'].includes(message.status)
+  if (!summary && !plan && ended) return
+  const status = ended ? (message.status === 'cancelled' ? 'cancelled' : 'interrupted')
+    : pending ? 'running' : (summary || plan) ? 'completed' : 'unavailable'
+  const detail = summary || plan || (pending ? '等待模型返回公开摘要…' : '当前模型未返回可展示的思考摘要。')
+  steps.splice(model >= 0 ? model + 1 : Math.max(0, analyze), 0, {
+    id: 'thinking', title: '思考过程', status, detail,
+    sourceLabel: summary ? '模型摘要' : plan ? '计划摘要' : '',
+  })
+}
+
+export function taskExecutionRows(message, streaming = false) {
   const steps = (Array.isArray(message?.executionSteps) ? message.executionSteps : []).slice(0, 12)
+  insertThinkingStep(steps, message, streaming)
   const tasks = Array.isArray(message?.customApiTasks) ? message.customApiTasks : []
   const activeTasks = tasks.filter(task => task && states.has(task.status))
   if (activeTasks.length) {

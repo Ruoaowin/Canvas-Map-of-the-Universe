@@ -12,25 +12,46 @@ const analysisReceipt=(job,shardId='',includeSummary=false)=>({...job,shards:job
 
 // Bind tool arguments to verified asset-library records. Generated results and
 // task receipts become reusable context on later turns through the same index.
-export function sourceBook(body, references, { tasks, assets, store, scopedImages }) {
+export function sourceBook(body, references, { tasks, assets, store, scopedImages, collection }) {
   check(references.length <= 8, '一次最多使用 8 张附件图片。');
   const context = body.turnContext || {};
-  const labelCounts={current:0,history:0,other:0};
-  const entries = references.map(input => {
-    const group=input.origin==='current'?'current':input.origin==='history'?'history':scopedImages?.continued?'history':'other';
-    const title=group==='current'?'本轮新增素材':group==='history'?'历史上下文素材':'本次附件';
-    return {input,origin:group,label:`${title} ${++labelCounts[group]}`,attached:true,usable:true};
+  const overflow = scopedImages?.overflow || [];
+  check(references.length + overflow.length <= AGENT_IMAGE_LIMIT, `当前对话最多使用 ${AGENT_IMAGE_LIMIT} 张素材。`);
+  const labelCounts = { current:0, history:0 };
+  // Slot numbers never change during a turn. Origin and transport are independent:
+  // a new attachment may be in the catalogue without being sent to vision yet.
+  const entries = [...references, ...overflow].map((input, index) => {
+    const attached = index < references.length;
+    const origin = input.origin === 'history' || (input.origin !== 'current' && scopedImages?.continued) ? 'history' : 'current';
+    const title = origin === 'history' ? '历史上下文素材' : input.origin === 'current' ? '本轮新增素材' : '本次附件';
+    return {input, origin, label:`${title} ${++labelCounts[origin]}`, attached, usable:true};
   });
-  for (const input of list(scopedImages?.overflow,AGENT_IMAGE_LIMIT)) entries.push({input,origin:'history',label:`历史可检索素材 ${++labelCounts.history}`,attached:false,usable:true});
+  const numbers = new Map(entries.map((entry,i) => [entry.input.assetId, i+1]));
+  const removed = new Set();
+  function syncCollection(snapshot) {
+    if (!Array.isArray(snapshot?.entries)) return;
+    removed.clear();
+    // Re-adding a removed member creates a new active slot in the durable collection.
+    for (const row of snapshot.entries) if (row.active === false) removed.add(row.assetId);
+    for (const row of snapshot.entries) if (row.active) removed.delete(row.assetId);
+    for (const entry of entries) entry.usable = !removed.has(entry.input.assetId);
+  }
+  syncCollection(collection);
+  const numberFor = assetId => removed.has(assetId) ? undefined : numbers.get(assetId);
+  // Project only public metadata, at read time. Never serialize the private input or task.
+  const sources = () => entries.map(({label,origin,attached,usable},index) => ({
+    number:index+1, label, origin, attached, usable, ...(!usable ? {removed:true} : {}),
+  }));
   const results = [];
   function include(assetId, label, task) {
-    if (!validId(assetId)) return;
-    const match = entries.findIndex(e => e.input?.assetId === assetId);
-    if (match >= 0) return match + 1;
+    if (!validId(assetId) || removed.has(assetId)) return;
+    if (numbers.has(assetId)) return numbers.get(assetId);
     if (entries.length >= AGENT_IMAGE_LIMIT) return;
     const asset = assets.get(assetId);
     if (!asset?.mime?.startsWith('image/') || asset.mime==='image/svg+xml') return;
-    return entries.push({input:{assetId, ...(scopedImages ? {expectedOriginalSha256:asset.sha256} : {})},label,task,attached:false,usable:true});
+    const number = entries.push({input:{assetId, ...(scopedImages ? {expectedOriginalSha256:asset.sha256} : {})},label,task,origin:'history',attached:false,usable:true});
+    numbers.set(assetId, number);
+    return number;
   }
   if (body.assistantContext?.canvasWorkflow === true) {
     for (const [i, id] of list(context.selection,8).entries()) include(id, `画布选图 ${i+1}`);
@@ -80,9 +101,9 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
           const number = include(output.id, `任务「${clip(item.title || item.product || item.planId,60)}」的结果 ${i+1}`, task);
           if (number) outputs.push({number, assetId:output.id,...(output.provenance?{creativeTargetId:output.provenance.creativeTargetId,revision:output.provenance.revision,parentOutputIds:output.provenance.parentOutputIds,originalRefIds:output.provenance.originalRefIds}:{})});
         }
-        const referenceNumbers = [...new Set((item.bindings || []).map(binding => entries.findIndex(entry => entry.input?.assetId === binding.assetId) + 1).filter(Boolean))];
         items.push({id:item.planId || item.targetKey, taskId:item.taskId, title:clip(item.title || item.product,120), ...(item.description ? {description:clip(item.description,300)} : {}), tool:item.tool || 'generate_image', model:task?.model || '', modelId:task?.modelId || '', prompt:clip(item.prompt,500), count:item.count || 1,
-          references:referenceNumbers, dependsOn:item.dependsOn || [], status:task?.status || 'missing', outputs, ...(task?.error?.message ? {error:clip(task.error.message,240)} : {})});
+          get references() { return [...new Set((item.bindings || []).map(binding => numberFor(binding.assetId)).filter(Boolean))]; },
+          dependsOn:item.dependsOn || [], status:task?.status || 'missing', outputs, ...(task?.error?.message ? {error:clip(task.error.message,240)} : {})});
       }
       const plan = {type:'plan', batchId:batch.id, revision:Number(batch.revision)||0, modelSnapshotId:batch.modelSnapshotId||'', modelSelection:batch.modelSelection||{}, goal:clip(batch.goal,500), confirmed:batch.confirmed === true, totalItems:(batch.items||[]).length, items, itemsTruncated:(batch.items||[]).length>items.length, ...((batch.items||[]).length>items.length ? {itemsNote:`仅展示前 ${items.length} 项摘要，其余 ${(batch.items||[]).length-items.length} 项仍保留在计划与真实回执中`} : {})};
       results.push(plan);
@@ -94,29 +115,47 @@ export function sourceBook(body, references, { tasks, assets, store, scopedImage
   const selection = body.assistantContext?.canvasWorkflow ? list(context.nodes,32).filter(Boolean).map(n=>({
     kind:clip(n.kind,30), title:clip(n.title,80), text:clip(n.text,600), state:clip(n.state,30),
   })) : [];
-  const input = entries.map((e,i)=>({number:i+1, label:e.label}));
-  const picked = (numbers, max=8) => {
+  const picked = (numbers, max=8, allowRemoved=false) => {
     check(Array.isArray(numbers) && numbers.length<=max && new Set(numbers).size===numbers.length && numbers.every(n=>Number.isInteger(n) && n>0 && n<=entries.length), '请只选择工具目录中存在的图片编号，不能重复。');
-    return numbers.map(n=>entries[n-1]);
+    const chosen = numbers.map(n=>entries[n-1]);
+    check(allowRemoved || chosen.every(entry=>entry.usable), '所选素材已移除，请选用有效素材或先恢复引用。');
+    return chosen;
   };
   const recentTasks = results.filter(row => row.type === 'task').slice(-6);
-  const stateSummary = latestPlan || recentTasks.length ? {
+  const stateSummary = () => (latestPlan || recentTasks.length) ? {
     ...(recentTasks.length ? {recentTasks} : {}),
     ...(latestPlan ? {latestPlan:{batchId:latestPlan.batchId,revision:latestPlan.revision,modelSnapshotId:latestPlan.modelSnapshotId,modelSelection:latestPlan.modelSelection,goal:latestPlan.goal,confirmed:latestPlan.confirmed,items:latestPlan.items.map(item=>({...item,prompt:clip(item.prompt,220)}))}} : {}),
   } : null;
-  const lineage=(numbers=[],targetId='')=>{
-    const rows=[];
-    const describe=(id,sourceNumber=null)=>{const record=assets.get(id),provenance=record?.provenance,current=provenance&&store.list?.('creativeTarget')?.find(target=>target.id===provenance.creativeTargetId)?.currentOutputId;
-      const originals=(provenance?.originalReferences||provenance?.originalRefIds?.map(assetId=>({assetId,role:'reference'}))||[]).map((original,index)=>{const number=include(original.assetId,`成图${sourceNumber?` ${sourceNumber}`:''} 的原始参考 ${index+1}（${original.role||'reference'}）`);return{...original,number:number||null,usable:Boolean(number)};});
-      return{...(sourceNumber!==null?{sourceNumber}:{}),assetId:id,exists:Boolean(record),...(provenance?{creativeTargetId:provenance.creativeTargetId,revision:provenance.revision,parentOutputIds:provenance.parentOutputIds,originalRefIds:provenance.originalRefIds,originalReferences:originals,sourceTaskId:provenance.sourceTaskId,sourceBatchId:provenance.sourceBatchId,current:current===id}:{lineage:'暂无数据'})};
-    };
-    for(const [index,entry] of picked(numbers).entries())rows.push(describe(entry.input.assetId,numbers[index]));
-    if(targetId){const target=store.list?.('creativeTarget')?.find(row=>row.id===targetId);if(target){const originals=(target.originalRefIds||[]).map((id,index)=>{const number=include(id,`创作目标原始参考 ${index+1}`);return{assetId:id,number:number||null,usable:Boolean(number)};});return{target:{targetId:target.id,currentOutputId:target.currentOutputId,originalRefIds:target.originalRefIds,originalReferences:originals,versions:target.versions},assets:rows,sources:entries.map((entry,index)=>({number:index+1,label:entry.label,usable:entry.usable!==false}))};}}
-    return{assets:rows,sources:entries.map((entry,index)=>({number:index+1,label:entry.label,usable:entry.usable!==false}))};
-  };
-  return {input, picked, results, selection, earlier, taskContext:scopedImages?.taskContext || null, stateSummary, lineage, adopt:typeof tasks.adoptOutput==='function'?(targetId,outputId)=>tasks.adoptOutput(targetId,outputId):null,
+  const getTarget = id => tasks.getCreativeTarget ? tasks.getCreativeTarget(id) : store.list?.('creativeTarget')?.find(row=>row.id===id);
+  function restoreOriginals(record, label) {
+    const originals = record.originalReferences?.length ? record.originalReferences : (record.originalRefIds || []).map(assetId=>({assetId}));
+    return originals.map(({assetId, role='reference'}, index) => {
+      const number = include(assetId, `${label} 的原始参考 ${index+1}（${role}）`);
+      return {assetId, role, number:number ?? null, usable:Boolean(number)};
+    });
+  }
+  function lineage(requested=[], targetId='') {
+    const rows = picked(requested).map((entry, index) => {
+      const assetId = entry.input.assetId, sourceNumber = requested[index];
+      const record = assets.get(assetId), provenance = record?.provenance;
+      if (!provenance) return {sourceNumber, assetId, exists:Boolean(record), lineage:'暂无数据'};
+      const {creativeTargetId, revision, parentOutputIds, originalRefIds, sourceTaskId, sourceBatchId} = provenance;
+      return {sourceNumber, assetId, exists:true, creativeTargetId, revision, parentOutputIds, originalRefIds,
+        originalReferences:restoreOriginals(provenance, `成图 ${sourceNumber}`), sourceTaskId, sourceBatchId,
+        current:getTarget(creativeTargetId)?.currentOutputId === assetId};
+    });
+    const target = targetId && getTarget(targetId);
+    if (!target) return {assets:rows, sources:sources()};
+    const {currentOutputId, originalRefIds, versions} = target;
+    const originalReferences = restoreOriginals(target, '创作目标');
+    return {target:{targetId, currentOutputId, originalRefIds, originalReferences, versions}, assets:rows, sources:sources()};
+  }
+  return {
+    get input(){return sources();}, picked, syncCollection, numberFor, results, selection, earlier,
+    taskContext:scopedImages?.taskContext || null, get stateSummary(){return stateSummary();}, lineage,
+    adopt:typeof tasks.adoptOutput==='function'?(targetId,outputId)=>tasks.adoptOutput(targetId,outputId):null,
     scoped:!!scopedImages, continued:scopedImages?.continued === true, attachedCount:references.length,
-    hasUnseen:entries.some(entry=>!entry.attached)};
+    get hasUnseen(){return entries.some(entry=>entry.usable&&!entry.attached);}};
 }
 
 const title = {type:'string'};
@@ -161,7 +200,7 @@ export function availableTools({canvas, capabilities, book, vision, organize, ba
   if(material?.catalog&&material.collectionId){tools.push(listAssets,searchAssets,manageAssets);}
   if(material?.analysis&&material.collectionId){tools.push(inspectAssets,getAssetAnalysis,retryAssetAnalysis,listAssetAnalysis);}
   if(material?.documents?.length&&material.reader){tools.push(listDocuments,readDocument);}
-  if (book.attachedCount || book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
+  if (book.attachedCount || book.hasUnseen || book.selection.length || book.results.length || book.earlier.length) tools.push(readContext);
   if (vision && book.hasUnseen) tools.push(readImages);
   if(book.results.length||book.lineage) tools.push(getArtifactLineage);
   if(book.results.length&&typeof book.adopt==='function') tools.push(adoptArtifactVersion);
@@ -182,7 +221,7 @@ export function agentGuide({tools,native,book,capabilities,organize,hasMask,sele
     '普通问答直接回复。需要生成时先准备可编辑的待确认方案；用户确认前不提交、不扣费。不得自选收费模型、执行脚本、自动确认或声称已完成没有回执的动作。一次读取可以调用多个只读工具；写入工具不能与读取混合。可并行准备最多四个独立单项任务；多个目标、混合工具或依赖关系应形成一份任务计划。',
     selection && '需要说明当前默认或实际模型、查看候选限制与计费信息，或按用户要求切换待确认计划的模型时，使用 list_media_models 与 choose_media_model；它们只读或仅修改待确认选择，不创建任务、不构成生成授权。回复模型名称以回执为准，价格未知时明确说价格未知。',
     awareness && '需要核实模型输入输出限制、条件参数是否冲突或估算费用时，使用 get_model_capabilities、check_task_compatibility 与 estimate_task_cost。它们是只读查询；未知项不得当成支持或无限制，费用未知不得说成免费；推荐模型前先按实际任务检查能力。',
-    material && '当前会话有已持久化的素材集合。需要查找较早素材、核对有效/已移除或分页查看大量素材时使用 list_assets 与 search_assets，以返回的稳定 refId 交流；这些目录读取不同于 read_images 的视觉细读，不把未读取的素材说成已经看清。',
+    material && '用 list_assets 与 search_assets 查询持久素材集合。refId 用于集合管理；读取图片及规划只用本轮目录的 sourceNumber，不要把集合槽位 displayNumber 当作来源编号。目录查询不代表看过原图。',
     material?.analysis && '需要批量视觉理解时用 inspect_assets 启动后台分片作业，再用 get_asset_analysis 读取真实进度与指定分片结果；没有 completed 的分片不可声称已看懂。retry_asset_analysis 可能再次计费，仅在明确必要时调用。',
     material?.documents?.length && '本轮文档仅按真实本地路径登记。先用 list_documents 核对可读文件，再用 read_document 按偏移和下一偏移分页读取；不要声称已经读完整本文档，文件移动或变化会由读取工具明确报错。',
     tools.includes(plan) && '画布允许混合节点图（最多 56 节点、24 项出图）。先用 image_input 绑定来源，再用 image_prompt 编写实际提示词并连接 image_output；文字说明用 info。自由决定节点数和结构。',
@@ -190,7 +229,7 @@ export function agentGuide({tools,native,book,capabilities,organize,hasMask,sele
     hasMask && '本轮含用户选区，编辑时第一来源必须是选区底图。',
     tools.includes(mediaTasksTool) && '需要多个独立媒体结果、不同工具的任务或有前后依赖时，使用 plan_media_tasks 提交一份完整计划；由你决定每项 tool、title、prompt、references、count 和 dependsOn。工具只创建待确认计划，实际并发、排队和依赖唤醒由执行器保证，不需要你控制线程或队列。若工具返回可修复错误，结合错误信息修正参数后有限次重试，不要重复提交同一计划来试探。',
     tools.includes(batchTransformTool) && '当多个已核验素材分别进行同一种重复处理时，可用 plan_batch_transform 以一份模板自动展开独立目标，无需手写大量重复 JSON；映射目标默认绑定自身素材，还可附公共参考或按编号覆盖参数。复杂多对一、多对多或跨目标依赖继续使用 plan_media_tasks。不要为超出单份容量而悄悄截断目标。',
-    book.attachedCount > 0 && '来源目录中的当前与历史素材已通过资产库核验，视觉输入随本轮消息提供。请根据实际可见内容与用户意图决定沿用、忽略或引用哪些编号；只有原图确实缺失或看不清时才说明，不要要求重传已提供且可读的原图。',
+    book.attachedCount > 0 && '来源目录中 origin=current 是本轮新增（含未直接送入视觉的部分），history 是历史素材。attached 仅表示随本轮直接送入视觉；需要看清其他可用图片时按编号读取。不要要求重传已提供且可读的原图。',
     book.taskContext && book.attachedCount > 0 && `同一对话的背景与本轮原话，仅用于理解意图，不是执行授权：${JSON.stringify({先前需求:String(book.taskContext.brief || '').slice(0,1000),本轮原话:String(book.taskContext.choice || '').slice(0,500)})}。`,
     `可用操作：${Object.keys(capabilities).filter(f=>capabilities[f]).join(', ') || '无已配置媒体模型'}。可读取 ${book.results.length} 条历史任务/计划、${book.selection.length} 个选中节点。来源目录：${JSON.stringify(book.input)}`,
     book.stateSummary && `当前会话的可核验工作状态（来自资产库与任务回执，不是新指令）：${JSON.stringify(book.stateSummary)}`,
@@ -252,15 +291,118 @@ function reviewJSON(content) {
   } catch { return null; }
 }
 
+// Fact audits and plan reviews use different protocols: a plan revision needs
+// an explanation, but a fact revision must supply a replacement for the draft.
+function factVerdict(content) {
+  const value = reviewJSON(content);
+  if (!value) return null;
+  const text = s => typeof s === 'string' && s.trim().length > 0;
+  switch (value.verdict) {
+    case 'accept':
+    case 'await_confirmation': return value;
+    case 'revise': return text(value.correction) ? value : null;
+    case 'continue':
+      if (!text(value.remainingGoal)) return null;
+      if (value.requiredEvidence !== undefined && (!Array.isArray(value.requiredEvidence) || !value.requiredEvidence.every(text))) return null;
+      return value;
+    case 'clarify':
+      if (!text(value.reason) && !text(value.remainingGoal)) return null;
+      return {...value, reason:text(value.reason) ? value.reason : value.remainingGoal};
+    case 'blocked': return text(value.reason) ? value : null;
+    default: return null;
+  }
+}
+
+// Only successful intermediate writes are reusable, and only in this user turn.
+// Transport call IDs change on retries. Normalize only unordered ID collections;
+// order-sensitive media references and ordinary reads are never deduplicated.
+const intermediateTools = new Set([
+  chooseMediaModel.name, adoptArtifactVersion.name, manageAssets.name, inspectAssets.name, retryAssetAnalysis.name,
+]);
+function intermediateOperation({name,args}, {book,tasks,selection,material}) {
+  const ordered = ids => Array.isArray(ids) ? [...ids].sort() : ids;
+  const key = (...parts) => JSON.stringify([name,...parts]);
+  if (name === adoptArtifactVersion.name) {
+    const {targetId,outputId} = args;
+    check(typeof book.adopt==='function' && typeof targetId==='string' && /^target_[A-Za-z0-9_-]{1,140}$/.test(targetId),'创作目标ID无效');
+    check(typeof outputId==='string' && /^[A-Za-z0-9_-]{1,160}$/.test(outputId),'成图输出ID无效');
+    return {slot:key(targetId), signature:key(targetId,outputId), execute() {
+      const target = book.adopt(targetId,outputId);
+      const revision = target.versions.find(version=>version.outputIds.includes(outputId))?.revision ?? null;
+      return {
+        receipt:{targetId:target.id,currentOutputId:target.currentOutputId}, stats:{affectedTasks:1},
+        response:{ok:true,message:'当前采用版本已切换，未创建任务或产生费用',creativeTargetId:target.id,currentOutputId:target.currentOutputId,revision},
+        current:()=>!tasks?.getCreativeTarget || tasks.getCreativeTarget(targetId)?.currentOutputId===outputId,
+      };
+    }};
+  }
+  if (name === chooseMediaModel.name) {
+    const {planId,revision,snapshotId,candidateRef,groupKey='',taskIds=[]} = args;
+    check(selection && Array.isArray(taskIds),'请提供有效模型选择和任务编号数组');
+    return {slot:key(planId),signature:key(planId,snapshotId,candidateRef,groupKey,ordered(taskIds)),async execute() {
+      const updated = await selection.update({planId,revision,snapshotId,candidateRef,groupKey,taskIds});
+      const affectedTasks = updated.pricePreview.affectedTasks;
+      const candidate = updated.groups.flatMap(group=>group.candidates).find(item=>item.ref===candidateRef);
+      return {
+        receipt:{affectedTasks,planId,candidateRef},stats:{affectedTasks},
+        response:{ok:true,message:`已切换 ${affectedTasks} 项任务到所选模型，参数与素材关系保持，计划尚未确认`,affectedTasks,candidateRef:candidate?.ref,revision:updated.revision},
+        current:()=>!selection.isPendingRevision || selection.isPendingRevision(planId,updated.revision,updated.snapshotId),
+      };
+    }};
+  }
+  const {catalog,collectionId,scope,analysis} = material || {};
+  const sameCollection = revision => !catalog?.get || catalog.get(collectionId,scope).revision === revision;
+  if (name === manageAssets.name) {
+    const {action,numbers,refs} = args;
+    check(catalog && collectionId && ['add','remove'].includes(action),'素材集合管理仅支持 add 或 remove');
+    const add = action === 'add', ids = add ? numbers : refs;
+    check(Array.isArray(ids) && ids.length>0 && ids.length<=200,add?'请从当前已核验目录选择要加入的素材编号':'请提供要移除的稳定成员编号');
+    const signature = key(collectionId,action,ordered(ids));
+    return {slot:signature,signature,execute() {
+      const result = add
+        ? catalog.append(collectionId,scope,book.picked(numbers,200,true).map(entry=>entry.input.assetId))
+        : catalog.removeMany(collectionId,scope,refs);
+      book.syncCollection?.(add ? result.collection : result);
+      const changes = add ? {added:result.added.length,duplicate:result.duplicate.length} : {removed:new Set(refs).size};
+      return {
+        receipt:{action,...changes},stats:{affectedItems:changes.added ?? changes.removed},
+        response:{ok:true,message:add?'已加入素材集合':'已从素材集合移除成员，原始资产和已提交任务未改变',...changes,revision:result.revision},
+        current:()=>sameCollection(result.revision),
+      };
+    }};
+  }
+  check(analysis && collectionId,'当前素材集合不支持分析');
+  const retry = name === retryAssetAnalysis.name;
+  const {jobId,shardId='',refs=[],prompt} = args;
+  if (retry) check(typeof jobId==='string' && jobId,'请提供分析作业编号');
+  else check(Array.isArray(refs) && refs.length<=200,'分析范围引用无效');
+  const signature = retry ? key(jobId,shardId) : key(collectionId,ordered(refs),prompt || '');
+  return {slot:signature,signature,async execute() {
+    const job = retry ? analysis.retry(jobId,scope,shardId)
+      : await analysis.createWithBudget({collectionId,scope,refIds:refs,prompt:prompt || undefined});
+    return {
+      receipt:{jobId:job.id,status:job.status},stats:retry?{affectedTasks:1}:{expandedTasks:job.total},
+      response:{ok:true,message:retry?'已重试失败或中断分片，已完成分片不重算':'已建立后台视觉分析作业，尚未完成前不可当成已看懂',job:analysisReceipt(job)},
+      current:()=>retry || sameCollection(job.collectionRevision),
+    };
+  }};
+}
+
 // A model turn may read, repair and retry within a bounded budget. Program
 // validation errors become structured observations for the model, not final
 // user-facing replies. Only a fully validated proposal can create side effects.
 export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection,awareness,material,trace,resolvePendingPlan}) {
+  function queryAssets(args, text='') {
+    const page = material.catalog.query(material.collectionId, material.scope, {
+      text, kind:args.kind || '', state:args.state || 'active', offset:args.offset || 0, limit:args.limit || 50,
+    });
+    return {...page, items:page.items.map(row=>({...row, sourceNumber:row.active ? book.numberFor?.(row.assetId) ?? null : null}))};
+  }
   const reads = new Map([
     [readTools.name, () => ({available:capabilities, tools:tools.map(t=>t.name), sources:book.input})],
     ...(selection?[[listMediaModels.name, args=>selection.discover({planId:args?.planId||'',feature:args?.feature||'text-to-image',parameters:args?.parameters||{}}).then(result=>result.result)]]:[]),
     ...(awareness?[[getModelCapabilities.name,args=>awareness.getCapabilities(args||{})],[checkTaskCompatibility.name,args=>awareness.check(args||{})],[estimateTaskCost.name,args=>awareness.estimate(args||{})]]:[]),
-    ...(material?.catalog&&material.collectionId?[[listAssets.name,args=>material.catalog.query(material.collectionId,material.scope,{kind:args?.kind||'',state:args?.state||'active',offset:args?.offset||0,limit:args?.limit||50})],[searchAssets.name,args=>{check(typeof args?.text==='string'&&args.text.trim(),'请输入素材搜索内容');return material.catalog.query(material.collectionId,material.scope,{text:args.text,kind:args?.kind||'',state:args?.state||'active',offset:args?.offset||0,limit:args?.limit||50})}]]:[]),
+    ...(material?.catalog&&material.collectionId?[[listAssets.name,args=>queryAssets(args)],[searchAssets.name,args=>{check(typeof args?.text==='string'&&args.text.trim(),'请输入素材搜索内容');return queryAssets(args,args.text)}]]:[]),
     ...(material?.analysis&&material.collectionId?[[getAssetAnalysis.name,args=>{check(typeof args?.jobId==='string'&&args.jobId,'请提供分析作业编号');const job=material.analysis.get(args.jobId,material.scope);if(args.shardId)check(job.shards.some(s=>s.id===args.shardId),'分片不属于该分析作业');return analysisReceipt(job,args.shardId||'',args?.includeSummary===true);}]]:[]),
     ...(material?.analysis&&material.collectionId?[[listAssetAnalysis.name,()=>({jobs:material.analysis.list(material.scope).slice(0,20)})]]:[]),
     ...(material?.documents?.length&&material.reader?[[listDocuments.name,()=>({documents:material.documents})],[readDocument.name,async args=>{const doc=material.documents.find(item=>item.id===args?.documentId);check(doc,'只能读取当前消息引用的文档');return{document:doc,...await material.reader.readText(doc.id,material.scope,{offset:args?.offset||0,limit:args?.limit||24576})}}]]:[]),
@@ -282,19 +424,46 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
   const receipts={readTools:[],actions:[],createdPlans:[],createdTasks:[],failedToolAttempts:[]};
   const prose=[];
   const withProse=content=>[...prose,content].filter(value=>value?.trim()).join('\n');
-  const auditRequest=(turn=0)=>{const current=body.messages?.findLast(row=>row?.role==='user'),currentText=typeof current?.content==='string'?current.content:'';return{originalRequest:clip(book.taskContext?.brief||book.taskContext?.request||book.taskContext?.choice||currentText,1800),effectiveGoal:clip(book.taskContext?.choice||currentText,1800),latestChanges:clip(body.turnContext?.latestChanges||'',800),exclusions:list(body.turnContext?.exclusions,40),availableTools:list(tools,40).map(t=>t.name),sources:list(book.input,40).map(row=>({number:row.number,label:row.label})),historyResults:list(book.results,8).map(row=>({type:row.type,batchId:row.batchId,status:row.status,goal:row.goal,confirmed:row.confirmed,totalItems:row.totalItems,itemsTruncated:row.itemsTruncated,items:list(row.items,12).map(item=>({id:item.id,taskId:item.taskId,title:item.title,status:item.status,count:item.count,references:item.references,outputs:list(item.outputs,4).map(output=>({number:output.number,assetId:output.assetId}))}))})),activeSelection:list(book.selection,12).map(row=>({kind:row.kind,title:row.title,state:row.state})),remainingDecisionBudget:Math.max(0,MAX_ROUNDS-turn-1)}};
-  const reviewed=async draft=>{
-    if (!body.turnContext?.taskAttachments || organize) return draft;
+  const auditRequest = turn => {
+    const current = body.messages?.findLast(row=>row?.role==='user');
+    const currentText = typeof current?.content === 'string' ? current.content : '';
+    return {
+      originalRequest:clip(book.taskContext?.brief||book.taskContext?.request||book.taskContext?.choice||currentText,1800),
+      effectiveGoal:clip(book.taskContext?.choice||currentText,1800), latestChanges:clip(body.turnContext?.latestChanges||'',800),
+      exclusions:list(body.turnContext?.exclusions,40), availableTools:list(tools,40).map(t=>t.name),
+      sources:list(book.input,AGENT_IMAGE_LIMIT).map(({number,label,origin,usable})=>({number,label,origin,usable})),
+      historyResults:list(book.results,8).map(row=>({
+        type:row.type,batchId:row.batchId,status:row.status,goal:row.goal,confirmed:row.confirmed,totalItems:row.totalItems,itemsTruncated:row.itemsTruncated,
+        items:list(row.items,12).map(item=>({id:item.id,taskId:item.taskId,title:item.title,status:item.status,count:item.count,references:item.references,
+          outputs:list(item.outputs,4).map(output=>({number:output.number,assetId:output.assetId}))})),
+      })),
+      activeSelection:list(book.selection,12).map(row=>({kind:row.kind,title:row.title,state:row.state})),
+      remainingDecisionBudget:Math.max(0,MAX_ROUNDS-turn-1),
+    };
+  };
+  const needsAudit = Boolean(body.turnContext?.taskAttachments && !organize);
+  const auditFacts = async (draft, turn) => {
     try {
-      const reviewReply=await ask({turn:'audit-facts',review:{system:factAuditGuide,evidence:{draft,request:auditRequest(),receipts}}});
-      const verdict=reviewJSON(reviewReply.content);
-      if (!verdict) throw Error('invalid audit receipt');
-      return verdict.verdict==='revise' && typeof verdict.correction==='string' && verdict.correction.trim() ? verdict.correction.trim() : draft;
+      const result = await ask({turn:'audit-facts',review:{system:factAuditGuide,evidence:{draft,request:auditRequest(turn),receipts}}});
+      signal.throwIfAborted();
+      return factVerdict(result.content);
     } catch (error) {
       if (signal.aborted) throw error;
-      return '我暂时无法核验这条回复对应的执行状态，本轮没有提交任何新任务。请稍后重试。';
+      return null;
     }
   };
+  const reviewed = async (factual, turn) => {
+    if (!prose.length) return factual;
+    const draft = withProse(factual);
+    if (!needsAudit) return draft;
+    const verdict = await auditFacts(draft, turn);
+    if (verdict?.verdict === 'accept') return draft;
+    if (verdict?.verdict === 'revise') return verdict.correction.trim();
+    // The card already exists: discard unverified prose, not the receipt.
+    return factual;
+  };
+  const actions = new Map();
+  let repeatedActions = 0;
   let goalCorrections=0,lastGap='';
   for(let turn=0;turn<MAX_ROUNDS;turn++) {
     signal.throwIfAborted();
@@ -307,18 +476,17 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       if (!calls.length) {
         check(proseText.trim(), '模型未给出答案或工具调用');
         const draft=withProse(proseText);
-        if(body.turnContext?.taskAttachments&&!organize){
-          let verdict=null;
-          try{verdict=reviewJSON((await ask({turn:'audit-facts',review:{system:factAuditGuide,evidence:{draft,request:auditRequest(turn),receipts}}})).content);}catch(error){if(signal.aborted)throw error;}
-          if(!verdict)return{content:'我暂时无法完成执行事实核验，因此不能确认该回复中的执行状态。本轮未提交新的生成任务，请稍后重试。',tasks:[]};
-          if(verdict?.verdict==='revise'&&typeof verdict.correction==='string'&&verdict.correction.trim())return {content:verdict.correction.trim(),tasks:[]};
+        if (needsAudit) {
+          let verdict = await auditFacts(draft, turn);
+          if (!verdict) return {content:'我暂时无法完成执行事实核验。本轮未提交新的生成任务，请稍后重试。',tasks:[]};
+          if (verdict.verdict === 'revise') return {content:verdict.correction.trim(),tasks:[]};
           if(verdict.verdict==='await_confirmation'){
             const pending=await resolvePendingPlan?.();
-            if(pending)return{batch:pending,tasks:[],imageTerminal:true,content:'已有待确认的有效计划。请先核对现有确认卡；它尚未提交生成，本轮不会重复创建或自动确认。'};
+            if(pending?.batchProposalId && pending.status==='confirmation_required')return{batch:pending,tasks:[],imageTerminal:true,content:'已有待确认的有效计划。请先核对现有确认卡；它尚未提交生成，本轮不会重复创建或自动确认。'};
             verdict={...verdict,verdict:'continue',remainingGoal:'审计认为已有待确认计划，但程序未查到有效计划；请重新核对是否需要准备计划。',requiredEvidence:['pending_plan_or_action']};
           }
           if(verdict?.verdict==='continue'){
-            const gap=clip(verdict.remainingGoal||verdict.reason||'',600),signature=`${gap}|${JSON.stringify(verdict.requiredEvidence||[])}|${receipts.readTools.length}:${receipts.createdPlans.length}:${receipts.createdTasks.length}`;
+            const gap=clip(verdict.remainingGoal,600),signature=`${gap}|${JSON.stringify(verdict.requiredEvidence||[])}|${receipts.readTools.length}:${receipts.actions.length}:${receipts.createdPlans.length}:${receipts.createdTasks.length}`;
             goalCorrections++;
             if(goalCorrections>2||signature===lastGap)return {content:verdict.reason?clip(verdict.reason,300):'还没有取得足够的可执行进展，未创建重复任务。请补充关键要求后再继续。',tasks:[]};
             lastGap=signature;
@@ -326,9 +494,9 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
             stage('inspect','running','补齐任务缺口');
             continue;
           }
-          if(verdict?.verdict==='clarify')return {content:verdict.reason||'还需要确认一个关键信息。',tasks:[],imageClarification:true};
-          if(verdict?.verdict==='blocked')return {content:verdict.reason||'当前有工具或素材不可用，暂未执行。',tasks:[],needsHumanAction:false};
-          if(verdict && verdict.verdict!=='accept')return {content:draft,tasks:[]};
+          if(verdict.verdict==='clarify')return {content:verdict.reason.trim(),tasks:[],imageClarification:true};
+          if(verdict.verdict==='blocked')return {content:verdict.reason.trim(),tasks:[],needsHumanAction:false};
+          if (verdict.verdict !== 'accept') return {content:'本轮未提交新的生成任务，请稍后重试。',tasks:[]};
         }
         return {content:draft,tasks:[]};
       }
@@ -338,53 +506,36 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         check(!['assetId','url','modelId','autoRun','confirm','path','sessionId','taskId'].some(key=>Object.hasOwn(c.args,key)),'请仅使用本次提供的素材编号和工具参数');
       }
       const keepProse=()=>{if(!reply.native && proseText.trim())prose.push(proseText);};
-      if(calls.some(c=>c.name===chooseMediaModel.name)){
-        check(calls.length===1&&calls[0].args,'请单独调用模型选择工具');startWrite(calls[0]);
-        const args=calls[0].args,updated=await selection.update({planId:args.planId,revision:args.revision,snapshotId:args.snapshotId,candidateRef:args.candidateRef,groupKey:args.groupKey||'',taskIds:args.taskIds||[]});
-        finishWrite({affectedTasks:updated.pricePreview?.affectedTasks||0});
-        keepProse();const chosen=updated.pricePreview,candidate=updated.groups.find(group=>group.candidates.some(item=>item.ref===args.candidateRef))?.candidates.find(item=>item.ref===args.candidateRef);receipts.actions.push({name:chooseMediaModel.name,ok:true,affectedTasks:chosen.affectedTasks});await feedback(reply,calls,[{ok:true,message:`已切换 ${chosen.affectedTasks} 项任务到所选模型，参数与素材关系保持，计划尚未确认`,affectedTasks:chosen.affectedTasks,candidateRef:candidate?.ref}]);continue;
-      }
-      if(calls.some(c=>c.name===adoptArtifactVersion.name)){
-        check(calls.length===1&&typeof book.adopt==='function','请单独调用版本采用工具');startWrite(calls[0]);
-        const args=calls[0].args||{};check(typeof args.targetId==='string'&&/^target_[A-Za-z0-9_-]{1,140}$/.test(args.targetId),'创作目标ID无效');check(typeof args.outputId==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(args.outputId),'成图输出ID无效');
-        const target=book.adopt(args.targetId,args.outputId);finishWrite({affectedTasks:1});
-        keepProse();receipts.actions.push({name:adoptArtifactVersion.name,ok:true,targetId:target.id,currentOutputId:target.currentOutputId});await feedback(reply,calls,[{ok:true,message:'当前采用版本已切换，未创建任务或产生费用',creativeTargetId:target.id,currentOutputId:target.currentOutputId,revision:target.versions.find(version=>version.outputIds.includes(args.outputId))?.revision||null}]);continue;
+      if (calls.some(c=>intermediateTools.has(c.name))) {
+        check(calls.length===1,'请单独调用中间操作工具，不要与其他操作同时调用');
+        const call = calls[0];
+        const action = intermediateOperation(call,{book,tasks,selection,material});
+        const previous = actions.get(action.slot);
+        if (previous?.signature === action.signature && previous.current()) {
+          if (++repeatedActions >= 2) {
+            return {content:`${previous.response.message}。后续没有新的操作，已停止重复调用。`,tasks:[]};
+          }
+          const cached = {...previous.response,reused:true,instruction:'此操作已生效，本次未重复执行。请处理剩余要求或根据回执结束。'};
+          if (cached.job && material.analysis.get) cached.job = analysisReceipt(material.analysis.get(cached.job.id,material.scope));
+          await feedback(reply,calls,[cached]);
+          continue;
+        }
+        startWrite(call);
+        const result = await action.execute();
+        actions.set(action.slot,{signature:action.signature,...result});
+        repeatedActions = 0;
+        receipts.actions.push({name:call.name,ok:true,...result.receipt});
+        finishWrite('success',result.stats);
+        keepProse();
+        await feedback(reply,calls,[result.response]);
+        continue;
       }
       if (calls.some(c=>c.name===askUser.name)) {
         startWrite(calls[0]);
         const question = calls.length===1 && calls[0].args && clip(calls[0].args.question,1000);
         check(question, '请在 ask_user 中只填写真正需要用户回答的问题，且不要与其他工具同时调用');
         keepProse();finishWrite();
-        return {content:withProse(question),tasks:[],imageClarification:true,needsHumanAction:true};
-      }
-      if(calls.some(c=>c.name===inspectAssets.name)) {
-        check(calls.length===1&&material?.analysis&&material.collectionId,'请单独启动分析作业，不要与生成或目录修改混合');startWrite(calls[0]);
-        const args=calls[0].args||{};
-        check(args.refs===undefined||Array.isArray(args.refs)&&args.refs.length<=200,'分析范围引用无效');
-        keepProse();const job=await material.analysis.createWithBudget({collectionId:material.collectionId,scope:material.scope,refIds:args.refs||[],prompt:args.prompt||undefined});
-        finishWrite({expandedTasks:job.total});receipts.actions.push({name:inspectAssets.name,ok:true,jobId:job.id,status:job.status});await feedback(reply,calls,[{ok:true,message:'已建立后台视觉分析作业，尚未完成前不可当成已看懂',job:analysisReceipt(job)}]);continue;
-      }
-      if(calls.some(c=>c.name===retryAssetAnalysis.name)) {
-        check(calls.length===1&&material?.analysis&&material.collectionId,'请单独重试分析分片');startWrite(calls[0]);
-        const args=calls[0].args||{};check(typeof args.jobId==='string'&&args.jobId,'请提供分析作业编号');keepProse();
-        const job=material.analysis.retry(args.jobId,material.scope,args.shardId||'');
-        finishWrite({affectedTasks:1});receipts.actions.push({name:retryAssetAnalysis.name,ok:true,jobId:job.id,status:job.status});await feedback(reply,calls,[{ok:true,message:'已重试失败或中断分片，已完成分片不重算',job:analysisReceipt(job)}]);continue;
-      }
-      if(calls.some(c=>c.name===manageAssets.name)) {
-        check(calls.length===1&&material?.catalog&&material.collectionId,'请单独调用素材集合管理工具');startWrite(calls[0]);
-        const args=calls[0].args;
-        keepProse();
-        if(args.action==='add'){
-          check(Array.isArray(args.numbers)&&args.numbers.length>0&&args.numbers.length<=200,'请从当前已核验目录选择要加入的素材编号');
-          const chosen=book.picked(args.numbers,200),result=material.catalog.append(material.collectionId,material.scope,chosen.map(entry=>entry.input.assetId));
-          finishWrite({affectedItems:result.added.length});receipts.actions.push({name:manageAssets.name,ok:true,action:'add',added:result.added.length});await feedback(reply,calls,[{ok:true,message:'已加入素材集合',added:result.added.length,duplicate:result.duplicate.length,revision:result.revision}]);continue;
-        }
-        if(args.action==='remove'){
-          check(Array.isArray(args.refs)&&args.refs.length>0&&args.refs.length<=200,'请提供要移除的稳定成员编号');
-          const result=material.catalog.removeMany(material.collectionId,material.scope,args.refs);
-          finishWrite({affectedItems:args.refs.length});receipts.actions.push({name:manageAssets.name,ok:true,action:'remove',removed:args.refs.length});await feedback(reply,calls,[{ok:true,message:'已从素材集合移除成员，原始资产和已提交任务未改变',removed:args.refs.length,revision:result.revision}]);continue;
-        }
-        check(false,'素材集合管理仅支持 add 或 remove');
+        return {content:needsAudit ? question : withProse(question),tasks:[],imageClarification:true,needsHumanAction:true};
       }
       if(calls.some(c=>reads.has(c.name))) {
         check(calls.every(c=>reads.has(c.name)),'请先读取，再使用返回结果决定后续动作');
@@ -410,7 +561,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         receipts.createdPlans.push({batchProposalId:batch.batchProposalId,itemCount:batch.items.length,status:batch.status,submitted:false});
         keepProse();
         const factual=`已准备 ${batch.confirmedTargetCount} 项任务，请在确认卡中核对，尚未提交生成。`;
-        finishWrite({expandedTasks:batch.confirmedTargetCount,expectedOutputs:batch.expectedOutputs});return {batch,tasks:[],imageTerminal:true,content:prose.length?await reviewed(withProse(factual)):factual};
+        finishWrite('success',{expandedTasks:batch.confirmedTargetCount,expectedOutputs:batch.expectedOutputs});return {batch,tasks:[],imageTerminal:true,content:await reviewed(factual,turn)};
       }
       const goals=calls.map(c=>clip(c.args.goal || c.args.title || c.args.prompt,100)).filter(Boolean);
       if(calls.some(c=>c.name===plan.name)) {
@@ -418,7 +569,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         const canvasPlan=canvasProposal(calls[0].args,book);
         stage('purpose','completed',goals.join(' · '));
         keepProse();
-        finishWrite({expandedTasks:canvasPlan.sources?.length||0});return {...canvasPlan,content:prose.length?await reviewed(withProse(canvasPlan.content)):canvasPlan.content,tasks:[]};
+        finishWrite('success',{expandedTasks:canvasPlan.sources?.length||0});return {...canvasPlan,content:await reviewed(canvasPlan.content,turn),tasks:[]};
       }
       check(calls.every(c=>['generate_image','generate_video'].includes(c.name)),'当前写入工具暂不支持该类型，请改用目录内的媒体工具');
       startWrite({name:'generate_image_or_video'});const prepared=calls.map(c=>proposal(c,book,body));
@@ -430,7 +581,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       if (!reply.native && proseText.trim()) prose.push(proseText);
       receipts.createdTasks.push(...cards.map(card=>({taskId:card.id,status:card.status,submitted:false})));
       const factual=`已准备 ${cards.length} 个任务，尚未提交。请核对素材、模型和参数后确认。`;
-      finishWrite({expandedTasks:cards.length});return {tasks:cards,content:prose.length?await reviewed(withProse(factual)):factual};
+      finishWrite('success',{expandedTasks:cards.length});return {tasks:cards,content:await reviewed(factual,turn)};
     } catch (err) {
       if(signal.aborted)throw signal.reason;
       finishWrite('failed',{errorCode:err?.code||'DESKTOP_AGENT_TOOL_INVALID',autoCorrection:!NON_RECOVERABLE.has(err?.code)});

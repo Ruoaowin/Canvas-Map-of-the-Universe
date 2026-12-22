@@ -4,14 +4,14 @@ import { taskExecutionRows } from '../../utils/chat-workflow.js'
 import { replyToolsDefaultCollapsed, setReplyToolsDefaultCollapsed, shouldShowReplyTools } from '../../utils/reply-tool-disclosure.js'
 const props = defineProps({ message: { type: Object, required: true }, streaming: Boolean, canLocate: Boolean })
 defineEmits(['locate'])
-const steps = computed(() => taskExecutionRows(props.message))
+const steps = computed(() => taskExecutionRows(props.message, props.streaming))
 const active = computed(() => props.streaming || steps.value.some(step => ['running', 'queued', 'confirmation_required'].includes(step.status)))
 const manualOpen = ref(null)
 const groupId = `reply-tools-${useId()}`
 const trigger = ref(null)
 const panel = ref(null)
 const open = computed(() => shouldShowReplyTools(active.value, manualOpen.value, replyToolsDefaultCollapsed.value))
-const issues = computed(() => steps.value.filter(step => ['failed', 'partial', 'cancelled', 'interrupted'].includes(step.status)))
+const issues = computed(() => steps.value.filter(step => step.id !== 'thinking' && ['failed', 'partial', 'cancelled', 'interrupted'].includes(step.status)))
 watch(() => props.message.id, () => { manualOpen.value = null })
 watch(open, shown => {
   if (!shown && panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
@@ -20,7 +20,7 @@ function toggleStep(event) {
   const detail = event.currentTarget.parentElement
   detail.open = !detail.open
 }
-const labels = { queued: '排队中', running: '进行中', confirmation_required: '待确认', completed: '完成', partial: '部分完成', failed: '失败', cancelled: '已取消', interrupted: '中断' }
+const labels = { queued: '排队中', running: '进行中', confirmation_required: '待确认', completed: '完成', partial: '部分完成', failed: '失败', cancelled: '已取消', interrupted: '中断', unavailable: '未提供' }
 </script>
 
 <template>
@@ -40,17 +40,20 @@ const labels = { queued: '排队中', running: '进行中', confirmation_require
       <li v-for="step in issues" :key="step.id"><strong>{{ step.title }} · {{ labels[step.status] }}</strong><span v-if="step.detail">：{{ step.detail }}</span></li>
     </ul>
     <div v-show="open" :id="groupId" ref="panel" class="tools-panel" role="group" :aria-labelledby="active ? undefined : `${groupId}-trigger`" :aria-label="active ? '进行中的工具调用' : undefined">
-    <details v-for="step in steps" :key="step.id" class="execution-step">
+    <details v-for="step in steps" :key="step.id" class="execution-step" :class="{ 'is-thinking': step.id === 'thinking' }">
       <summary @keydown.enter.stop.prevent="toggleStep" @keydown.space.stop.prevent="toggleStep">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>
+        <svg v-if="step.id === 'thinking'" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-3.4-4-8a7 7 0 0 1 14 0c0 4.6-4 5-4 8H9ZM9.5 20h5M11 22h2M9.5 9.5l2.5 2.4 2.5-2.4M12 12v5"/></svg>
+        <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>
         <span class="step-title">{{ step.title }}</span>
         <span class="step-status" :data-step-status="step.status" role="status">
           <svg v-if="step.status === 'completed'" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>{{ labels[step.status] || step.status }}
         </span>
+        <span v-if="step.sourceLabel" class="step-source">{{ step.sourceLabel }}</span>
         <svg class="step-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </summary>
       <div class="step-detail">
-        <span>{{ step.detail || labels[step.status] }}</span>
+        <div v-if="step.id === 'thinking'" class="thinking-summary" role="region" :aria-label="step.sourceLabel || step.title" tabindex="0">{{ step.detail }}</div>
+        <span v-else>{{ step.detail || labels[step.status] }}</span>
         <button v-if="(step.id === 'plan' || step.id.endsWith(':draft')) && canLocate" type="button" @click="$emit('locate')">查看画布节点</button>
       </div>
     </details>
@@ -67,6 +70,10 @@ summary:hover{background:color-mix(in srgb,currentColor 5%,transparent)}
 summary:focus-visible,button:focus-visible{outline:2px solid var(--ui-action,#568df4);outline-offset:2px}
 svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
 .step-title{min-width:0;overflow-wrap:anywhere;font-weight:600}
+.step-source{font-size:12px;color:var(--ui-muted,currentColor);overflow-wrap:anywhere}
+.is-thinking .step-detail{grid-template-columns:minmax(0,1fr)}
+.thinking-summary{box-sizing:border-box;width:100%;min-width:0;max-height:min(280px,40vh);overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.7;padding:2px 8px 2px 12px;border-inline-start:2px solid color-mix(in srgb,var(--ui-action,currentColor) 55%,transparent);user-select:text;cursor:text}
+.thinking-summary:focus-visible{outline:2px solid var(--ui-action,#568df4);outline-offset:2px}
 .step-status{display:inline-flex;align-items:center;gap:3px;flex:none;padding:2px 6px;border-radius:20px;background:color-mix(in srgb,currentColor 7%,transparent);font-size:11px;white-space:nowrap}
 .step-status svg{width:12px;height:12px;color:var(--ui-success,currentColor)}
 .step-chevron{width:13px;height:13px;margin-inline-start:auto}

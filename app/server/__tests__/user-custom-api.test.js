@@ -99,7 +99,34 @@ describe('protocol adapters with split SSE and tool round trips',()=>{
  ])('decodes UTF-8 across split frames for %s/%s',async(protocol,mode,...events)=>{
   const frames=events.map(e=>'data: '+JSON.stringify(e)+'\r\n\r\n');const collector=createCustomAgentCollector(protocol,mode);const result=await readCustomAgentResponse(sse(frames),collector);expect(result.content).toBe('中文');
  });
- it('captures provider-reported usage without inventing missing fields',async()=>{
+  it('streams public Responses summary parts once, even with identical terminal snapshots',async()=>{
+    const events=[];
+    const item={type:'reasoning',summary:[{type:'summary_text',text:'确认配色'},{type:'summary_text',text:'准备计划'}],encrypted_content:'not-for-display'};
+    const frames=[{type:'response.reasoning_summary_text.delta',delta:'确认'},
+      {type:'response.reasoning_summary_text.done',text:'确认配色'},
+      {type:'response.reasoning_summary_part.done',summary_index:1,part:item.summary[1]},
+      {type:'response.output_item.done',item},
+      {type:'response.output_text.delta',delta:'正文'},
+      {type:'response.completed',response:{output:[item]}}];
+    const result=await readCustomAgentResponse(sse(frames.map(event=>'data: '+JSON.stringify(event)+'\n\n')),
+      createCustomAgentCollector('openai','responses',e=>events.push(e),{completedReply:true}));
+    expect(events.map(e=>e._thinking?.text).join('')).toBe('确认配色\n\n准备计划');
+    expect(result.content).toBe('正文');
+    expect(JSON.stringify(events)).not.toContain('not-for-display');
+  });
+  it.each([
+    ['openai','responses',{output:[{type:'reasoning',summary:[{type:'summary_text',text:'公开摘要'}]},{type:'message',content:[{type:'output_text',text:'正文'}]}]}],
+    ['openai','chat_completions',{choices:[{message:{reasoning_summary:'公开摘要',content:'正文'}}]}],
+    ['anthropic','messages',{content:[{type:'redacted_thinking',data:'not-for-display'},{type:'thinking',thinking:'公开摘要'},{type:'text',text:'正文'}]}],
+    ['gemini','generate_content',{candidates:[{content:{parts:[{thought:true,text:'公开摘要',thoughtSignature:'not-for-display'},{text:'正文'}]}}]}],
+  ])('separates public summary and reply in %s/%s JSON',async(protocol,mode,payload)=>{
+    const events=[];
+    const result=await readCustomAgentResponse(response(payload),createCustomAgentCollector(protocol,mode,e=>events.push(e)));
+    expect(events.filter(e=>e._thinking)).toEqual([{_thinking:{text:'公开摘要'}}]);
+    expect(result.content).toBe('正文');
+    expect(JSON.stringify(events)).not.toContain('not-for-display');
+  });
+  it('captures provider-reported usage without inventing missing fields',async()=>{
   const openai=createCustomAgentCollector('openai','chat_completions');await readCustomAgentResponse(sse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":18,"prompt_tokens_details":{"cached_tokens":30},"total_tokens":138}}\n\n']),openai);expect(openai.result().usage).toEqual({inputTokens:120,outputTokens:18,cachedInputTokens:30,totalTokens:138,contextInputTokens:120});
   const anthropic=createCustomAgentCollector('anthropic','messages');await readCustomAgentResponse(sse(['data: {"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":40}}}\n\n','data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n','data: {"type":"message_stop"}\n\n']),anthropic);expect(anthropic.result().usage).toMatchObject({inputTokens:100,outputTokens:12,cachedInputTokens:40,contextInputTokens:140});
   const missing=createCustomAgentCollector('openai','responses');await readCustomAgentResponse(sse(['data: {"type":"response.output_text.delta","delta":"hi"}\n\n','data: {"type":"response.completed"}\n\n']),missing);expect(missing.result().usage).toBeUndefined();expect('usage' in missing.result()).toBe(false);

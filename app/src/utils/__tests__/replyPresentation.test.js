@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { taskExecutionRows } from '../chat-workflow.js'
+import { hasThinkingStep, setExecutionStep, taskExecutionRows } from '../chat-workflow.js'
+import { restoreLalangChatMessages } from '../lalang-chat-run.js'
 import { groupReplyTasks, replyImageEntry } from '../reply-image-results.js'
 import { shouldShowReplyTools } from '../reply-tool-disclosure.js'
 
@@ -7,6 +8,34 @@ const output = index => ({ id: `output-${index}`, name: `测试图 ${index}`, ur
 const image = (id, ...outputs) => ({ id, kind: 'image', status: 'completed', source: 'custom', model: '测试模型', outputs })
 
 describe('reply presentation', () => {
+  it('inserts a single public summary after the text model without recording a new tool', () => {
+    const message = { id:'a', role:'assistant', status:'thinking', studioCreationMode:'agent', toolTrace:[] }
+    setExecutionStep(message, 'input', 'completed')
+    setExecutionStep(message, 'textModel', 'running', 'model')
+    setExecutionStep(message, 'analyze', 'running')
+    expect(taskExecutionRows(message, true)[2]).toMatchObject({ title:'思考过程', status:'running' })
+    message.thinking = '模型摘要第一段\n\n' + '长文本'.repeat(200)
+    message.planSummary = '另一份计划说明'
+    message.c = '回复正文'
+    message.status = 'completed'
+    const [restored] = restoreLalangChatMessages(JSON.parse(JSON.stringify([message])))
+    const rows = taskExecutionRows(restored)
+    expect(rows.map(row=>row.id)).toEqual(['input','textModel','thinking','analyze'])
+    expect(rows[2]).toMatchObject({status:'completed',detail:message.thinking,sourceLabel:'模型摘要'})
+    expect(restored.executionSteps).toHaveLength(3)
+    expect(restored.toolTrace).toEqual([])
+    expect(restored.c).toBe('回复正文')
+  })
+
+  it('labels the plan fallback, missing summaries and interruptions without duplicating legacy chat disclosures', () => {
+    const message = { executionSteps:[{id:'textModel',status:'completed'}],status:'completed' }
+    expect(taskExecutionRows(message)[1].status).toBe('unavailable')
+    expect(taskExecutionRows({...message,planSummary:'七个独立目标'})[1]).toMatchObject({sourceLabel:'计划摘要',detail:'七个独立目标'})
+    expect(taskExecutionRows({...message,thinking:'首段',status:'cancelled'})[1].status).toBe('cancelled')
+    expect(hasThinkingStep({thinking:'旧消息'})).toBe(false)
+    expect(taskExecutionRows({executionSteps:[{id:'audio',status:'completed'}]})).toHaveLength(1)
+  })
+
   it('always shows active steps, then prefers a per-reply override over the profile default', () => {
     expect(shouldShowReplyTools(true, false, true)).toBe(true)
     expect(shouldShowReplyTools(false, null, true)).toBe(false)

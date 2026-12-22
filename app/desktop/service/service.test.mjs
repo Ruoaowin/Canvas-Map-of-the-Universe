@@ -805,7 +805,7 @@ test('desktop routes keep local Gemini and platform requests on their selected s
         const turn=JSON.parse(init.body);
         assert.equal(turn.modelId, 'official-agent');
         if (turn.messages.at(-1).content==='画一张红色海报') return Response.json({content:JSON.stringify({walangx:1,calls:[{name:'generate_image',args:{prompt:'红色海报',sources:[]}}]})});
-        return Response.json({ content: '平台 Agent 正常' });
+        return Response.json({ content: '平台 Agent 正常', _thinking:{text:'平台公开摘要'}, _agentBatch:{batchProposalId:'ignored'} });
       }
       if (path === '/api/generate/image2') {
         assert.equal(JSON.parse(init.body).modelId, 'official-image');
@@ -851,6 +851,8 @@ test('desktop routes keep local Gemini and platform requests on their selected s
     assert.equal(usage.size, 2);
     const chat = await req('/api/chat', { messages: [{ role: 'user', content: '你好' }], stream: false });
     assert.equal(chat.content, '平台 Agent 正常');
+    assert.equal(chat.thinking, '平台公开摘要');
+    assert.equal(chat.batch, undefined);
     const mediaChat = await req('/api/chat', { messages: [{ role: 'user', content: '画一张红色海报' }], stream: false });
     assert.deepEqual(mediaChat.tasks.map(({ ownerUserId, source, modelId, status }) => ({ ownerUserId, source, modelId, status })), [
       { ownerUserId: 'desktop', source: 'custom', modelId: 'gemini-image', status: 'confirmation_required' },

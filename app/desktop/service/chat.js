@@ -7,7 +7,7 @@ import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages } from
 import { openMemoryTurn } from './memory-chat.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
 
-// Only text and cost metadata are forwarded. The platform cannot supply local execution receipts.
+// Only display text and cost metadata are forwarded. The platform cannot supply local execution receipts.
 async function cloudReply(response, onEvent) {
   if (!response.ok) {
     const error = await response.json().catch(()=>({}));
@@ -16,6 +16,8 @@ async function cloudReply(response, onEvent) {
   if (!response.headers.get('content-type')?.includes('text/event-stream')) {
     const payload=await response.json();
     if (payload.error) throw desktopError(String(payload.error));
+    const summary = payload._thinking?.text ?? payload.reasoning_summary ?? payload.thinking;
+    if (typeof summary === 'string' && summary) onEvent({_thinking:{text:summary}});
     return { content:payload.content };
   }
   const decoder=new TextDecoder();
@@ -28,6 +30,8 @@ async function cloudReply(response, onEvent) {
     const event=JSON.parse(value);
     if (event.error) throw desktopError(String(event.error));
     if (event._cost) onEvent({_cost:event._cost});
+    const summary = event._thinking?.text ?? event.reasoning_summary;
+    if (typeof summary === 'string' && summary) onEvent({_thinking:{text:summary}});
     if (typeof event.content==='string') { content+=event.content; onEvent({content:event.content}); }
     if (content.length>256000) throw desktopError('回复过长，请分批处理。');
   }
@@ -96,6 +100,15 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     };
     const stage=(id,status,detail='')=>emit({_execution:{id,status,detail}});
     let displayed=false, readProseLength=0, preview;
+    let thinking='', lastSummaryTurn;
+    function showSummary(value, turn) {
+      if (typeof value !== 'string' || !value || thinking.length >= 16384) return;
+      const prefix = thinking && lastSummaryTurn !== turn ? '\n\n' : '';
+      const text = (prefix + value).slice(0,16384-thinking.length);
+      lastSummaryTurn = turn;
+      thinking += text;
+      emit({_thinking:{text}});
+    }
     function show(text, continued=false) {
       if (!text) return;
       emit({content:(displayed && !continued ? '\n' : '')+text});
@@ -107,7 +120,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         stage('audit','failed',result.error);
         result={content:result.error,tasks:[], imageTerminal:true};
       }
-      if (body.stream===false) return res.json({ok:true,...result});
+      if (body.stream===false) return res.json({ok:true,...result,...(thinking.trim()?{thinking}:{})});
       if (result.imageClarification || result.imageTerminal || result.workflow) emit({_agentImageState:result.imageClarification ? 'clarification' : 'terminal'});
       if (result.needsHumanAction) emit({_agentNeedsHumanAction:true});
       if (result.clarification) emit({_agentClarification:result.clarification});
@@ -124,14 +137,14 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       res.end();
     }
     try {
-      let batchTurn;
+      let batchTurn, collectionSnapshot;
       if (body.turnContext?.taskAttachments) {
         attachmentAccount = await resolveAccount(platform);
         scopedImages = await resolveTurnImages(req, body, {store, assets, projects, platform, attachmentAccount});
         attachmentAccount.assertCurrent();
         if (materialCatalog && scopedImages?.scope) {
           const collection = materialCatalog.ensure(scopedImages.scope);
-          materialCatalog.sync(collection.id, scopedImages.scope, [...(scopedImages.references || []), ...(scopedImages.overflow || [])].map(input => input.assetId));
+          collectionSnapshot = materialCatalog.sync(collection.id, scopedImages.scope, [...(scopedImages.references || []), ...(scopedImages.overflow || [])].map(input => input.assetId)).collection;
           const documents=localPathMaterials?.list(scopedImages.scope).filter(row=>row.kind==='file').map(row=>({id:row.id,name:row.name,mime:row.mime,size:row.size}))||[];
           material = { catalog:materialCatalog, analysis:materialAnalysis, reader:localPathMaterials, collectionId:collection.id, scope:scopedImages.scope, documents };
         }
@@ -195,7 +208,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       if (last.media || body.videoAnalysis) throw desktopError('当前自有对话模板支持文字与图片输入');
       const canvas=body.assistantContext?.canvasWorkflow===true;
       const organize=canvas && turnContext?.organize===true;
-      const book=sourceBook(body,references,{tasks,assets,store,scopedImages});
+      const book=sourceBook(body,references,{tasks,assets,store,scopedImages,collection:collectionSnapshot});
       const capabilities=await models.agentCapabilities();
       const queue=cloud?[]:models.fallbackFor(feature,selection);
       const attempts=[];
@@ -208,6 +221,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       stage('analyze','running','结合本轮消息和可用上下文');
       if (!cloud) tasks.queueUsage(`agent-${requestId}`);
       let modelRequestSequence=0;
+      const factualReview=Boolean(body.turnContext?.taskAttachments && !organize);
       const ask=async options=>{
         let started=false;
         while (true) {
@@ -220,7 +234,6 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material});
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
-          const factualReview=Boolean(body.turnContext?.taskAttachments && !organize);
           const scanner=body.stream!==false && !native && !review && !factualReview ? createTextToolScanner() : null;
           preview={shown:''};
           let leading='', deltaText='';
@@ -228,8 +241,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             attachmentAccount?.assertCurrent();
             started=true;
             if (event._cost) emit({_cost:event._cost});
-            if (review) return;
-            if (!scanner || typeof event.content!=='string' || signal.aborted) return;
+            if (review || signal.aborted) return;
+            if (event._thinking) showSummary(event._thinking.text, options.turn);
+            if (!scanner || typeof event.content!=='string') return;
             deltaText+=event.content;
             const part=scanner.push(event.content);
             if (!preview.shown && !part.trim()) { leading+=part; return; }
@@ -330,7 +344,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             : {role:'user',content:[{type:'text',text:content},...images.map(url=>({type:'image_url',image_url:{url}}))]});
           if (queue.length) portableReads.push(clean.at(-1));
         }
-        if (body.stream!==false && calls && !reply.native) {
+        // A later fact verdict may discard the entire preamble or replace it
+        // with a correction. Do not stream or subtract a prefix before then.
+        if (!factualReview && body.stream!==false && calls && !reply.native) {
           const prose=reply.textDecision.content;
           if (prose.trim()) {
             const shown=preview.shown;

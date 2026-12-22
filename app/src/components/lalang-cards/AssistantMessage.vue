@@ -9,6 +9,7 @@ manual disclosure persistence, and parent-owned copy/retry actions.
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
 import ExecutionSteps from './ExecutionSteps.vue'
+import { hasThinkingStep } from '../../utils/chat-workflow.js'
 
 defineOptions({ name: 'AssistantMessage', inheritAttrs: false })
 
@@ -101,7 +102,7 @@ function retryMessage() {
 
 <template>
   <article class="deeix-assistant-message" aria-label="助手回复" :aria-busy="activeStreaming" v-bind="$attrs">
-    <section v-if="hasThinking && !generationOnly" class="deeix-assistant-message__thinking">
+    <section v-if="hasThinking && !generationOnly && !hasThinkingStep(message)" class="deeix-assistant-message__thinking">
       <button
         :id="`${disclosureId}-trigger`"
         class="deeix-assistant-message__disclosure"

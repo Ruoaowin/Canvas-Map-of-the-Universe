@@ -303,5 +303,12 @@ export function createMediaSelectionService({ store, models }) {
     }
     return true;
   }
-  return { discover, update, updateParameters, validateForConfirm };
+  // A replay is valid only while the exact pending selection is still live.
+  function isPendingRevision(planId, revision, snapshotId) {
+    const batch = store.read('imageBatch', planId);
+    const plan = batch || store.read('task', planId);
+    return Boolean(plan && (batch ? !plan.confirmed : plan.status === 'confirmation_required') &&
+      plan.revision === revision && plan.modelSnapshotId === snapshotId);
+  }
+  return { discover, update, updateParameters, validateForConfirm, isPendingRevision };
 }

@@ -82,6 +82,29 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
     if(Object.keys(next).length)usage=next;
   };
   const emitText = text => { if (text) { content += text; onEvent({ content: text }); } };
+  // The provider's display channel is separate from assistant text and calls.
+  // Some endpoints repeat streamed text in a terminal snapshot. Only emit the
+  // new suffix, independently for each Responses summary part.
+  const summaries = new Map();
+  let summaryLength = 0;
+  function displaySummary(value, key = 'chat', snapshot = false) {
+    if (typeof value !== 'string' || !value || summaryLength >= 16384) return;
+    const previous = summaries.get(key) || '';
+    if (snapshot && !value.startsWith(previous)) return;
+    const suffix = value.slice(snapshot ? previous.length : 0);
+    if (!suffix) return;
+    const separator = !previous && summaries.size ? '\n\n' : '';
+    const text = (separator + suffix).slice(0, 16384 - summaryLength);
+    summaryLength += text.length;
+    summaries.set(key, previous + text.slice(separator.length));
+    onEvent({ _thinking: { text } });
+  }
+  function responseSummary(item, outputIndex) {
+    if (item?.type !== 'reasoning' || !Array.isArray(item.summary)) return;
+    item.summary.forEach((part, i) => {
+      if (part?.type === 'summary_text') displaySummary(part.text, `${outputIndex}:${i}`, true);
+    });
+  }
   function call(index, values = {}, append = false) {
     const old = calls.get(index) || { id: '', name: '', arguments: '' };
     calls.set(index, { ...old, ...values, arguments: append ? old.arguments + (values.arguments || '') : values.arguments ?? old.arguments });
@@ -100,12 +123,24 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
     if (protocol === 'anthropic') {
       if (payload.type === 'content_block_start' && payload.content_block?.type === 'tool_use') call(payload.index, { id: payload.content_block.id, name: payload.content_block.name, arguments: Object.keys(payload.content_block.input || {}).length ? JSON.stringify(payload.content_block.input) : '' });
       if (payload.delta?.type === 'text_delta') emitText(payload.delta.text);
-      if (payload.delta?.type === 'thinking_delta') onEvent({ _thinking: { text: payload.delta.thinking } });
+      if (payload.delta?.type === 'thinking_delta') displaySummary(payload.delta.thinking, payload.index ?? 0);
       if (payload.delta?.type === 'input_json_delta') call(payload.index, { arguments: payload.delta.partial_json }, true);
-      if (payload.type === 'message' || Array.isArray(payload.content)) for (const part of payload.content || []) { if (part.type === 'text') emitText(part.text); if (part.type === 'tool_use') call(part.id, { id: part.id, name: part.name, arguments: JSON.stringify(part.input || {}) }); }
+      if (Array.isArray(payload.content)) payload.content.forEach((part, index) => {
+        if (part.type === 'text') emitText(part.text);
+        if (part.type === 'thinking') displaySummary(part.thinking, index, true);
+        if (part.type === 'tool_use') call(part.id, { id: part.id, name: part.name, arguments: JSON.stringify(part.input || {}) });
+      });
     } else if (protocol === 'gemini') {
-      for (const part of payload.candidates?.[0]?.content?.parts || []) { if (part.thought) onEvent({ _thinking: { text: part.text || '' } }); else if (part.text) emitText(part.text); if (part.functionCall) call(calls.size, { id: 'gemini_' + crypto.randomUUID(), name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}), thoughtSignature: part.thoughtSignature }); }
+      for (const part of payload.candidates?.[0]?.content?.parts || []) { if (part.thought) displaySummary(part.text); else if (part.text) emitText(part.text); if (part.functionCall) call(calls.size, { id: 'gemini_' + crypto.randomUUID(), name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}), thoughtSignature: part.thoughtSignature }); }
     } else if (endpointMode === 'responses') {
+      const outputIndex = payload.output_index ?? 0;
+      const key = `${outputIndex}:${payload.summary_index ?? 0}`;
+      if (payload.type === 'response.reasoning_summary_text.delta') displaySummary(payload.delta, key);
+      if (payload.type === 'response.reasoning_summary_text.done') displaySummary(payload.text, key, true);
+      if (payload.type === 'response.reasoning_summary_part.done' && payload.part?.type === 'summary_text') displaySummary(payload.part.text, key, true);
+      if (payload.type === 'response.output_item.done') responseSummary(payload.item, outputIndex);
+      const output = payload.type === 'response.completed' ? payload.response?.output : payload.output;
+      if (Array.isArray(output)) output.forEach(responseSummary);
       if (payload.type === 'response.output_text.delta') emitText(payload.delta);
       if (payload.type === 'response.output_item.added' && payload.item?.type === 'function_call') call(payload.output_index, { id: payload.item.call_id, name: payload.item.name, arguments: payload.item.arguments || '' });
       if (payload.type === 'response.function_call_arguments.delta') call(payload.output_index, { arguments: payload.delta }, true);
@@ -127,7 +162,7 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
         }
         if (Array.isArray(message.tool_calls)) calls.clear();
       } else emitText(text);
-      if (delta.reasoning_content) onEvent({ _thinking: { text: delta.reasoning_content } });
+      displaySummary(delta.reasoning_summary ?? delta.reasoning_content, 'chat', Boolean(message && !choice.delta));
       for (const item of delta.tool_calls || []) call(item.index ?? item.id ?? calls.size, { ...(item.id ? { id: item.id } : {}), ...(item.function?.name ? { name: item.function.name } : {}), arguments: item.function?.arguments || '' }, true);
     }
   }

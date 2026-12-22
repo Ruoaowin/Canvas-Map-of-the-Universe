@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { startDesktopService } from './index.mjs';
-import { sourceBook } from './chat-agent.js';
+import { sourceBook, runAgent } from './chat-agent.js';
+import { resolveAgentTurnImages } from './agent-image-context.js';
 import { compileMediaPlan, mediaTasksTool, expandBatchTransform, templateAuditEvidence } from './batch-image-plan.js';
 import { estimateTokens } from '../../shared/context-budget.js';
 import { openStore } from './store.js';
@@ -150,14 +151,14 @@ function mockOutbound(t,{decision,failure=()=>false,pause=()=>0,review,acceptanc
   return {wires,finishes,chats,reviews,acceptanceReviews,output,restore,install:()=>{globalThis.fetch=handler;},setAppOrigin:value=>{appOrigin=value;},peak:()=>peak,resetPeak:()=>{peak=0;},inFlight:()=>inFlight};
 }
 
-async function serviceFixture(t,{mock,assets=[],account=authority(),dataDir:existingDir}={}) {
+async function serviceFixture(t,{mock,assets=[],account=authority(),dataDir:existingDir,storedChat=false}={}) {
   const base=process.env.BATCH_TEST_TMP || join(import.meta.dirname,'..','..','node_modules','.cache');
   await mkdir(base,{recursive:true});
   const dataDir=existingDir || await mkdtemp(join(base,'.orchestrator-fixture-'));
   const binding={references:[],root:'verified-root',continued:false};
   const service=await startDesktopService({dataDir,sessionToken:token,sealSecret:String,openSecret:String,
     platform:{status:async()=>({connected:false,account:null}),captureAttachmentAccount:account.resolveAgentAccount,request(){assert.fail('External platform calls are forbidden');}},
-    agentImageContracts:{resolveAgentAccount:account.resolveAgentAccount,async resolveAgentTurnImages(){
+    agentImageContracts:{resolveAgentAccount:account.resolveAgentAccount,resolveAgentTurnImages:storedChat ? resolveAgentTurnImages : async () => {
       return {references:binding.references,continued:binding.continued,taskId:binding.root,scope:{project:scope.project,session:scope.session,thread:scope.thread,account:''}};
     }},
   });
@@ -784,6 +785,203 @@ test('await_confirmation without a real pending plan re-enters Agent decision an
 test('audit transport or invalid protocol response never passes an unverified action claim',async t=>{
   const files=(await makeFiles()).slice(0,1),mock=mockOutbound(t,{decision:()=> '我已经把三张图全部修改完成。',review:()=>{throw Error('audit fixture unavailable');}}),fixture=await serviceFixture(t,{mock,assets:files});
   const answer=await fixture.chat();assert.match(answer.content,/暂时无法完成执行事实核验/);assert.doesNotMatch(answer.content,/已经把三张图全部修改完成/);assert.equal(answer.tasks.length,0);assert.equal(answer.batch,undefined);assert.equal(mock.wires.length,0);
+});
+
+test('stored chat with 2 or 50 local images: both planners cover all current files while vision receives at most 8',async t=>{
+  let decision;
+  const mock=mockOutbound(t,{decision:()=>decision});
+  const {req,chat,dataDir}=await serviceFixture(t,{mock,storedChat:true});
+  const {project}=await req('/api/canvas/projects',{name:'离线素材登记'},'POST',201);
+  const bound={owner:'desktop',account:'',project:project.id,session:'home',thread:'home'};
+  const files=[];
+  for(let i=0;i<50;i++) {
+    const name=`ref-${i+1}.png`, path=join(dataDir,name);
+    await writeFile(path,await png(15,i+1,23));
+    const {material}=await req('/api/desktop/local-materials',{scope:bound,path,name},'POST',201);
+    files.push({kind:'image',assetId:material.id,name});
+  }
+  for (const count of [2,50]) {
+    const id=`turn-${count}`, selected=files.slice(0,count);
+    const message={role:'user',c:'分别制作白底图',id,ownerUserId:bound.owner,studioCreationThreadId:bound.thread,agentImageScope:bound,
+      files:selected,agentImageTask:{id,keys:selected.map(file=>`${id}:${file.assetId}`)}};
+    await req(`/api/desktop/projects/${project.id}/chat`,{sessionId:'canvas',messages:[message]},'PUT');
+    const options={sessionId:bound.session,turnContext:{projectId:project.id,taskAttachments:{projectId:project.id,thread:bound.thread,messageId:id}}};
+    const targets={source:'current_submission',selection:'all'};
+    for (decision of [call('plan_batch_transform',{targets,goal:message.c,prompt:'制作白底图'}),
+      call('plan_media_tasks',{goal:message.c,tasks:selected.map((_,i)=>({tool:'generate_image',title:`图${i+1}`,prompt:'制作白底图',references:[i+1]}))})]) {
+      const answer=await chat(200,options);
+      assert.equal(answer.batch?.status,'confirmation_required',answer.content);
+      assert.deepEqual(answer.batch.items.map(row=>row.bindings[0].assetId),selected.map(file=>file.assetId));
+      const evidence=JSON.parse(mock.reviews.at(-1).chat.messages[1].content);
+      assert.equal(evidence.availableSources.length,count);
+      assert.ok(evidence.availableSources.every(row=>row.origin==='current' && row.usable));
+      assert.equal(evidence.availableSources.filter(row=>row.attached).length,Math.min(count,8));
+      assert.doesNotMatch(JSON.stringify(evidence.availableSources),/assetId|localPath|sha256|input/);
+      assert.equal(mock.chats.at(-1).messages.at(-1).content.filter(part=>part.type==='image_url').length,Math.min(count,8));
+    }
+  }
+  assert.equal(mock.wires.length,0);
+});
+
+test('three edits restore the right originals, share one catalogue with visual reads and audits, and keep overrides local',async t=>{
+  const files=(await makeFiles()).slice(0,3), colors=['黑色','银灰色','棕黑色'];
+  const template={goal:'各做一张白底图',prompt:'制作白底图',targets:{source:'current_submission',selection:'all'}};
+  const decisions=[call('plan_batch_transform',template),call('get_artifact_lineage',{sources:[1,2,3]}),
+    call('read_images',{sources:[4,5,6]}),call('read_context',{}),call('plan_batch_transform',{
+      goal:'三张提高清晰度，银灰色单独去闪点',prompt:'提高清晰度',targets:{source:'available',selection:'listed',numbers:[1,2,3]},
+      overrides:colors.map((title,i)=>({number:i+1,title,references:[i+4],...(i===1?{prompt:'提高清晰度，去闪点'}:{})})),
+    })];
+  const mock=mockOutbound(t,{decision:()=>decisions.shift()});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const first=await fixture.chat();
+  assert.equal(first.batch?.status,'confirmation_required',first.content);
+  await fixture.mutate(first.batch,'confirm');
+  const generated=await fixture.wait(first.batch);
+  fixture.binding.references=[];
+  const next=await fixture.chat();
+  assert.equal(next.batch?.status,'confirmation_required',next.content);
+  assert.equal(mock.wires.length,3,'the new plan must not generate before confirmation');
+  const audit=JSON.parse(mock.reviews.at(-1).chat.messages[1].content);
+  const turns=mock.chats.at(-1).messages;
+  const read=name=>JSON.parse(turns.find(row=>row.role==='tool' && row.name===name).content);
+  const restored=read('get_artifact_lineage');
+  assert.deepEqual(restored.assets.map(row=>row.originalReferences[0].number),[4,5,6]);
+  assert.equal(restored.sources.length,6);
+  assert.deepEqual(read('read_context').sources,restored.sources);
+  assert.deepEqual(audit.availableSources,restored.sources);
+  assert.deepEqual(audit.workspaceState.latestPlan.items.map(item=>item.references),[[4],[5],[6]]);
+  const visuals=turns.find(row=>row.role==='user' && Array.isArray(row.content) && row.content.some(p=>p.type==='image_url'));
+  assert.deepEqual(visuals.content.filter(p=>p.type==='image_url').map(p=>p.image_url.url),files.map(f=>`data:image/png;base64,${f.bytes.toString('base64')}`));
+  assert.deepEqual(next.batch.items.map(item=>item.prompt.includes('去闪点')),[false,true,false]);
+  assert.deepEqual(next.batch.items.map(item=>item.bindings.map(b=>b.assetId)),files.map((_,i)=>[generated.items[i].outputs[0].id,fixture.entries[i].id]));
+  await fixture.mutate(next.batch,'confirm');
+  const done=await fixture.wait(next.batch);
+  assert.equal(done.completed,3);
+  for (const [i,title] of colors.entries()) {
+    const item=done.items.find(row=>row.title===title),wire=mock.wires.find(row=>row.requestId===item.taskId);
+    assert.deepEqual(wire.refs.map(ref=>ref.sha256),[generated.items[i].outputs[0].sha256,files[i].sha256]);
+  }
+});
+
+test('restored originals and overflow keep their numbers without expanding current_submission to include history',()=>{
+  const refs=Array.from({length:50},(_,i)=>({assetId:`new_${i}`,origin:'current'}));
+  const book=sourceBook({},refs.slice(0,8),{tasks:{},store:{list:()=>[]},assets:{get:id=>({mime:'image/png',localPath:'hidden',
+    ...(id==='new_0'?{provenance:{originalRefIds:['original']}}:{})})},scopedImages:{continued:true,overflow:[{assetId:'old',origin:'history'},...refs.slice(8)]}});
+  const restored=book.lineage([1]).assets[0].originalReferences[0].number;
+  assert.equal(restored,52);
+  assert.equal(book.lineage([1]).assets[0].originalReferences[0].number,restored);
+  const each=(source,numbers)=>expandBatchTransform({goal:'批处理',prompt:'编辑',targets:{source,...(numbers?{selection:'listed',numbers}:{selection:'all'})}},book);
+  assert.deepEqual(each('current_submission').rows.map(row=>row.bindings[0].assetId),refs.map(r=>r.assetId));
+  assert.equal(each('available',[restored]).rows[0].bindings[0].assetId,'original');
+  assert.throws(()=>each('current_submission',[restored]),{code:'DESKTOP_TEMPLATE_SELECTION_INVALID'});
+  book.syncCollection({entries:[{assetId:'new_0',active:false}]});
+  assert.equal(each('current_submission').rows.length,49);
+  assert.equal(book.picked([2])[0].input.assetId,'new_1');
+  assert.throws(()=>book.picked([1]),/已移除/);
+  assert.throws(()=>each('available',[1]),{code:'DESKTOP_TEMPLATE_SELECTION_INVALID'});
+  book.syncCollection({entries:[{assetId:'new_0',active:false},{assetId:'new_0',active:true}]});
+  assert.equal(book.picked([1])[0].input.assetId,'new_0');
+  assert.equal(book.input.length,52);
+});
+
+test('structured but incomplete fact verdicts never release a false success or discard an existing card',async()=>{
+  const claim='三张图已全部生成';
+  const common={body:{turnContext:{taskAttachments:{}}},signal:new AbortController().signal,book:{input:[],scoped:true,picked:()=>[]},stage(){},feedback:async()=>{}};
+  for(const bad of [{verdict:'revise'},{verdict:'revise',correction:'  '},{verdict:'revise',correction:1},
+    {verdict:'continue'},{verdict:'continue',remainingGoal:'补齐',requiredEvidence:'not an array'},{verdict:'clarify'},{verdict:'blocked',reason:' '}]) {
+    const answer=await runAgent({...common,ask:async({review})=>review?{content:JSON.stringify(bad)}:{native:true,tools:[],content:claim}});
+    assert.match(answer.content,/暂时无法完成执行事实核验/);
+    assert.ok(!answer.content.includes(claim));
+  }
+  const answer=await runAgent({...common,batchTurn:{taskId:'t'},imageBatches:{stage:async(_,p)=>({batch:{...p,items:p.rows}})},
+    ask:async({turn})=>turn==='audit-facts'?{content:'{"verdict":"revise"}'}:turn==='audit-plan'?{content:'{"verdict":"accept"}'}:
+      {native:false,tools:[mediaTasksTool],textDecision:{content:claim,calls:[call('plan_media_tasks',{goal:'起草',tasks:[{tool:'generate_image',prompt:'创作'}]})]}}});
+  assert.equal(answer.batch.items.length,1);
+  assert.match(answer.content,/尚未提交生成/);
+  assert.ok(!answer.content.includes(claim));
+});
+
+test('repeated writes reuse one receipt then stop, without blocking another version, target or later plan',async()=>{
+  const use=(targetId,outputId)=>call('adopt_artifact_version',{targetId,outputId});
+  const a=use('target_a','v1'), b=use('target_b','v1'), change=use('target_a','v2');
+  const next=call('plan_media_tasks',{goal:'修改',tasks:[{tool:'generate_image',prompt:'提升清晰度',references:[1]}]});
+  const writes=[],events=[],receipts=[];
+  async function run(sequence) {
+    let count=0;
+    const {book}=catalog(1);
+    book.adopt=(id,currentOutputId)=>{writes.push([id,currentOutputId]);return {id,currentOutputId,versions:[{revision:1,outputIds:[currentOutputId]}]}};
+    const answer=await runAgent({body:{},book,batchTurn:{taskId:'t'},signal:new AbortController().signal,stage(){},trace:e=>events.push(e),
+      imageBatches:{stage:async(_,p)=>({batch:{...p,items:p.rows}})},feedback:async(_,calls,values)=>receipts.push(values[0]),
+      ask:async({review})=>{if(review)return {content:'{"verdict":"accept"}'};const c=sequence[count++]||a;
+        return {native:true,tools:[{name:c.name}],toolCalls:[{id:`call-${count}`,function:{name:c.name,arguments:JSON.stringify(c.args)}}]};}});
+    return {count,answer};
+  }
+  const stopped=await run([a,a,a]);
+  assert.equal(stopped.count,3);assert.match(stopped.answer.content,/停止重复调用/);
+  assert.equal(writes.length,1);assert.equal(receipts[1].reused,true);
+  const continued=await run([a,a,b,change,a,next]);
+  assert.equal(continued.answer.batch.items.length,1);
+  assert.deepEqual(writes.slice(1),[['target_a','v1'],['target_b','v1'],['target_a','v2'],['target_a','v1']]);
+  assert.ok(events.every(row=>row.status==='success'));
+  assert.equal(events.at(-1).expandedTasks,1);
+});
+
+test('remove, replay and restore flow through the real collection without renumbering template targets',async t=>{
+  const files=(await makeFiles()).slice(0,3);
+  const plan=call('plan_batch_transform',{goal:'仅处理活动素材',prompt:'校色',targets:{source:'current_submission',selection:'all'}});
+  let remove,step=0;
+  const mock=mockOutbound(t,{decision:({messages})=>{
+    const last=()=>JSON.parse(messages.findLast(row=>row.role==='tool').content);
+    switch (++step) {
+      case 1: return call('list_assets',{});
+      case 2: {
+        const {items}=last();assert.deepEqual(items.map(item=>item.sourceNumber),[1,2,3]);
+        remove=call('manage_assets',{action:'remove',refs:[items[1].refId]});return remove;
+      }
+      case 3: assert.equal(last().removed,1);return remove;
+      case 4: assert.equal(last().reused,true);return plan;
+      case 5: return call('manage_assets',{action:'add',numbers:[2]});
+      case 6: assert.equal(last().added,1);return plan;
+      default: throw Error('Unexpected additional turn');
+    }
+  }});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  const partial=await fixture.chat(), restored=await fixture.chat();
+  assert.deepEqual(partial.batch.items.map(row=>row.bindings[0].number),[1,3]);
+  assert.deepEqual(restored.batch.items.map(row=>row.bindings[0].assetId),fixture.entries.map(row=>row.id));
+  assert.equal(mock.wires.length,0);
+});
+
+test('repeat selection with reordered task IDs does not increment the pending plan revision twice',async t=>{
+  let phase=0,choice;
+  const mock=mockOutbound(t,{decision:chat=>{
+    if (++phase===1) return call('plan_media_tasks',{goal:'两个目标',tasks:['一','二'].map(title=>({tool:'generate_image',title,prompt:title}))});
+    if (phase===2) return call('choose_media_model',choice);
+    if (phase===3) return call('choose_media_model',{...choice,taskIds:choice.taskIds.slice().reverse(),revision:1});
+    const receipt=JSON.parse(chat.messages.at(-1).content);
+    assert.equal(receipt.reused,true);assert.equal(receipt.revision,1);return '已调整当前计划，等待确认。';
+  }});
+  const fixture=await serviceFixture(t,{mock});
+  const {batch}=await fixture.chat(),planId=batch.batchProposalId;
+  const menu=await fixture.req(`/api/desktop/generation-plans/${planId}/models`),group=menu.groups[0];
+  choice={planId,revision:0,snapshotId:menu.snapshotId,groupKey:group.key,candidateRef:group.candidates[0].ref,taskIds:group.taskIds};
+  const result=await fixture.chat();
+  assert.match(result.content,/已调整当前计划/);
+  assert.equal((await fixture.status(batch)).revision,1);assert.equal(mock.wires.length,0);
+});
+
+test('visual analysis jobs and retries are not resubmitted by a repeated decision',async()=>{
+  const job={id:'j',status:'running',total:1,shards:[],collectionRevision:1};
+  let creates=0,retries=0;
+  const material={collectionId:'c',scope,analysis:{createWithBudget:async()=>{creates++;return job},retry:()=>{retries++;return job},get:()=>job}};
+  const calls=[call('inspect_assets',{refs:['a','b']}),call('inspect_assets',{refs:['b','a']}),
+    call('retry_asset_analysis',{jobId:'j',shardId:'s'}),call('retry_asset_analysis',{jobId:'j',shardId:'s'})];
+  const replies=[];
+  const result=await runAgent({body:{},book:{},material,signal:new AbortController().signal,stage(){},feedback:async(_,c,v)=>replies.push(v[0]),
+    ask:async()=>{const op=calls.shift();return op?{native:false,tools:[{name:op.name}],textDecision:{calls:[op],content:''}}:{native:true,content:'正在分析。'}}});
+  assert.equal(creates,1);assert.equal(retries,1);
+  assert.deepEqual(replies.map(row=>Boolean(row.reused)),[false,true,false,true]);
+  assert.equal(result.content,'正在分析。');
 });
 
 test('a 300-target parent plan creates three nonduplicating execution partitions for one confirmation',async t=>{

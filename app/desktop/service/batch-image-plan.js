@@ -138,29 +138,33 @@ export function expandBatchTransform(args = {}, book, body = {}, context = {}) {
   const targetFields=new Set(['source','selection','numbers']),unknownTarget=Object.keys(targets).find(key=>!targetFields.has(key));check(!unknownTarget,`targets 不支持字段 ${unknownTarget||''}`,'DESKTOP_TEMPLATE_UNKNOWN_FIELD');
   const source = targets.source;
   check(['current_submission', 'available'].includes(source), 'targets.source 仅支持 current_submission 或 available');
+  // Scope selection uses the live public directory. compileMediaPlan then binds
+  // the same numbers via book.picked, just like a non-template plan.
+  const directory = book.input;
   check(['all','listed'].includes(targets.selection),'targets.selection 必须明确为 all 或 listed','DESKTOP_TEMPLATE_SELECTION_REQUIRED');
   if(targets.selection==='all')check(!Object.hasOwn(targets,'numbers'),'selection=all 不能同时携带 targets.numbers，请删除编号或改用 listed','DESKTOP_TEMPLATE_SELECTION_CONFLICT');
   if(targets.selection==='listed'){
     check(Array.isArray(targets.numbers)&&targets.numbers.length>0,'selection=listed 必须提供非空 numbers 数组','DESKTOP_TEMPLATE_SELECTION_EMPTY');
     check(targets.numbers.length<=IMAGE_BATCH_LIMIT,'targets.numbers 数量超过父计划容量','DESKTOP_TEMPLATE_SELECTION_CONFLICT');
-    check(targets.numbers.every(n=>Number.isInteger(n)&&n>=1&&n<=book.input.length),'targets.numbers 含类型错误或超出当前目录范围的编号','DESKTOP_TEMPLATE_SELECTION_INVALID');
+    check(targets.numbers.every(n=>Number.isInteger(n)&&n>=1&&n<=directory.length),'targets.numbers 含类型错误或超出当前目录范围的编号','DESKTOP_TEMPLATE_SELECTION_INVALID');
     check(new Set(targets.numbers).size===targets.numbers.length,'targets.numbers 含重复编号，请去重后再提交','DESKTOP_TEMPLATE_SELECTION_INVALID');
   }
-  const available = book.input.map((entry, index) => ({ ...entry, number: entry.number || index + 1 }));
-  const selected = targets.selection === 'all'
-    ? available.filter(entry => source === 'available' || entry.origin === 'current')
-    : targets.selection === 'listed'
-      ? targets.numbers.map(number => available.find(entry => entry.number === number && (source === 'available' || entry.origin === 'current')))
-      : null;
-  check(Array.isArray(selected) && selected.length > 0 && selected.every(Boolean), 'listed 编号含不属于所选来源范围的素材，未创建任何计划','DESKTOP_TEMPLATE_SELECTION_INVALID');
+  const available = new Map();
+  for (const [index, entry] of directory.entries()) {
+    if (entry.removed || (source === 'current_submission' && entry.origin !== 'current')) continue;
+    const number = entry.number || index + 1;
+    available.set(number, {number, label:entry.label, usable:entry.usable});
+  }
+  const selected = targets.selection === 'all' ? [...available.values()] : targets.numbers.map(n=>available.get(n));
+  check(selected.length > 0 && selected.every(Boolean), '所选范围没有可用目标或包含范围外素材，未创建任何计划','DESKTOP_TEMPLATE_SELECTION_INVALID');
   check(selected.length <= IMAGE_BATCH_LIMIT, `单份父计划最多展开 ${IMAGE_BATCH_LIMIT} 个目标；超出总容量时不会截断，请明确拆分多个父计划`);
-  check(selected.every(entry => entry.usable !== false && entry.input?.assetId), '目标目录包含失效素材，请先核对素材有效性');
+  check(selected.every(entry => entry.usable !== false), '目标目录包含失效素材，请先核对素材有效性');
   const tool = args.operation || 'generate_image';
   check(TASK_PLAN_TOOLS.includes(tool), 'operation 仅支持 generate_image 或 generate_video');
   check(args.mapping === undefined || args.mapping === 'each', 'mapping 仅支持 each；多对一、多对多或任意依赖请使用 plan_media_tasks');
   check(typeof args.prompt === 'string' && args.prompt.trim(), '缺少公共任务提示词');
   const commonRefs = args.references === undefined ? [] : args.references;
-  const validRefs = refs => Array.isArray(refs) && refs.every(n => Number.isInteger(n) && n >= 1 && n <= book.input.length);
+  const validRefs = refs => Array.isArray(refs) && refs.every(n => Number.isInteger(n) && n >= 1 && n <= directory.length);
   check(validRefs(commonRefs) && commonRefs.length <= 7, 'references 需为已核验目录编号；因每个目标会占用1个主体槽位，公共附加参考最多7项');
   const count = args.countPerTarget === undefined ? 1 : args.countPerTarget;
   const rawOverrides = args.overrides === undefined ? [] : args.overrides;
