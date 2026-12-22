@@ -1697,8 +1697,8 @@
           <div class="ga-panel" :class="{ 'ga-panel--drag': assistantDragOver }" @dragenter.prevent="onAssistantDragEnter" @dragover.prevent="onAssistantDragOver" @dragleave.prevent="onAssistantDragLeave" @drop.prevent="onAssistantDrop">
             <div class="ga-head">
               <WorkspaceChatTree v-if="isDesktopStudio && activePage==='workspace' && activeProjectId" :key="activeProjectId"
-                :current="branchCurrent" :archives="branchArchives" :disabled="branchSaving"
-                @select="switchBranch" @create="switchBranch('')" @remove="removeWorkspaceChat" />
+                :current="branchCurrent" :archives="workspaceTreeArchives" :disabled="branchSaving"
+                @select="selectWorkspaceSession" @create="switchBranch('')" @remove="removeWorkspaceSession" />
               <div class="ga-actions">
                 <button v-if="isAdmin" type="button" class="ga-icon-btn" :class="{ 'is-preview-on': lalangCardPreviewActive }" :title="lalangCardPreviewActive ? '移除消息卡预览' : '消息卡预览 · 注入各场景示例卡'" :aria-label="lalangCardPreviewActive ? '移除消息卡预览' : '消息卡预览'" @click="toggleLalangCardPreviews">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M7 13h7"/><path d="M7 16.5h4"/></svg>
@@ -13428,7 +13428,35 @@ const creationToolTraces = computed(() => {
   }
   return rows
 })
-const studioCreationHistory = computed(() => Array.from(studioCreationThreads.value.values(), ({ id, title }) => ({ id, title })).reverse())
+const CREATIVE_SESSION_PREFIX = '@creative:', BRANCH_SESSION_PREFIX = '@branch:'
+const workspaceCreativeSessions = computed(() => Array.from(studioCreationThreads.value.values(), thread => ({
+  id: `${CREATIVE_SESSION_PREFIX}${thread.id}`, title: thread.title || '创作对话',
+  created: Math.min(...thread.messages.map(message => Number(message.createdAt) || Number(message.created) || 0), Date.now()), parent: null,
+})))
+const studioCreationHistory = computed(() => {
+  const creative = Array.from(studioCreationThreads.value.values(), ({ id, title }) => ({ id, title }))
+  const branches = [branchCurrent.value, ...branchArchives.value].filter(Boolean).map(row => ({ id: `${BRANCH_SESSION_PREFIX}${row.id}`, title: row.title || '主会话' }))
+  return [...branches, ...creative].reverse()
+})
+const workspaceTreeArchives = computed(() => [...branchArchives.value, ...workspaceCreativeSessions.value.filter(row => row.id !== `${CREATIVE_SESSION_PREFIX}${studioCreationThreadId.value}`)])
+function workspaceSessionId(id) {
+  const value = String(id || '')
+  return value.startsWith(CREATIVE_SESSION_PREFIX) ? value.slice(CREATIVE_SESSION_PREFIX.length) : value.startsWith(BRANCH_SESSION_PREFIX) ? value.slice(BRANCH_SESSION_PREFIX.length) : value
+}
+function selectWorkspaceSession(id) {
+  if (String(id).startsWith(CREATIVE_SESSION_PREFIX)) {
+    const real = workspaceSessionId(id)
+    if (!studioCreationThreads.value.has(real)) return
+    studioCreationThreadId.value = real
+    activePage.value = 'creation'
+    return
+  }
+  return switchBranch(id)
+}
+function removeWorkspaceSession(id) {
+  const real = workspaceSessionId(id)
+  return String(id).startsWith(CREATIVE_SESSION_PREFIX) ? deleteStudioCreationThread(real) : removeWorkspaceChat(real)
+}
 const studioPromptHistorySeed = computed(() => {
   const rows = [], seen = new Set()
   for (let index = chatMsgs.value.length - 1; index >= 0 && rows.length < 50; index--) {
@@ -13441,13 +13469,15 @@ const studioPromptHistorySeed = computed(() => {
   }
   return rows
 })
-function selectStudioCreationThread(id) {
+async function selectStudioCreationThread(id) {
+  if (String(id || '').startsWith(BRANCH_SESSION_PREFIX)) { await switchBranch(workspaceSessionId(id)); return }
   if (chatBusy.value || projectBusy.value || studioCreationHome.value?.busy) return
   if (id && !studioCreationThreads.value.has(id)) return
   studioCreationThreadId.value = id
   if (!id) nextTick(() => studioCreationHome.value?.focusPrompt())
 }
 async function deleteStudioCreationThread(id) {
+  if (String(id || '').startsWith(BRANCH_SESSION_PREFIX)) { await removeWorkspaceChat(workspaceSessionId(id)); return }
   if (chatBusy.value || projectBusy.value || studioCreationHome.value?.busy) return
   const thread = studioCreationThreads.value.get(id)
   if (!thread?.messages.length) return
