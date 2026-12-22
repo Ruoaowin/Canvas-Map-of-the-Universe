@@ -97,12 +97,12 @@ test('镜像安装包 404 → GitHub 系统路径；系统路径断开 → GitHu
   }
 })
 
-test('系统路径元数据 503 时用 GitHub 实际可达直连路径下载', async t => {
-  const f=await fixture(t,{mirrorMeta:res=>status(res,404),githubMeta:(res,mode)=>mode==='system'?status(res,503):json(res,github)})
+test('镜像元数据不可达时仍先验证官网直连候选，再回退 GitHub 可达路径', async t => {
+  const f=await fixture(t,{mirrorMeta:res=>status(res,404),mirrorGet:res=>status(res,404),githubMeta:(res,mode)=>mode==='system'?status(res,503):json(res,github)})
   const offer=await f.discover();assert.equal(offer.notice.route,'direct')
   assert.ok(offer.notice.routeFailures.some(e=>e.source==='github'&&e.route==='system'&&e.reason==='http-temporary'))
   assert.equal(await finish(f,offer.installer).then(s=>s.phase),'ready')
-  assert.deepEqual(transfers(f).map(c=>[c.mode,c.url]),[['direct',githubAsset]])
+  assert.deepEqual(transfers(f).map(c=>[c.mode,c.url]),[['direct',mirrorAsset],['direct',githubAsset]])
 })
 
 test('镜像等响应超时、无进度、503 都明确区分；切换后不带 Range 或 If-Range', async t => {
@@ -118,12 +118,12 @@ test('镜像等响应超时、无进度、503 都明确区分；切换后不带 
   }
 })
 
-test('镜像落后、单边覆盖、元数据身份冲突、双源失败均不误判', async t => {
+test('镜像元数据落后不改变公告判断；慢源仍可切换经哈希校验的官网同版本包，其余异常不误判', async t => {
   const f = await fixture(t, { mirrorMeta: res => json(res, oldMirror) })
   const v = await f.discover(); assert.equal(v.notice.decision,'mirror-older'); assert.equal(v.notice.version,version)
   assert.equal(v.notice.mirrorAvailable,false)
   assert.equal(await finish(f, v.installer).then(s=>s.phase), 'ready')
-  assert.ok(transfers(f).every(c => !c.url.startsWith(host)))
+  assert.ok(transfers(f).some(c => c.url === mirrorAsset))
   const single = await fixture(t, { mirrorMeta: res => json(res,oldMirror), githubMeta: res => status(res,503) })
   assert.equal((await single.discover()).notice.coverage,'mirror-only'); assert.equal((await single.discover()).installer,null)
   const conflict = await fixture(t,{ mirrorMeta: res=>json(res,{...mirror,assetId:200}) })
@@ -175,7 +175,7 @@ test('受控重定向不携带旧片段，目标必须在项目 CDN 范围', asy
   for (const safe of [true,false]) {
     await t.test(`redirect allowed=${safe}`,async t=>{
       let first = true
-      const f = await fixture(t,{mirrorMeta: res=>status(res,404),githubGet:(res,c)=>{
+      const f = await fixture(t,{mirrorMeta: res=>status(res,404),mirrorGet:res=>status(res,404),githubGet:(res,c)=>{
         if (c.url === cdn) return data(res)
         if (first) { first = false; return stall(res) }
         res.writeHead(302,{Location:safe?cdn:'https://release-assets.githubusercontent.com/github-production-release-asset/2/fixture'});res.end()
@@ -183,7 +183,7 @@ test('受控重定向不携带旧片段，目标必须在项目 CDN 范围', asy
       const a=(await f.discover()).installer,u=f.client();u.start(a)
       await until(async()=> (await stat(join(f.dir,part)).catch(()=>null))?.size === prefix);await u.pause();u.start(a)
       assert.equal((await u.settled()).phase,safe?'ready':'failed')
-      assert.deepEqual(transfers(f).map(c=>[c.url,c.range]), [[githubAsset,undefined],[githubAsset,`bytes=${prefix}-`],...(safe?[[githubAsset,undefined],[cdn,undefined]]:[])])
+      assert.deepEqual(transfers(f).map(c=>[c.url,c.range]), [[mirrorAsset,undefined],[githubAsset,undefined],[githubAsset,`bytes=${prefix}-`],...(safe?[[githubAsset,undefined],[cdn,undefined]]:[])])
     })
   }
 })

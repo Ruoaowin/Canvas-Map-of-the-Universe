@@ -147,6 +147,14 @@ export async function checkRelease(current, installed, { endpoint = latestEndpoi
   // Avoid advertising a stale mirror or an unproven exact-version path.
   const routes = []
   if (selected === web) routes.push(...modesAfter(web.route.mode).map(mode => mirrorRoute(w.url, mode)))
+  else {
+    // GitHub may win discovery because the domestic metadata endpoint was
+    // briefly unavailable or its cached manifest was older. The official
+    // exact-version package URL is still a valid measured fallback: its bytes
+    // are checked against the GitHub release identity before handoff.
+    const official = `${site}/downloads/studio/${selected.installer.name}`
+    routes.push(mirrorRoute(official, 'direct'))
+  }
   for (const mode of modesAfter(github.route?.mode ?? 'system')) routes.push(...githubRoutes(selected.installer, mode))
   const offer = installed && newer(selected.notice.version, current)
   return { installer: offer ? { ...selected.installer, routes } : null, notice: {
