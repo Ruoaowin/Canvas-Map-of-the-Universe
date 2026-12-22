@@ -412,27 +412,41 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     res.json({ ok: !['failed', 'cancelled'].includes(state), status: state, progress: row.progress || 0, item: row.outputs?.[0], error: row.error?.message, pollError: row.pollError });
   });
   const batchPath = '/api/desktop/image-batches/:id';
-  app.post('/api/desktop/asset-collections', (req,res)=>res.json({collection:assetCatalog.create({scope:req.body?.scope||{},title:req.body?.title})}));
-  app.get('/api/desktop/asset-collections', (req,res)=>res.json({collections:assetCatalog.list(req.query||{})}));
-  app.get('/api/desktop/asset-collections/:id', (req,res)=>res.json({collection:assetCatalog.get(req.params.id,req.query)}));
-  app.post('/api/desktop/asset-collections/:id/append', (req,res)=>res.json(assetCatalog.append(req.params.id,req.body?.scope,req.body?.assetIds)));
-  app.post('/api/desktop/asset-collections/:id/remove', (req,res)=>res.json({collection:assetCatalog.remove(req.params.id,req.body?.scope,req.body?.refId)}));
+  app.use(['/api/desktop/asset-collections','/api/desktop/local-materials'],async (req,res,next)=>{
+    const supplied=req.body?.scope ?? req.query;
+    const principal=await (agentImageContracts.resolveAgentAccount || agentImages.resolveAgentAccount)(platform);
+    principal.assertCurrent();
+    if (supplied?.account!==undefined && supplied.account!==principal.account) throw agentImages.agentAccountChanged();
+    req.materialScope={...supplied,owner:req.user.id,account:principal.account};
+    req.assertMaterialAccount=principal.assertCurrent;
+    next();
+  });
+  app.post('/api/desktop/asset-collections', (req,res)=>res.json({collection:assetCatalog.create({scope:req.materialScope,title:req.body?.title})}));
+  app.get('/api/desktop/asset-collections', (req,res)=>res.json({collections:assetCatalog.list(req.materialScope)}));
+  app.get('/api/desktop/asset-collections/:id', (req,res)=>res.json({collection:assetCatalog.get(req.params.id,req.materialScope)}));
+  app.post('/api/desktop/asset-collections/:id/append', (req,res)=>res.json(assetCatalog.append(req.params.id,req.materialScope,req.body?.assetIds)));
+  app.post('/api/desktop/asset-collections/:id/remove', (req,res)=>res.json({collection:assetCatalog.remove(req.params.id,req.materialScope,req.body?.refId)}));
   // Full-text document persistence was retired in favour of local path
   // references. Keep explicit responses so stale callers cannot silently
   // assume that a new body copy was stored.
   for (const stalePath of ['/api/desktop/document-materials','/api/desktop/document-materials/:id']) {
     app.all(stalePath, (_req,res)=>res.status(410).json({ok:false,code:'DESKTOP_DOCUMENT_STORAGE_RETIRED',error:'文档正文不再入库，请使用本地路径素材登记与按需读取接口'}));
   }
-  app.post('/api/desktop/local-materials', async (req,res)=>res.status(201).json({material:await localPathMaterials.register(req.body||{})}));
-  app.get('/api/desktop/local-materials', (req,res)=>res.json({materials:localPathMaterials.list(req.query||{})}));
-  app.get('/api/desktop/local-materials/:id', async (req,res)=>{const found=await localPathMaterials.status(req.params.id,req.query||{});res.json({material:found.row,state:found.state,observed:found.observed});});
+  app.post('/api/desktop/local-materials', async (req,res)=>{
+    const {path,name,mime}=req.body||{};
+    const material=await localPathMaterials.register({path,name,mime,scope:req.materialScope});
+    req.assertMaterialAccount();res.status(201).json({material});
+  });
+  app.get('/api/desktop/local-materials', (req,res)=>res.json({materials:localPathMaterials.list(req.materialScope)}));
+  app.get('/api/desktop/local-materials/:id', async (req,res)=>{const found=await localPathMaterials.status(req.params.id,req.materialScope);req.assertMaterialAccount();res.json({material:found.row,state:found.state,observed:found.observed});});
   app.get('/api/desktop/local-materials/:id/content', async (req,res)=>{
-    const file=await localPathMaterials.resolveForRead(req.params.id,req.query||{}),info=await localPathMaterials.status(req.params.id,req.query||{});
+    const file=await localPathMaterials.resolveForRead(req.params.id,req.materialScope),info=await localPathMaterials.status(req.params.id,req.materialScope);
+    req.assertMaterialAccount();
     const length=info.observed.size,range=/^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range||''));let start=0,end=Math.max(0,length-1),status=200;
     if(range){const from=range[1]===''?null:Number(range[1]),to=range[2]===''?null:Number(range[2]);if(from===null&&to!==null){start=Math.max(0,length-to);}else{start=from??0;if(to!==null)end=Math.min(length-1,to);}if(start>end||start>=length){res.status(416).set('Content-Range',`bytes */${length}`).end();return;}status=206;res.set('Content-Range',`bytes ${start}-${end}/${length}`);}
     res.status(status).set({'Content-Type':info.row.mime,'Content-Length':String(end-start+1),'Accept-Ranges':'bytes','Cache-Control':'no-store'});await pipeline(createReadStream(file,{start,end}),res);
   });
-  app.post('/api/desktop/local-materials/:id/relink', async (req,res)=>res.json({material:await localPathMaterials.relink(req.params.id,req.query||{},req.body?.path)}));
+  app.post('/api/desktop/local-materials/:id/relink', async (req,res)=>res.json({material:await localPathMaterials.relink(req.params.id,req.materialScope,req.body?.path)}));
   app.get(batchPath, async (req, res) => {
     const batch = await imageBatches.status(req.params.id, req.query);
     if (req.query?.pageSize !== undefined) {

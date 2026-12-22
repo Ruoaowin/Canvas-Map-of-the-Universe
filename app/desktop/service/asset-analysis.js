@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { materialScope, sameMaterialScope as same } from './asset-catalog.js';
 const fail=(message,code,status=400)=>Object.assign(new Error(message),{code,status});
-const same=(a,b)=>a.project===b.project&&a.session===b.session&&a.thread===b.thread;
 const publicShard=({result,...shard})=>({...shard,...(result?{result}:{})});
 // Durable, read-only analysis jobs. Each shard is frozen against the collection
 // revision at creation. Results are cached by content digest and request, never
@@ -23,9 +23,9 @@ export function createAssetAnalysisService({store,assets,catalog,analyze,aggrega
     if(!images.length)throw fail('集合中没有可用于视觉分析且具有摘要的图片','DESKTOP_ANALYSIS_EMPTY',422);
     const declared=Number(budget?.itemsPerShard),size=Math.max(1,Math.min(8,Number.isInteger(declared)&&declared>0?declared:Number(chunkSize)||4)),shards=[];
     const analyzerKey=String(budget?.analyzerKey||'unspecified-analyzer').slice(0,240);
-    for(let i=0;i<images.length;i+=size){const group=images.slice(i,i+size),key=keyFor({version:2,digests:group.map(x=>x.sha256),prompt,analyzerKey});const cached=store.read(cacheCategory,key);
+    for(let i=0;i<images.length;i+=size){const group=images.slice(i,i+size),key=keyFor({version:3,scope:collection.scope,digests:group.map(x=>x.sha256),prompt,analyzerKey});const cached=store.read(cacheCategory,key);
       shards.push({id:randomUUID(),index:shards.length+1,items:group.map(({refId,assetId})=>({refId,assetId})),digests:group.map(x=>x.sha256),cacheKey:key,status:cached?'completed':'queued',attempts:cached?0:0,...(cached?{result:cached.result,cacheHit:true,completedAt:cached.createdAt}:{})});}
-    const id=randomUUID(),timestamp=now(),job=store.write(category,id,{id,scope:{project:collection.scope.project,session:collection.scope.session,thread:collection.scope.thread},collectionId,collectionRevision:collection.revision,prompt:String(prompt).slice(0,4000),budget:{itemsPerShard:size,source:budget?.source||'configured-chunk-size',analyzerKey,...(budget?.limit?{declaredInputLimit:budget.limit}:{})},revision:1,shards,...(aggregate?{aggregate:{status:'queued'}}:{}),createdAt:timestamp,updatedAt:timestamp});
+    const id=randomUUID(),timestamp=now(),job=store.write(category,id,{id,scope:materialScope(collection.scope),collectionId,collectionRevision:collection.revision,prompt:String(prompt).slice(0,4000),budget:{itemsPerShard:size,source:budget?.source||'configured-chunk-size',analyzerKey,...(budget?.limit?{declaredInputLimit:budget.limit}:{})},revision:1,shards,...(aggregate?{aggregate:{status:'queued'}}:{}),createdAt:timestamp,updatedAt:timestamp});
     pump(job.id);return view(store.read(category,id));
   }
   function pump(id){
@@ -34,7 +34,7 @@ export function createAssetAnalysisService({store,assets,catalog,analyze,aggrega
       for(;;){if(stopping)return;const shard=job.shards.find(s=>s.status==='queued');if(!shard)break;
         job=save(job,{shards:job.shards.map(s=>s.id===shard.id?{...s,status:'running',attempts:(s.attempts||0)+1,startedAt:now(),error:undefined}:s)});
         const controller=new AbortController();controllers.set(`${id}/${shard.id}`,controller);
-        try{const result=await analyze({items:shard.items.map(({assetId})=>({assetId})),prompt:job.prompt,signal:controller.signal});if(stopping||controller.signal.aborted)throw Object.assign(new Error('分析已中断'),{code:'ABORTED'});
+        try{const result=await analyze({items:shard.items.map(({assetId},i)=>({assetId,expectedOriginalSha256:shard.digests[i]})),prompt:job.prompt,signal:controller.signal});if(stopping||controller.signal.aborted)throw Object.assign(new Error('分析已中断'),{code:'ABORTED'});
           store.write(cacheCategory,shard.cacheKey,{key:shard.cacheKey,result,createdAt:now()});
           job=save(job,{shards:job.shards.map(s=>s.id===shard.id?{...s,status:'completed',result,completedAt:now()}:s)});
         }catch(error){const interrupted=stopping||error?.code==='ABORTED';job=save(job,{shards:job.shards.map(s=>s.id===shard.id?{...s,status:interrupted?'interrupted':'failed',error:{code:error?.code||'DESKTOP_ANALYSIS_FAILED',message:String(error?.message||'视觉分析失败').slice(0,500)},finishedAt:now()}:s)});}
@@ -53,7 +53,7 @@ export function createAssetAnalysisService({store,assets,catalog,analyze,aggrega
     let budget;try{budget=await resolver(args);}catch(error){throw fail(error?.message||'无法核实视觉输入容量','DESKTOP_ANALYSIS_BUDGET',409);}
     return create({...args,budget});
   }
-  function list(scope){const wanted={project:String(scope?.project||''),session:String(scope?.session||''),thread:String(scope?.thread||'')};return store.list(category).filter(job=>same(job.scope,wanted)).sort((a,b)=>b.createdAt-a.createdAt).map(job=>{const v=view(job);return {...v,shards:v.shards.map(({result,...shard})=>shard),aggregate:v.aggregate?{...v.aggregate,result:undefined}:undefined};});}
+  function list(scope){const wanted=materialScope(scope);return store.list(category).filter(job=>same(job.scope,wanted)).sort((a,b)=>b.createdAt-a.createdAt).map(job=>{const v=view(job);return {...v,shards:v.shards.map(({result,...shard})=>shard),aggregate:v.aggregate?{...v.aggregate,result:undefined}:undefined};});}
   function retry(id,scope,shardId=''){const job=authorize(id,scope);if(stopping)throw fail('分析服务正在停止','DESKTOP_ANALYSIS_STOPPING',503);const targets=job.shards.filter(s=>['failed','interrupted'].includes(s.status)&&(!shardId||s.id===shardId));if(!targets.length){if(!shardId&&aggregate&&['failed','interrupted'].includes(job.aggregate?.status)&&job.shards.every(s=>s.status==='completed')){const saved=save(job,{aggregate:{status:'queued'}});pump(id);return view(saved);}return view(job);}const ids=new Set(targets.map(s=>s.id));
     const saved=save(job,{shards:job.shards.map(s=>ids.has(s.id)?{...s,status:'queued',error:undefined}:s),...(aggregate?{aggregate:{status:'queued'}}:{})});pump(id);return view(saved);}
   // A process dying mid-request leaves an unknown charge. Never replay it

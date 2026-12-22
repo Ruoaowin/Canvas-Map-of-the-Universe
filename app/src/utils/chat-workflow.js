@@ -35,19 +35,25 @@ export function settleExecutionSteps(message, status, detail = '') {
 // Read back what the project actually retained, not what the model intended to write.
 export function auditCanvas(workflow, groupId, sources, document) {
   const ids = new Map((document?.nodes || []).filter(n=>n.groupId===groupId).map(n=>[n.id,n]))
-  const edges = new Set((document?.links || []).map(link=>`${link.from}→${link.to}`))
-  let links=0, outputs=0
+  const edges = new Map((document?.links || []).map(link=>[`${link.from}→${link.to}`,link]))
+  let links=0, outputs=0, pending=0
   for (const n of workflow.nodes) {
     const id=`${groupId}_${n.id}`, saved=ids.get(id)
     if (!saved || saved.workflowKind!==n.kind) throw Error(`节点「${n.title}」未通过回读核对。`)
-    if (n.kind==='image_input' && (!saved.assetId || saved.assetId!==sources[n.sourceIndex]?.assetId)) throw Error('参考图与计划不一致。')
+    if (n.kind==='image_input' && n.pendingInput) {
+      if (saved.assetId) throw Error('待绑定输入被意外替换。')
+      pending++
+    } else if (n.kind==='image_input' && (!saved.assetId || saved.assetId!==sources[n.sourceIndex]?.assetId)) throw Error('参考图与计划不一致。')
     if (n.kind==='image_output') outputs++
     for (const from of n.dependsOn) {
-      if (!edges.has(`${groupId}_${from}→${id}`)) throw Error(`节点「${n.title}」缺少前置连线。`)
+      const edge = edges.get(`${groupId}_${from}→${id}`)
+      if (!edge) throw Error(`节点「${n.title}」缺少前置连线。`)
+      if (n.kind==='image_prompt' && ids.get(`${groupId}_${from}`)?.workflowKind==='image_input' &&
+          ((edge.role && edge.role!=='reference_image') || (edge.kind && edge.kind!=='ref'))) throw Error('参考图的连线类型与计划不一致。')
       links++
     }
   }
-  return `${workflow.nodes.length} 个节点、${links} 条连线${outputs ? `、${outputs} 个图片输出位` : ''}`
+  return `${workflow.nodes.length} 个节点、${links} 条连线${outputs ? `、${outputs} 个图片输出位` : ''}${pending ? `、${pending} 个原图待绑定` : ''}`
 }
 
 export function auditMedia(tasks) {

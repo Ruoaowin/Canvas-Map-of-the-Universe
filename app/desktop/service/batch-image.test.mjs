@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { startDesktopService } from './index.mjs';
 import { sourceBook, runAgent } from './chat-agent.js';
 import { resolveAgentTurnImages } from './agent-image-context.js';
+import { selectAgentImageTask } from '../../shared/agent-image-context.js';
 import { compileMediaPlan, mediaTasksTool, expandBatchTransform, templateAuditEvidence } from './batch-image-plan.js';
 import { estimateTokens } from '../../shared/context-budget.js';
 import { openStore } from './store.js';
@@ -821,6 +822,90 @@ test('stored chat with 2 or 50 local images: both planners cover all current fil
     }
   }
   assert.equal(mock.wires.length,0);
+});
+
+test('stored pending card survives restart: text and organize can recover the exact original, but not hidden, changed or missing files',async t=>{
+  const account=authority();account.change('fixture-account');
+  let decisions=[],ref;
+  const mock=mockOutbound(t,{decision:chat=>{
+    const action=decisions.shift();assert.ok(action,'unexpected model round');
+    return typeof action==='function' ? action(chat) : action;
+  }});
+  const first=await serviceFixture(t,{mock,account,storedChat:true});
+  const {project}=await first.req('/api/canvas/projects',{name:'素材引用隔离'},'POST',201);
+  const bound={owner:'desktop',account:'fixture-account',project:project.id,session:'canvas',thread:''};
+  const common={ownerUserId:bound.owner,agentImageScope:bound,workflowProjectId:project.id};
+  const original=await png(101,55,12),path=join(first.dataDir,'source.png');await writeFile(path,original);
+  const {material}=await first.req('/api/desktop/local-materials',{scope:bound,path,name:'source.png'},'POST',201);
+  const chatPath=`/api/desktop/projects/${project.id}/chat`,sessionId=bound.session;
+  let saved=[];
+  const turn=async (fixture,id,c,script,{files=[],history=true,organize=false,choice={}}={})=>{
+    decisions=script.slice();
+    const row={...common,role:'user',id,c,files,agentImageChoice:choice};
+    const messages=[...saved,row],selected=selectAgentImageTask({messages,scope:bound,current:row,history});
+    row.agentImageTask={id:selected.id,keys:selected.entries.map(e=>e.key)};
+    await fixture.req(chatPath,{sessionId,messages},'PUT');
+    const result=await fixture.chat(200,{sessionId,messages:[{role:'user',content:c}],assistantContext:{canvasWorkflow:true},
+      turnContext:{projectId:project.id,taskAttachments:{projectId:project.id,thread:'',messageId:id},history,organize}});
+    assert.equal(decisions.length,0,result.content);
+    return {result,row};
+  };
+  const {result:card,row}=await turn(first,'m1','用原图提取十件物品的可见图案',[call('generate_image',{sources:[1],prompt:'整理成一张平面合集'})],{files:[{kind:'image',assetId:material.id}]});
+  assert.equal(card.tasks[0].status,'confirmation_required');
+  await first.req(chatPath,{sessionId,messages:[row,{...common,id:'r1',role:'assistant',status:'completed',parentMessageId:'m1',customApiTasks:card.tasks}]},'PUT');
+  await first.service.close();
+  const second=await serviceFixture(t,{mock,account,storedChat:true,dataDir:first.dataDir});
+  try {
+    saved=(await second.req(chatPath)).messages;
+    const receipt=(chat,name)=>JSON.parse(chat.messages.findLast(m=>m.role==='tool'&&m.name===name).content);
+    const canvas=count=>call('plan_canvas_workflow',{title:'平面提取',count,items:Array.from({length:count},(_,i)=>({title:`图案${i+1}`,sources:[1],requiredSources:[1],prompt:`提取区域 ${i+1}`}))});
+    const switched=await turn(second,'m2','直接输出画布工作流',[
+      chat=>{assert.doesNotMatch(JSON.stringify(chat.messages),/data:image/);return call('read_context',{})},
+      chat=>{const task=receipt(chat,'read_context').tasks[0];assert.equal(task.status,'confirmation_required');ref=task.inputs[0].refId;assert.ok(ref);return call('resolve_assets',{refs:[ref]})},
+      chat=>{assert.equal(receipt(chat,'resolve_assets').items[0].sourceNumber,1);return canvas(1)}]);
+    assert.equal(switched.result.sources[0].assetId,material.id);
+    saved.push(switched.row,{...common,id:'r2',role:'assistant',status:'completed',parentMessageId:'m2',agentImageTerminal:true});
+    const split=await turn(second,'m3','十个图案各一张',[
+      call('search_assets',{text:'source'}),chat=>{const asset=receipt(chat,'search_assets').items[0];assert.equal(asset.refId,ref);assert.equal(asset.sourceNumber,null);return call('read_images',{refs:[ref]})},
+      chat=>{assert.equal(chat.messages.at(-1).content[1].image_url.url,'data:image/png;base64,'+original.toString('base64'));return call('read_context',{})},
+      chat=>{assert.equal(receipt(chat,'read_context').tasks[0].inputs[0].sourceNumber,1);return canvas(10)}]);
+    const nodes=split.result.workflow.nodes;
+    assert.equal(nodes.length,21);assert.equal(nodes.flatMap(n=>n.dependsOn).length,20);
+    assert.equal(nodes.filter(n=>n.kind==='image_output').length,10);assert.equal(split.result.sources[0].assetId,material.id);
+    assert.equal(JSON.parse(mock.reviews.at(-1).chat.messages[1].content).outputCount,10);
+    const organized=await turn(second,'button','编排前面的原图',[
+      chat=>{const names=chat.tools.map(t=>t.function.name);assert.ok(names.includes('resolve_assets'));assert.ok(!names.some(name=>['generate_image','plan_media_tasks','manage_assets','inspect_assets','choose_media_model'].includes(name)));return call('resolve_assets',{refs:[ref]})},canvas(1)],{organize:true});
+    assert.equal(organized.result.sources[0].assetId,material.id);
+    const scopedQuery='?'+new URLSearchParams({project:project.id,session:sessionId,thread:''});
+    const list=()=>second.req('/api/desktop/asset-collections'+scopedQuery);
+    assert.equal((await list()).collections.length,1);
+    account.change('different');
+    assert.deepEqual((await list()).collections,[]);
+    assert.deepEqual((await second.req('/api/desktop/local-materials'+scopedQuery)).materials,[]);
+    await second.req('/api/desktop/local-materials/'+material.id+scopedQuery,undefined,'GET',404);
+    account.change('fixture-account');
+    assert.equal((await second.req('/api/desktop/local-materials/'+material.id+scopedQuery)).state,'available');
+    for (const opt of [{history:false},{choice:{mode:'new'}},{choice:{omit:['m1:'+material.id]}}]) {
+      const hidden=await turn(second,'hide','查询当前可用图片',[call('list_assets',{}),chat=>{
+        assert.equal(receipt(chat,'list_assets').total,0);assert.ok(!chat.tools.some(t=>['resolve_assets','read_images'].includes(t.function.name)));
+        return '本轮没有图片';
+      }],opt);assert.equal(hidden.result.workflow,undefined);
+    }
+    const ask=call('ask_user',{question:'请重新定位原件'});
+    await rename(path,join(first.dataDir,'moved.png'));
+    const missing=await turn(second,'missing','复用原图',[call('resolve_assets',{refs:[ref]}),chat=>{
+      assert.match(chat.messages.at(-1).content,/DESKTOP_LOCAL_MATERIAL_MISSING/);return ask;
+    }]);assert.equal(missing.result.workflow,undefined);
+    await writeFile(path,await png(0,44,39));
+    const changed=await turn(second,'changed','复用原图',[call('read_images',{refs:[ref]}),ask]);
+    const failures=mock.chats.at(-1).messages.filter(m=>m.role==='tool'&&m.name==='read_images');
+    assert.equal(failures.length,1);assert.equal(JSON.parse(failures[0].content).ok,false);
+    assert.equal(JSON.parse(failures[0].content).error.code,'DESKTOP_LOCAL_MATERIAL_CHANGED');
+    assert.doesNotMatch(JSON.stringify(mock.chats.at(-1).messages),/data:image/);
+    assert.equal(changed.result.workflow,undefined);assert.equal(mock.wires.length,0);
+    const refreshed=await second.req('/api/desktop/local-materials',{scope:bound,path,name:'source.png'},'POST',201);
+    assert.notEqual(refreshed.material.id,material.id,'an explicit new version must not overwrite the old task locator');
+  } finally { await second.service.close(); }
 });
 
 test('three edits restore the right originals, share one catalogue with visual reads and audits, and keep overrides local',async t=>{

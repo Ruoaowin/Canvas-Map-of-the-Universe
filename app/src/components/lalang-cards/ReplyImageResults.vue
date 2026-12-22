@@ -72,9 +72,14 @@ async function downloadOriginal(event, entry) {
 .reply-image-rail.is-multiple{width:100%}
 .reply-image-list{display:flex;gap:8px;width:100%;min-width:0;margin:0;padding:2px;box-sizing:border-box;list-style:none}
 .reply-image-item{position:relative;isolation:isolate;flex:1 1 0;min-width:0;max-width:100%;overflow:hidden;border-radius:var(--ui-radius-sm,8px);background:var(--ui-surface-raised,#242527)}
+.reply-image-rail:not(.is-multiple){width:fit-content;max-width:min(100%,520px)}
+.reply-image-rail:not(.is-multiple) .reply-image-list{width:auto}
+.reply-image-rail:not(.is-multiple) .reply-image-item{flex:none;max-width:100%;background:transparent}
 .is-multiple .reply-image-item{min-width:132px;max-width:280px;flex-shrink:0}
 .reply-image-preview{display:block;width:100%;margin:0;padding:0;border:0;background:transparent;cursor:zoom-in}
 .reply-image-preview img{display:block;width:100%;max-height:420px;object-fit:contain}
+.reply-image-rail:not(.is-multiple) .reply-image-preview{width:auto;max-width:100%}
+.reply-image-rail:not(.is-multiple) .reply-image-preview img{width:auto;height:auto;max-width:100%;max-height:420px;object-fit:contain}
 .is-multiple .reply-image-preview{aspect-ratio:1}
 .is-multiple .reply-image-preview img{height:100%}
 .reply-image-overlay{position:absolute;inset:auto 0 0;display:flex;align-items:center;gap:4px;min-width:0;padding:14px 5px 4px 8px;pointer-events:none;background:linear-gradient(transparent,rgb(0 0 0 / .82) 48%,rgb(0 0 0 / .94));color:#fff;font-size:12px;line-height:1.6}

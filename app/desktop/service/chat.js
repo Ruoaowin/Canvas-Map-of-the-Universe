@@ -3,8 +3,9 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { desktopError } from './store.js';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
-import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages } from './agent-image-context.js';
+import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verifyTurnOriginal } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
+import { createTurnAssetResolver } from './turn-asset-resolver.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
 
 // Only display text and cost metadata are forwarded. The platform cannot supply local execution receipts.
@@ -143,9 +144,10 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         scopedImages = await resolveTurnImages(req, body, {store, assets, projects, platform, attachmentAccount});
         attachmentAccount.assertCurrent();
         if (materialCatalog && scopedImages?.scope) {
-          const collection = materialCatalog.ensure(scopedImages.scope);
+          const allows=scopedImages.window?.allows;
+          const collection = materialCatalog.ensure(scopedImages.scope, '工作素材', allows);
           collectionSnapshot = materialCatalog.sync(collection.id, scopedImages.scope, [...(scopedImages.references || []), ...(scopedImages.overflow || [])].map(input => input.assetId)).collection;
-          const documents=localPathMaterials?.list(scopedImages.scope).filter(row=>row.kind==='file').map(row=>({id:row.id,name:row.name,mime:row.mime,size:row.size}))||[];
+          const documents=localPathMaterials?.list(scopedImages.scope).filter(row=>row.kind==='file' && (!allows || allows(row.id))).map(row=>({id:row.id,name:row.name,mime:row.mime,size:row.size}))||[];
           material = { catalog:materialCatalog, analysis:materialAnalysis, reader:localPathMaterials, collectionId:collection.id, scope:scopedImages.scope, documents };
         }
         // The saved scoped binding is the only image source. Compacted, retried,
@@ -154,11 +156,20 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           delete row.images;
           delete row.imageMentions;
         }
-        references = last.images = scopedImages.references;
+        references = scopedImages.references;
+        // Retain numbered slots for explicit restoration, but never transmit
+        // inactive members to vision just because a saved binding mentioned them.
+        const active = new Map(collectionSnapshot?.entries.filter(e=>e.active).map(e=>[e.assetId,e]));
+        last.images = collectionSnapshot ? references.filter(ref=>active.has(ref.assetId)) : references;
+        for (const ref of last.images) {
+          const pinned=active.get(ref.assetId)?.originalSha256;
+          if (pinned && pinned!==ref.expectedOriginalSha256) throw desktopError('原图版本已发生变化，请重新选择。','ASSET_CHANGED',409);
+          if (assets.get(ref.assetId)?.localPath) await localPathMaterials.resolveForRead(ref.assetId,scopedImages.scope);
+        }
       }
       const once=store.once('agent',requestId,requestId,()=>store.write('agent',requestId,{id:requestId}));
       if (!once.created) throw desktopError('此对话已提交','IDEMPOTENT_REQUEST_REUSED',409);
-      if (imageBatches && attachmentAccount) {
+      if (imageBatches && attachmentAccount && !body.turnContext?.organize) {
         const {projectId:project, thread}=body.turnContext.taskAttachments;
         batchTurn=imageBatches.startTurn({project,session:body.sessionId,thread},scopedImages.taskId ?? null,attachmentAccount);
       }
@@ -184,7 +195,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         const urls=await upstream.inputImages(row.images,signal);
         return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}}))]};
       }));
-      if (scopedImages) stage('input','completed',references.length ? `${references.length} 张已核验原图` : '没有图片输入');
+      if (scopedImages) stage('input','completed',last.images.length ? `${last.images.length} 张已核验原图` : '没有图片输入');
       const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, ...platformBody }=body;
       if (turnContext?.history===false) platformBody.summary='';
       const cloudRequest=(turns,turn=0)=>{
@@ -209,6 +220,11 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       const canvas=body.assistantContext?.canvasWorkflow===true;
       const organize=canvas && turnContext?.organize===true;
       const book=sourceBook(body,references,{tasks,assets,store,scopedImages,collection:collectionSnapshot});
+      if(materialCatalog&&material?.collectionId&&scopedImages?.scope){
+        material.resolver=createTurnAssetResolver({catalog:materialCatalog,collectionId:material.collectionId,scope:material.scope,assets,book,signal,
+          assertCurrent:attachmentAccount.assertCurrent,
+          verifyOriginal:input=>verifyTurnOriginal(input,{assets,upstream,localPathMaterials,scope:material.scope,signal})});
+      }
       const capabilities=await models.agentCapabilities();
       const queue=cloud?[]:models.fallbackFor(feature,selection);
       const attempts=[];
@@ -335,15 +351,16 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         }
       };
       const feedback=async (reply,calls,values)=>{
-        clean.push(...observations(reply,calls,values));
-        if (queue.length) portableReads.push(observations({native:false},calls,values).at(-1));
+        const visual=[];
         for (const value of values) if (value.images) {
           const content='以下为对应编号的素材数据：'+value.numbers.join('、');
           const images=await upstream.inputImages(value.images,signal);
-          clean.push(cloud ? {role:'user',content,images:images.map(url=>({url}))}
+          visual.push(cloud ? {role:'user',content,images:images.map(url=>({url}))}
             : {role:'user',content:[{type:'text',text:content},...images.map(url=>({type:'image_url',image_url:{url}}))]});
-          if (queue.length) portableReads.push(clean.at(-1));
         }
+        attachmentAccount?.assertCurrent();
+        clean.push(...observations(reply,calls,values),...visual);
+        if (queue.length) portableReads.push(observations({native:false},calls,values).at(-1),...visual);
         // A later fact verdict may discard the entire preamble or replace it
         // with a correction. Do not stream or subtract a prefix before then.
         if (!factualReview && body.stream!==false && calls && !reply.native) {
@@ -355,7 +372,13 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }
         }
       };
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan:scopedImages&&imageBatches?()=>imageBatches.pendingForScope(scopedImages.scope):null,trace:event=>emit({_toolTrace:event})});
+      const resolvePendingPlan=scopedImages && imageBatches && !organize ? async()=>{
+        const pending=await imageBatches.pendingForScope(scopedImages.scope);
+        if (!pending || (scopedImages.window && !scopedImages.window.batches.has(pending.batchProposalId))) return null;
+        if (pending.items?.some(item=>item.bindings?.some(b=>!book.canAccess(b.assetId)))) return null;
+        return pending;
+      } : null;
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');

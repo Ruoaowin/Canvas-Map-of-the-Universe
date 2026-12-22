@@ -18424,10 +18424,10 @@ function installMessageWorkflow(message, input, { groupId = messageWorkflowId(me
     const base = { id: idFor(node.id), groupId, workflowStage: node.id, workflowKind: node.kind, cx, cy }
     if (node.kind === 'image_input' || node.kind === 'image_output') {
       const isInput = node.kind === 'image_input'
-      const source = isInput ? (node.sourceIndex != null ? sources[node.sourceIndex] : sources.length <= inputs.length ? sources[inputs.indexOf(node)] : null) : null
+      const source = isInput && !node.pendingInput ? (node.sourceIndex != null ? sources[node.sourceIndex] : sources.length <= inputs.length ? sources[inputs.indexOf(node)] : null) : null
       if (isInput && node.sourceIndex != null && !source) throw new Error('参考图与计划不一致，请重新选择原图。')
       return {
-        ...base, kind: 'media', mediaType: 'image', workflowTitle: node.title, _blankUpload: true, _fitContain: true,
+        ...base, kind: 'media', mediaType: 'image', workflowTitle: node.pendingInput ? '原图待绑定' : node.title, _blankUpload: true, _fitContain: true,
         cw: 288, ch: 300, _manualSize: true, o: seq++, r: '1:1', sp: 7, url: '', loading: false, error: '',
         ...(source ? workflowImageFields(source) : isInput && sources.length > inputs.length ? { workflowChoices: sources } : {}),
       }
@@ -18519,7 +18519,9 @@ function organizeExistingMessage(source) {
     else locateMessageWorkflow(previous)
     return
   }
-  if (isDesktopStudio) return doChat(text, { retryUserMessage:source, submission:{organize:true,text,files:source.files || [],mentions:[],accountOperationText:text,workflowSelection:agentCanvasSnapshot()} })
+  // Reuse the saved turn, not a second upload. Older unscoped messages keep
+  // their text but cannot establish a binding for the current account.
+  if (isDesktopStudio) return doChat(text, { retryUserMessage:source, submission:{organize:true,text,files:[],mentions:[],accountOperationText:text,workflowSelection:agentCanvasSnapshot()} })
   const workflow = patternTaskWorkflow(text) || ecommerceTaskWorkflow(text)
   const entry = assistantMsg('已把任务目的、过程和产出拆成可编辑节点。', 'affirm', { id: createChatRequestId(), parentMessageId: source.id })
   chatMsgs.value.push(entry)
@@ -18682,13 +18684,14 @@ async function doChat(msg, options = {}) {
     userChatMessage.studioCreationCompactThreshold = creation.compactThreshold
     options.onStudioAccepted?.()
   }
-  const scopedTurn = desktopTurn && !submission?.organize && Boolean(studioThreadId || onCanvas)
+  const organizing = desktopTurn && submission?.organize === true
+  const scopedTurn = desktopTurn && Boolean(studioThreadId || onCanvas) && (!organizing || Boolean(userChatMessage.agentImageScope))
   const imageTurnScope = scopedTurn ? imageScope(studioThreadId ? 'home' : 'canvas',studioThreadId) : null
   if (scopedTurn) {
     // Preserve the original account on retries; never re-stamp a stored message after a switch.
     imageTurnScope.account = options.retryUserMessage ? userChatMessage.agentImageScope?.account : submission?.attachmentAccount
     const supplement = submission?.clarificationAction?.action === 'add-images' ? submission.clarificationAction : null
-    Object.assign(userChatMessage, { ownerUserId, agentImageScope:imageTurnScope,
+    if (!organizing) Object.assign(userChatMessage, { ownerUserId, agentImageScope:imageTurnScope,
       agentImageChoice:supplement ? {taskId:supplement.taskId,mode:'continue',omit:[...(submission?.imageChoice?.omit || [])]}
         : submission?.imageChoice || userChatMessage.agentImageChoice || {mode:'',omit:[]} })
     assistantChatMessage.agentImageScope = imageTurnScope
@@ -18722,6 +18725,7 @@ async function doChat(msg, options = {}) {
       const account = await run.waitFor(refreshDesktopAttachmentAccount)
       if ((options.retryUserMessage || submission?.attachmentAccount !== undefined) && account !== imageTurnScope.account) throw Error('平台账号已切换，请重新提交素材。')
       imageTurnScope.account = account
+      if (organizing && !sameImageScope(userChatMessage.agentImageScope,imageTurnScope)) throw Error('原消息不属于当前画布会话。')
     }
     // 计算附件：存原图和独立预览；请求体只传持久引用。
     let extraText = ''
@@ -18827,7 +18831,8 @@ async function doChat(msg, options = {}) {
     const allMessages = studioThreadId ? (studioCreationThreads.value.get(studioThreadId)?.messages || []) : chatMsgs.value
     const sameAccountMessages = scopedTurn
       ? allMessages.filter(row => row === userChatMessage || row.agentImageScope?.account === imageTurnScope.account) : allMessages
-    const history = creation?.useHistory === false ? [userChatMessage] : desktopTurn
+    const useHistory = creation?.useHistory !== false && !(organizing && !scopedTurn)
+    const history = !useHistory ? [userChatMessage] : desktopTurn
       ? threadPrefix(sameAccountMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
     const body = buildCompactChatMessagesForRequest(history,userChatMessage)
     if (scopedTurn) {
@@ -18836,15 +18841,17 @@ async function doChat(msg, options = {}) {
         if (issue) throw Error(issue)
       }
       checkProject()
-      const task = selectAgentImageTask({ messages:chatMsgs.value, scope:imageTurnScope, current:userChatMessage,
-        history:creation?.useHistory !== false, allowLegacy:Boolean(studioThreadId) || !(branchCurrent.value?.parent || branchCurrent.value?.at) })
-      assistantChatMessage.clarificationTaskId = task.id
-      userChatMessage.agentImageTask = { id:task.id, keys:task.entries.map(entry => entry.key) }
+      if (!organizing) {
+        const task = selectAgentImageTask({ messages:chatMsgs.value, scope:imageTurnScope, current:userChatMessage,
+          history:useHistory, allowLegacy:Boolean(studioThreadId) || !(branchCurrent.value?.parent || branchCurrent.value?.at) })
+        userChatMessage.agentImageTask = { id:task.id, keys:task.entries.map(entry => entry.key) }
+      }
+      assistantChatMessage.clarificationTaskId = userChatMessage.agentImageTask?.id
       if (!await run.waitFor(() => persistChatMessages())) throw Error('无法保存附件引用，请重试。')
       checkProject()
     }
     const turnContext = desktopTurn ? {
-      history:creation?.useHistory !== false, projectId:imageTurnScope?.project || workflowProjectId, organize:submission?.organize === true,
+      history:useHistory, projectId:imageTurnScope?.project || workflowProjectId, organize:organizing,
       ...(scopedTurn ? {taskAttachments:{projectId:imageTurnScope.project,thread:studioThreadId,messageId:userChatMessage.id}} : {}),
       ...(scopedTurn && submission?.clarificationAction ? {clarificationAction:submission.clarificationAction} : {}),
       tasks:recentMediaTasks(history,ownerUserId,workflowProjectId),
@@ -18947,7 +18954,9 @@ async function doChat(msg, options = {}) {
           run.assertActive()
           const receipt=auditCanvas(workflow,groupId,sources,record.project?.document)
           setExecutionStep(message,'audit','completed',receipt)
-          message.c=`「${workflow.title}」已保存并核对：${receipt}。尚未提交生成，请核对后决定下一步。`
+          message.c=workflow.nodes.some(n=>n.pendingInput)
+            ? `「${workflow.title}」已保存为待绑定草案：${receipt}。请先绑定原图，尚未提交生成。`
+            : `「${workflow.title}」已保存并核对：${receipt}。尚未提交生成，请核对后决定下一步。`
         } else if (message.agentTasks) {
           message.c=auditMedia(message.customApiTasks).report
         }

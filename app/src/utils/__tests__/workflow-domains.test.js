@@ -36,3 +36,14 @@ it('回读区分节点、连线、原图及少返素材',()=>{
  expect(auditMedia([{status:'confirmation_required'}]).status).toBe('confirmation_required')
 })
 it('旅游工作流，六张素材合成一张，不按素材数拆分',()=>{const p=plan(1);p.items[0].sources=[1,2,3,4,5,6];expect(compilePlan(p,6,'六张照片合成一张旅行海报').workflow.nodes).toHaveLength(8)})
+
+it('待绑定草案保留空的图片槽及真实引用边，拒绝文字占位和意外填入的图片',()=>{
+ const p=plan(1);p.items[0].pendingInput=true
+ const {workflow}=compilePlan(p,0)
+ const nodes=workflow.nodes.map(n=>({id:'g_'+n.id,groupId:'g',workflowKind:n.kind,kind:n.kind==='image_prompt'?'prompt':'media',mediaType:'image',_blankUpload:n.kind==='image_input'}))
+ const links=workflow.nodes.flatMap(n=>n.dependsOn.map(from=>({from:'g_'+from,to:'g_'+n.id,...workflowLink(workflow.nodes.find(a=>a.id===from),n)})))
+ const saved=normalizeCanvasProjectDocument(sanitizeCanvasProjectDocument({nodes,links}))
+ expect(auditCanvas(workflow,'g',[],saved)).toContain('1 个原图待绑定')
+ expect(()=>auditCanvas(workflow,'g',[],{nodes,links:[{...links[0],kind:'info',role:'product_info'},links[1]]})).toThrow(/连线类型/)
+ nodes[0].assetId='unexpected';expect(()=>auditCanvas(workflow,'g',[],{nodes,links})).toThrow(/意外替换/)
+})

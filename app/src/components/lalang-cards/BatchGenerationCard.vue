@@ -43,12 +43,12 @@
           <p v-if="sharedModel" class="batch-bound">模型：{{ sharedModel }}</p>
           <p>{{ item.prompt }}</p>
         </details>
-        <label v-if="waiting && modelGroupFor(item)" class="batch-task-model" @click.stop>
+        <div v-if="waiting && modelGroupFor(item)" class="batch-task-model" @click.stop>
           <span>此任务模型</span>
-          <select :value="taskModelRef(item)" :disabled="busy || switching || refreshing || taskModelBusy" @change="changeTaskModel(item, $event)">
-            <option v-for="candidate in modelGroupFor(item).candidates" :key="candidate.ref" :value="candidate.ref">{{ candidate.provider }} · {{ candidate.label || candidate.modelName }} · {{ candidate.billing?.display || '价格未知' }}</option>
-          </select>
-        </label>
+          <CustomSelect compact class="batch-task-model-select" :model-value="taskModelRef(item)" :options="taskModelOptions(item)"
+            :aria-label="`${item.title}的任务模型`" :disabled="busy || switching || refreshing || taskModelBusy"
+            panel-class="task-choice-panel media-model-panel" :menu-width="300" @change="changeTaskModel(item, $event)" />
+        </div>
         <!-- Results are evidence attached to the receipt: render them immediately, not behind a toggle. -->
         <div v-if="item.outputs.length" class="batch-results" :class="{ 'is-multi': item.outputs.length > 1 }" :aria-label="`${item.title}的生成结果`">
           <button v-for="(output, index) in item.outputs" :key="output.id" type="button" class="batch-result" :aria-label="item.outputs.length > 1 ? `打开候选 ${index + 1}` : '打开结果'" :title="item.outputs.length > 1 ? `候选 ${index + 1}` : '打开结果'" @click="emit('open', output, $event.currentTarget)">
@@ -76,6 +76,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import MediaModelPicker from './MediaModelPicker.vue'
+import CustomSelect from '../CustomSelect.vue'
 import { taskFacts } from './generationPlanPresentation.js'
 import { pageAttachmentEntries } from '../../utils/creationAttachments.js'
 import './generation-plan.css'
@@ -121,6 +122,13 @@ function taskModelRef(item) {
   const group = modelGroupFor(item)
   return group?.candidates.find(candidate => candidate.value === item.modelId || candidate.value === `desktop:${item.modelId}`)?.ref || ''
 }
+function taskModelOptions(item) {
+  return (modelGroupFor(item)?.candidates || []).map(candidate => ({
+    value: candidate.ref,
+    label: `${candidate.provider} · ${candidate.label || candidate.modelName}`,
+    description: candidate.billing?.display || '价格未知',
+  }))
+}
 async function refreshTaskModels() {
   if (taskModelBusy.value || disposed || !props.isCurrent() || batch.value?.status !== 'confirmation_required') return
   taskModelBusy.value = true
@@ -130,8 +138,8 @@ async function refreshTaskModels() {
   } catch (reason) { if (!disposed) deliveryNotice.value = reason?.message || '读取任务模型候选失败，可展开明细后重试。' }
   finally { taskModelBusy.value = false }
 }
-async function changeTaskModel(item, event) {
-  const group = modelGroupFor(item), candidateRef = event.target.value
+async function changeTaskModel(item, candidateRef) {
+  const group = modelGroupFor(item)
   if (!group || !candidateRef || taskModelBusy.value || busy.value || refreshing.value || disposed || props.disabled) return
   taskModelBusy.value = true;error.value = ''
   const revoked = ++epoch
@@ -276,7 +284,12 @@ onBeforeUnmount(() => { disposed = true; epoch++; clearTimeout(timer) })
 .batch-delivery small { color: var(--plan-muted); font-size: 11px; }
 .batch-task-model { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; margin-top: 7px; color: var(--plan-muted); font-size: 11px; }
 .batch-task-model > span { flex: none; white-space: nowrap; }
-.batch-task-model select { flex: 0 1 min(100%, 280px); width: auto; min-width: 0; max-width: 100%; height: 28px; padding: 0 7px; border: 1px solid var(--plan-line); border-radius: 7px; color: var(--plan-ink); background: var(--plan-surface); font: inherit; text-overflow: ellipsis; }
+.batch-task-model-select { flex: 0 1 auto; width: fit-content; min-width: 0; max-width: min(100%, 300px); color: var(--plan-ink); }
+.batch-task-model :deep(.cselect.compact .cselect-trigger) { min-height: 30px; height: 30px; padding: 3px 8px 3px 10px; border: 1px solid var(--plan-line); border-radius: 9px; background: color-mix(in srgb, var(--plan-ink) 5%, transparent); color: inherit; font: inherit; font-size: 12px; }
+.batch-task-model :deep(.cselect.compact .cselect-trigger-copy strong) { font: inherit; font-weight: 550; }
+.batch-task-model :deep(.cselect.compact .cselect-trigger-copy small) { font-size: 11px; color: var(--plan-muted); }
+.batch-task-model :deep(.cselect.compact .cselect-trigger:is(:hover:enabled, [aria-expanded=true])) { background: var(--plan-hover); }
+.batch-task-model :deep(.cselect.compact .cselect-trigger:focus-visible) { outline: 2px solid var(--desk-link, var(--ui-focus, currentColor)); outline-offset: 2px; }
 .batch-progress { font-size: 12px; font-variant-numeric: tabular-nums; }
 .batch-card progress { flex: 0 1 120px; min-width: 40px; height: 5px; }
 .batch-card .media-model-picker { margin-top: 8px; }

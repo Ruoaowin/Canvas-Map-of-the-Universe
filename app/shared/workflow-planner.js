@@ -24,13 +24,15 @@ function imageGraph(plan) {
     check(Array.isArray(parents) && new Set(parents).size === parents.length && parents.every(n => Number.isInteger(n) && n >= 1 && n <= i), '前置结果必须指向此前的任务且不能重复')
     check(Array.isArray(refs) && new Set(refs).size === refs.length && refs.length + parents.length <= 6, '参考图编号重复或输入过多')
     check(title && prompt && target.length + prompt.length < 640, '每个出图项需要标题和完整提示词，目标与提示词合计少于 640 字')
-    const key = JSON.stringify([[...refs].sort(), [...parents].sort(), target, prompt])
+    const pending = item.pendingInput === true
+    const key = JSON.stringify([[...refs].sort(), [...parents].sort(), target, prompt, pending])
     check(!unique.has(key), '重复任务，请明确各自目标或区别')
     unique.add(key)
     refs.forEach(n => used.add(n))
     const id = `task${i+1}`, label = `${i+1} · ${title}`
+    if (pending) tasks.push({id:`slot${i+1}`,kind:'image_input',title:'原图待绑定',goal:title,action:'绑定原图后才能生成',output:'待绑定图片',dependsOn:[],pendingInput:true})
     tasks.push({ id, kind:'image_prompt', title:label, goal:title, action:[target,prompt].filter(Boolean).join('\n'), output:title,
-      dependsOn:[...refs.map(n=>`ref${n}`), ...parents.map(n=>`result${n}`)] },
+      dependsOn:[...refs.map(n=>`ref${n}`), ...parents.map(n=>`result${n}`), ...(pending?[`slot${i+1}`]:[])] },
       { id:`result${i+1}`, kind:'image_output', title:label, goal:title, action:'接收对应结果', output:title, dependsOn:[id] })
   }
   const inputs = [...used].sort((a,b)=>a-b).map(n => ({ id:`ref${n}`, kind:'image_input', source:n, title:`参考图 ${n}`, goal:'提供指定参考图', action:'读取原图', output:'参考图', dependsOn:[] }))
@@ -51,6 +53,10 @@ export function compilePlan(raw, sourceCount) {
     check(node && typeof node.action === 'string' && node.action.length <= 640, '节点操作无效或过长')
     const { source, sourceIndex: ignored, ...entry } = node
     if (entry.kind !== 'image_input') return entry
+    if (entry.pendingInput === true) {
+      check(source===undefined && ignored===undefined, '待绑定图片不能同时携带已绑定来源')
+      return entry
+    }
     check(Number.isInteger(source) && source > 0 && source <= sourceCount && !used.has(source), '参考图缺失、越界或重复')
     used.add(source)
     return { ...entry, sourceIndex:source-1 }
