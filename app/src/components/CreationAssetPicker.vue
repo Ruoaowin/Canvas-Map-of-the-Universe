@@ -21,6 +21,7 @@
         <DesktopStorageSettings
           title="资产库素材"
           embedded
+          drag-select
           :selection="selected"
           :original-checks="checks"
           :existing-ids="usedIds"

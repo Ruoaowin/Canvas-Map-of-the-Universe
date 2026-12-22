@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onMounted, ref, computed, useId, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, computed, useId, watch } from 'vue'
 import Icon from './DesktopSettingsIcon.vue'
 import DesktopGalleryViewer from './DesktopGalleryViewer.vue'
 import { useLocalGallery } from '../composables/useLocalGallery.js'
@@ -8,7 +8,7 @@ import { mediaBytes as bytes, mediaFormat } from '../utils/galleryBudget.js'
 import { marqueeContains } from '../utils/gallerySelection.js'
 import { assetNumberLabel, hasAssetNumber } from '../../shared/asset-library.js'
 
-const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean, embedded:Boolean, originalChecks:Map, existingIds:Set, assetSelection:Boolean, selectionPending:Boolean })
+const props = defineProps({ title:{type:String,default:'本地图库'}, selection:Map, suspended:Boolean, embedded:Boolean, originalChecks:Map, existingIds:Set, assetSelection:Boolean, selectionPending:Boolean, dragSelect:Boolean })
 const emit = defineEmits(['toggle-item','reset-selection','item-contextmenu','usage','asset-click','marquee-select','clear-selection'])
 const titleId = useId(), managerId = useId()
 const bridge = window.walangxDesktop
@@ -31,12 +31,87 @@ function tilePressed(tile) {
   return hit ? marqueeContains(hit.span, tile.i, hit.columns) || Boolean(hit.append && existing) : existing
 }
 function clickTile(event, tile) {
+  if (suppressTileClick) { suppressTileClick = false; return }
   if (props.assetSelection) emit('asset-click', { event, item: tile.item, index: tile.i })
   else if (props.selection) emit('toggle-item', tile.item)
   else navigate(tile.i)
 }
+const dragSelectActive = ref(false)
+let tileDrag = null, suppressTileClick = false, suppressTimer = 0
+function cancelTileDrag() {
+  const state = tileDrag
+  tileDrag = null
+  if (state?.timer) clearTimeout(state.timer)
+  dragSelectActive.value = false
+  if (state?.onMove) {
+    window.removeEventListener('pointermove', state.onMove, true)
+    window.removeEventListener('pointerup', state.onUp, true)
+    window.removeEventListener('pointercancel', state.onCancel, true)
+  }
+  if (state?.captured && state.el.hasPointerCapture?.(state.id)) {
+    try { state.el.releasePointerCapture(state.id) } catch {}
+  }
+}
+function addDraggedTile(item) {
+  if (!tileDrag || !item) return
+  const id = String(item.id)
+  if (tileDrag.visited.has(id)) return
+  tileDrag.visited.add(id)
+  if (!props.selection?.has(id)) emit('toggle-item', item)
+}
+function tileAtPoint(x, y) {
+  const hit = document.elementFromPoint?.(x, y)?.closest?.('.gallery-tile')
+  if (!hit || !viewport.value?.contains(hit)) return null
+  return tiles.value.find(tile => tile.item && String(tile.i) === hit.dataset.tile)?.item || null
+}
+function startTileDrag(event, tile) {
+  if (!props.dragSelect || !props.selection || props.selectionPending || paused.value) return
+  if (!event.isPrimary || event.button !== 0) return
+  cancelTileDrag()
+  suppressTileClick = false
+  const el = viewport.value, state = { id: event.pointerId, x0: event.clientX, y0: event.clientY, el, anchor: tile.item, visited: new Set(), captured: false, timer: 0 }
+  state.onMove = event => moveTileDrag(event)
+  state.onUp = event => endTileDrag(event)
+  state.onCancel = event => { if (event.pointerId === state.id) cancelTileDrag() }
+  window.addEventListener('pointermove', state.onMove, true)
+  window.addEventListener('pointerup', state.onUp, true)
+  window.addEventListener('pointercancel', state.onCancel, true)
+  state.timer = setTimeout(() => {
+    if (tileDrag !== state) return
+    state.timer = 0
+    dragSelectActive.value = true
+    try { el.setPointerCapture(state.id); state.captured = true } catch {}
+    addDraggedTile(state.anchor)
+  }, 350)
+  tileDrag = state
+}
+function moveTileDrag(event) {
+  const state = tileDrag
+  if (!state || state.id !== event.pointerId) return
+  if (!(event.buttons & 1)) { cancelTileDrag(); return }
+  if (!dragSelectActive.value) {
+    if (Math.hypot(event.clientX - state.x0, event.clientY - state.y0) > 8) cancelTileDrag()
+    return
+  }
+  event.preventDefault()
+  addDraggedTile(tileAtPoint(event.clientX, event.clientY))
+}
+function endTileDrag(event) {
+  const state = tileDrag
+  if (!state || state.id !== event.pointerId) return
+  if (!dragSelectActive.value) { cancelTileDrag(); return }
+  event.preventDefault()
+  suppressTileClick = true
+  clearTimeout(suppressTimer)
+  suppressTimer = setTimeout(() => { suppressTileClick = false }, 0)
+  cancelTileDrag()
+}
+function lostTileDrag(event) { if (tileDrag?.id === event.pointerId) cancelTileDrag() }
+function onGalleryPointerMove(event) { marquee.move(event); moveTileDrag(event) }
+function onGalleryPointerUp(event) { marquee.end(event); endTileDrag(event) }
+function onGalleryPointerCancel(event) { marquee.lost(event); lostTileDrag(event) }
 watch([kind, text, order], () => emit('reset-selection'))
-watch([paused, compact], () => marquee.cancel())
+watch([paused, compact], () => { marquee.cancel(); cancelTileDrag() })
 watch(() => props.suspended, async value => {
   paused.value = value
   if (value || !bridge?.getStorage) return
@@ -102,11 +177,12 @@ function dismissSettings(){
 }
 function resetFilters(){kind.value='all';text.value='';query.value=''}
 onMounted(readUsage)
+onBeforeUnmount(() => { cancelTileDrag(); clearTimeout(suppressTimer) })
 </script>
 
 <template>
-  <section class="desktop-storage" :class="{ embedded, 'asset-selection-enabled': assetSelection }" :aria-labelledby="embedded ? undefined : titleId" :aria-label="embedded ? title : undefined" @keydown.stop @keyup.stop @paste.stop
-    @pointermove="marquee.move" @pointerup="marquee.end" @pointercancel="marquee.lost" @lostpointercapture="marquee.lost">
+  <section class="desktop-storage" :class="{ embedded, 'asset-selection-enabled': assetSelection, 'drag-select-enabled': dragSelect, 'is-drag-selecting': dragSelectActive }" :aria-labelledby="embedded ? undefined : titleId" :aria-label="embedded ? title : undefined" @keydown.stop @keyup.stop @paste.stop
+    @pointermove="onGalleryPointerMove" @pointerup="onGalleryPointerUp" @pointercancel="onGalleryPointerCancel" @lostpointercapture="onGalleryPointerCancel">
     <header v-if="!embedded" class="storage-heading">
       <div class="storage-title"><h3 :id="titleId">{{ title }}</h3><span v-if="state">{{state.local.count}} 项 · {{bytes(state.local.bytes)}}</span></div>
       <div class="storage-actions">
@@ -142,7 +218,7 @@ onMounted(readUsage)
             <button v-if="tile.item" type="button" class="gallery-tile" :data-tile="tile.i" :data-id="tile.item.id" :data-number="hasAssetNumber(tile.item.number) ? tile.item.number : undefined" :tabindex="active===tile.i?0:-1" :title="summary(tile.item)"
               :aria-label="`${selection || marqueePreview?'选择':'查看'} ${assetNumberLabel(tile.item.number)} ${tile.item.name}，第 ${tile.i+1} 项，共 ${total} 项${originalNote(tile.item) ? `，${originalNote(tile.item)}` : ''}`"
               :aria-pressed="tilePressed(tile)" :aria-haspopup="selection || marqueePreview ? undefined : 'dialog'"
-              @contextmenu.prevent.stop="openContextMenu($event,tile.item)"
+              @contextmenu.prevent.stop="openContextMenu($event,tile.item)" @pointerdown="startTileDrag($event,tile)"
               @focus="active=tile.i" @keydown="gridKey($event,tile.i)" @click="clickTile($event,tile)">
               <span class="gallery-cover">
                 <span class="gallery-number" :class="{ missing: !hasAssetNumber(tile.item.number) }" :title="hasAssetNumber(tile.item.number) ? `素材编号 ${assetNumberLabel(tile.item.number)}` : '素材编号缺失'">{{ assetNumberLabel(tile.item.number) }}</span>
@@ -222,6 +298,10 @@ html[data-theme="light"] .gallery-cover::before{position:absolute;content:"";ins
 .asset-selection-enabled{user-select:none}
 .asset-selection-enabled .gallery-viewport:focus{outline:2px solid var(--focus);outline-offset:1px}
 .asset-selection-enabled .gallery-tile[aria-pressed=true] .gallery-cover::after{position:absolute;content:'';inset:0;box-shadow:inset 0 0 0 2px var(--accent);border-radius:inherit;pointer-events:none}
+.drag-select-enabled .gallery-tile{touch-action:pan-y;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.drag-select-enabled.is-drag-selecting{cursor:crosshair}
+.drag-select-enabled.is-drag-selecting .gallery-tile{cursor:crosshair}
+.drag-select-enabled.is-drag-selecting .gallery-tile[aria-pressed=true] .gallery-cover{box-shadow:inset 0 0 0 2px var(--accent)}
 .gallery-marquee{position:absolute;z-index:4;border:1px solid var(--accent);background:color-mix(in srgb,var(--accent) 18%,transparent);pointer-events:none}
 @media(forced-colors:active){.gallery-marquee{border-color:Highlight}.asset-selection-enabled .gallery-tile[aria-pressed=true] .gallery-cover::after{border:2px solid Highlight}}
 .gallery-check svg{width:16px;height:16px;stroke-width:2.4}
