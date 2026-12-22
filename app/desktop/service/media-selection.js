@@ -295,13 +295,22 @@ export function createMediaSelectionService({ store, models }) {
       if ((current.billing?.price ?? null) !== (selected.billing?.price ?? null)) throw fail('模型价格已变化，请刷新后再确认', 'DESKTOP_PLAN_PRICE_CHANGED');
     }
     for (const task of found.tasks.filter(task=>task.status==='confirmation_required')) {
-      const selected = task.modelSelection || found.plan.modelSelection?.[`task:${task.id}`] || found.plan.modelSelection?.[Object.keys(found.plan.modelSelection||{}).find(key=>snapshot?.groups?.find(group=>group.key===key)?.tasks.includes(task.id))];
-      if (!selected || !task.modelSelection) continue;
+      // A task-level override is stored as {groupKey:{optionId,...}}, while
+      // plans also have per-task keys. Normalize both shapes before reading
+      // optionId; treating the map itself as a selection silently skipped the
+      // declared-model fallback below.
+      const taskOverrides=task.modelSelection&&typeof task.modelSelection==='object'&&task.modelSelection.optionId===undefined?Object.values(task.modelSelection):[task.modelSelection].filter(Boolean);
+      const planSelected=found.plan.modelSelection?.[`task:${task.id}`] || found.plan.modelSelection?.[Object.keys(found.plan.modelSelection||{}).find(key=>snapshot?.groups?.find(group=>group.key===key)?.tasks.includes(task.id))];
+      const selected=taskOverrides.find(row=>row?.optionId) || planSelected;
+      if (!selected?.optionId || !taskOverrides.length) continue;
       const feature = task.feature || found.tasks[0]?.feature;
       const current = await liveOption(feature,selected.optionId);
       if (!current) throw fail('任务已选模型候选已失效，请刷新选择器后再确认', 'DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
       if ((current.billing?.price ?? null) !== (selected.billing?.price ?? null)) throw fail('任务模型价格已变化，请刷新后再确认', 'DESKTOP_PLAN_PRICE_CHANGED');
-      if (!compatible(current, task) || selectedId(task) !== selected.optionId) throw fail('任务选择与计划不一致，请刷新后再确认', 'DESKTOP_PLAN_MODEL_STALE');
+      // A task-level or group override supersedes the original base model in
+      // task.selection; never compare the new override to that stale base.
+      const overridden=Boolean(taskOverrides.length||planSelected);
+      if (!compatible(current, task) || (!overridden && selectedId(task) !== selected.optionId)) throw fail('任务选择与计划不一致，请刷新后再确认', 'DESKTOP_PLAN_MODEL_STALE');
     }
     return true;
   }
