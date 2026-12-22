@@ -490,6 +490,14 @@ export function createModelService({ store, credentials, getPlatformCatalog }) {
         provider:String(provider),modelName:String(local ? local.model.model : (model.model || model.name || option.modelId)),
         billing:{unit:local?'上游供应商计量单位（以实际账单为准）':'平台积分',price:null,display:'价格未知'},
         limits:{features:[...(model.desktopFeatures || model.capabilities || [])],ratios:outputs?.ratio?.values,resolutions:outputs?.resolution?.values,counts:outputs?.count ? {min:outputs.count.min,max:outputs.count.max}:undefined},
+        // Read-only normalized declarations. Never include connection addresses,
+        // credentials or arbitrary advanced provider configuration here.
+        capabilities:model.capabilitySpec ? {
+          schemaVersion:model.capabilitySpec.schemaVersion,templateId:model.capabilitySpec.templateId,
+          operations:[...(model.capabilitySpec.operations||[])],inputs:JSON.parse(JSON.stringify(model.capabilitySpec.inputs||{})),
+          outputs:JSON.parse(JSON.stringify(model.capabilitySpec.outputs||{})),controls:JSON.parse(JSON.stringify(model.capabilitySpec.controls||{})),
+          capabilitySource:model.capabilitySpec.capabilitySource||null,capabilityStatus:model.capabilitySpec.capabilityStatus||null,
+        } : null,
         description:local ? [...new Set([names.get(channelOf(local.connection)),local.connection.name,'上游 Key 计费'].filter(Boolean))].join(' · ') : '平台积分计费',
         ratios:outputs?.ratio?.values,resolutions:outputs?.resolution?.values}];
     });

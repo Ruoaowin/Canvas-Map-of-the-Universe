@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAssetCatalog } from './asset-catalog.js';
+const memory=()=>{const m=new Map();return{read:(c,id)=>m.get(c+'/'+id)||null,write:(c,id,v)=>(m.set(c+'/'+id,structuredClone(v)),structuredClone(v)),list:c=>[...m].filter(([k])=>k.startsWith(c+'/')).map(([,v])=>structuredClone(v))}};
+test('persistent asset collections keep stable references, scope, deduplication and search',()=>{
+  const store=memory(),assets=new Map(['a','b','c'].map((id,i)=>[id,{id,name:['白衬衫.png','蓝裙.jpg','说明.md'][i],kind:i===2?'file':'image',mime:i===2?'text/markdown':'image/png',size:100}]));
+  const catalog=createAssetCatalog({store,assets:{get:id=>assets.get(id)}}),scope={project:'p',session:'s',thread:''},other={project:'p',session:'x',thread:''};
+  const created=catalog.create({scope,title:'商品素材'});assert.equal(created.entries.length,0);assert.equal(created.revision,1);
+  const first=catalog.append(created.id,scope,['a','b','b']);assert.equal(first.added.length,2);assert.deepEqual(first.duplicate,['b']);assert.deepEqual(first.collection.entries.map(e=>[e.assetId,e.displayNumber]),[['a',1],['b',2]]);
+  const again=catalog.append(created.id,scope,['a']);assert.equal(again.revision,first.revision);assert.equal(again.collection.entries.length,2);
+  assert.throws(()=>catalog.append(created.id,other,['c']),e=>e.code==='DESKTOP_COLLECTION_SCOPE');assert.throws(()=>catalog.append(created.id,scope,['missing']),e=>e.code==='DESKTOP_COLLECTION_ASSET_MISSING');assert.equal(catalog.list({...scope,project:'q'}).some(x=>x.id===created.id),false);
+  const removed=catalog.remove(created.id,scope,again.collection.entries[0].refId);assert.equal(removed.revision,again.revision+1);assert.ok(!catalog.resolve(created.id,scope,[]).some(e=>e.assetId==='a'));assert.equal(catalog.query(created.id,scope,{}).total,1);assert.equal(catalog.query(created.id,scope,{state:'all'}).total,2);
+  const synced=catalog.sync(created.id,scope,['a','b','c']);assert.equal(synced.added.length,1);assert.equal(synced.collection.entries.find(e=>e.assetId==='c').displayNumber,3);assert.ok(synced.collection.entries.some(e=>e.assetId==='a'&&!e.active));
+  const restored=catalog.append(created.id,scope,['a']);assert.equal(restored.added.length,1);assert.equal(restored.collection.entries.find(e=>e.assetId==='a'&&e.active).displayNumber,4);
+  const search=catalog.query(created.id,scope,{text:'蓝裙'});assert.equal(search.total,1);assert.equal(search.items[0].asset.name,'蓝裙.jpg');assert.equal(catalog.query(created.id,scope,{kind:'file'}).total,1);assert.equal(catalog.ensure(scope).id,created.id);assert.equal(catalog.list(scope).length,1);
+  const active=restored.collection.entries.filter(entry=>entry.active),before=restored.revision;
+  assert.throws(()=>catalog.removeMany(created.id,scope,[active[0].refId,'ref_missing']),e=>e.code==='DESKTOP_COLLECTION_REF');
+  assert.equal(catalog.get(created.id,scope).revision,before);assert.ok(catalog.get(created.id,scope).entries.some(entry=>entry.refId===active[0].refId&&entry.active));
+  const removedMany=catalog.removeMany(created.id,scope,[active[0].refId,active[1].refId]);assert.equal(removedMany.revision,before+1);assert.equal(removedMany.entries.filter(entry=>entry.active).length,1);assert.equal(catalog.query(created.id,scope,{state:'all'}).total,4);
+});
+test('catalogue enforces configurable capacity without partial writes',()=>{const store=memory(),assets={get:id=>({id,name:id,kind:'image',mime:'image/png'})},c=createAssetCatalog({store,assets,limit:2}),s={project:'p',session:'s',thread:''},x=c.create({scope:s});assert.throws(()=>c.append(x.id,s,['1','2','3']),/最多保留 2/);assert.equal(c.get(x.id,s).entries.length,0);});

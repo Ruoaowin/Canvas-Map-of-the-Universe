@@ -2,7 +2,10 @@ import { desktopError } from './store.js';
 
 // One model-authored plan stays unified in the UI. Execution queues items
 // internally under the configured worker limit; no user-side splitting is needed.
-export const IMAGE_BATCH_LIMIT = 128;
+export const IMAGE_BATCH_CHUNK_SIZE = 128;
+// A parent plan may be much larger than one internal execution partition.
+// Targets remain logical tasks; children only group those same task IDs.
+export const IMAGE_BATCH_LIMIT = 512;
 export const TASK_PLAN_TOOLS = Object.freeze(['generate_image', 'generate_video']);
 const text = (value, max) => typeof value === 'string' && value.trim().length <= max ? value.trim() : '';
 const validCount = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
@@ -96,7 +99,7 @@ export function compileMediaPlan(args, book, body = {}, context = {}) {
 // capacity, never a required number of recognized products or input regions.
 export const mediaTasksTool = {
   name: 'plan_media_tasks',
-  description: '把独立媒体交付需求整理成一份待用户确认的任务计划；只规划，不执行、不提交、不扣费。由你理解对话和参考图后决定 tool、拆分粒度、提示词、每项数量及 dependsOn 依赖。每个任务可独立生成 1–4 个候选；同一参考可被任意多个任务使用，多个参考可合并进同一任务。dependsOn 中的前置任务完成后，其成图会自动加入本任务的参考图。看不清或缺少关键信息时先向用户询问，不编造。',
+  description: '把独立媒体交付需求整理成一份待用户确认的任务计划；只规划，不执行、不提交、不扣费。由你理解对话和参考图后决定 tool、拆分粒度、提示词、每项数量及 dependsOn 依赖。每个任务可独立生成 1–4 个候选；同一参考可被任意多个任务使用，多个参考可合并进同一任务。dependsOn 中的前置任务完成后，其成图会自动加入本任务的参考图。单份父计划最多512项目标，超过128项时自动分批但只需一次确认。看不清或缺少关键信息时先向用户询问，不编造。',
   parameters: { type: 'object', required: ['goal', 'tasks'], properties: {
     goal: { type: 'string', description: '这次计划要完成的最终交付目标' },
     tasks: { type: 'array', minItems: 1, maxItems: IMAGE_BATCH_LIMIT, items: {
@@ -115,4 +118,114 @@ export const mediaTasksTool = {
       },
     } },
   } },
+};
+
+// Expand a repeated per-target template into ordinary logical plan rows. The
+// template has no permission to create a task for a reference that is absent
+// from the verified catalogue. Complex many-to-many graphs still use
+// plan_media_tasks; this tool only removes repetitive JSON from the model.
+export function expandBatchTransform(args = {}, book, body = {}, context = {}) {
+  context ||= {};
+  check(args && typeof args === 'object' && !Array.isArray(args), '批处理模板必须是一个对象');
+  const topFields=new Set(['goal','prompt','targets','operation','mapping','references','countPerTarget','titleTemplate','ratio','resolution','duration','taskOperation','overrides']);
+  const unknownTop=Object.keys(args).find(key=>!topFields.has(key));check(!unknownTop,`plan_batch_transform 不支持字段 ${unknownTop||''}`,'DESKTOP_TEMPLATE_UNKNOWN_FIELD');
+  const targets = args.targets;
+  check(targets && typeof targets === 'object' && !Array.isArray(targets), 'targets 需描述目标集合');
+  const targetFields=new Set(['source','selection','numbers']),unknownTarget=Object.keys(targets).find(key=>!targetFields.has(key));check(!unknownTarget,`targets 不支持字段 ${unknownTarget||''}`,'DESKTOP_TEMPLATE_UNKNOWN_FIELD');
+  const source = targets.source;
+  check(['current_submission', 'available'].includes(source), 'targets.source 仅支持 current_submission 或 available');
+  check(['all','listed'].includes(targets.selection),'targets.selection 必须明确为 all 或 listed','DESKTOP_TEMPLATE_SELECTION_REQUIRED');
+  if(targets.selection==='all')check(!Object.hasOwn(targets,'numbers'),'selection=all 不能同时携带 targets.numbers，请删除编号或改用 listed','DESKTOP_TEMPLATE_SELECTION_CONFLICT');
+  if(targets.selection==='listed'){
+    check(Array.isArray(targets.numbers)&&targets.numbers.length>0,'selection=listed 必须提供非空 numbers 数组','DESKTOP_TEMPLATE_SELECTION_EMPTY');
+    check(targets.numbers.length<=IMAGE_BATCH_LIMIT,'targets.numbers 数量超过父计划容量','DESKTOP_TEMPLATE_SELECTION_CONFLICT');
+    check(targets.numbers.every(n=>Number.isInteger(n)&&n>=1&&n<=book.input.length),'targets.numbers 含类型错误或超出当前目录范围的编号','DESKTOP_TEMPLATE_SELECTION_INVALID');
+    check(new Set(targets.numbers).size===targets.numbers.length,'targets.numbers 含重复编号，请去重后再提交','DESKTOP_TEMPLATE_SELECTION_INVALID');
+  }
+  const available = book.input.map((entry, index) => ({ ...entry, number: entry.number || index + 1 }));
+  const selected = targets.selection === 'all'
+    ? available.filter(entry => source === 'available' || entry.origin === 'current')
+    : targets.selection === 'listed'
+      ? targets.numbers.map(number => available.find(entry => entry.number === number && (source === 'available' || entry.origin === 'current')))
+      : null;
+  check(Array.isArray(selected) && selected.length > 0 && selected.every(Boolean), 'listed 编号含不属于所选来源范围的素材，未创建任何计划','DESKTOP_TEMPLATE_SELECTION_INVALID');
+  check(selected.length <= IMAGE_BATCH_LIMIT, `单份父计划最多展开 ${IMAGE_BATCH_LIMIT} 个目标；超出总容量时不会截断，请明确拆分多个父计划`);
+  check(selected.every(entry => entry.usable !== false && entry.input?.assetId), '目标目录包含失效素材，请先核对素材有效性');
+  const tool = args.operation || 'generate_image';
+  check(TASK_PLAN_TOOLS.includes(tool), 'operation 仅支持 generate_image 或 generate_video');
+  check(args.mapping === undefined || args.mapping === 'each', 'mapping 仅支持 each；多对一、多对多或任意依赖请使用 plan_media_tasks');
+  check(typeof args.prompt === 'string' && args.prompt.trim(), '缺少公共任务提示词');
+  const commonRefs = args.references === undefined ? [] : args.references;
+  const validRefs = refs => Array.isArray(refs) && refs.every(n => Number.isInteger(n) && n >= 1 && n <= book.input.length);
+  check(validRefs(commonRefs) && commonRefs.length <= 7, 'references 需为已核验目录编号；因每个目标会占用1个主体槽位，公共附加参考最多7项');
+  const count = args.countPerTarget === undefined ? 1 : args.countPerTarget;
+  const rawOverrides = args.overrides === undefined ? [] : args.overrides;
+  check(Array.isArray(rawOverrides), 'overrides 需为按目标覆盖项的数组');
+  const selectedNumbers = new Set(selected.map(entry => entry.number)), overrides = new Map();
+  const overrideFields = new Set(['number','title','description','prompt','references','count','ratio','resolution','duration','taskOperation','region']);
+  const sameValue = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  for (const [position, row] of rawOverrides.entries()) {
+    check(row && typeof row === 'object' && !Array.isArray(row) && Number.isInteger(row.number), `overrides[${position}] 缺少有效目标编号`, 'DESKTOP_TEMPLATE_OVERRIDE_TARGET');
+    check(selectedNumbers.has(row.number), `overrides[${position}] 指向的素材 ${row.number} 不在本次展开目标集合中`, 'DESKTOP_TEMPLATE_OVERRIDE_TARGET');
+    const unknownField = Object.keys(row).find(key => !overrideFields.has(key));
+    check(!unknownField, `overrides[${position}] 含不支持的字段 ${unknownField || ''}`, 'DESKTOP_TEMPLATE_OVERRIDE_FIELD');
+    if (row.references !== undefined) check(validRefs(row.references) && row.references.length <= 7, `overrides[${position}].references 需为已核验目录编号，附加参考最多7项`, 'DESKTOP_TEMPLATE_REFERENCE_LIMIT');
+    const previous = overrides.get(row.number) || { number: row.number };
+    for (const [field, value] of Object.entries(row)) {
+      if (field === 'number' || value === undefined) continue;
+      if (Object.hasOwn(previous, field) && !sameValue(previous[field], value)) check(false, `素材 ${row.number} 的覆盖字段 ${field} 发生冲突，请合并后只保留一个明确要求`, 'DESKTOP_TEMPLATE_OVERRIDE_CONFLICT');
+      previous[field] = value;
+    }
+    overrides.set(row.number, previous);
+  }
+  const tasks = selected.map((target, index) => {
+    const override = overrides.get(target.number) || {};
+    // The mapped target is always first. Additional common or per-target
+    // references may follow, but duplicates do not multiply attachments.
+    const references = [...new Set([target.number, ...commonRefs, ...(override.references || [])])];
+    check(references.length <= 8, `素材 ${target.number} 的主体、公共参考与单项覆盖参考去重后共 ${references.length} 项，超过单任务8项输入上限；未创建计划，请减少参考后重试`, 'DESKTOP_TEMPLATE_REFERENCE_LIMIT');
+    const title = override.title === undefined ? entryTitle(target,args.titleTemplate,index) : override.title;
+    return { id:`target_${target.number}`, tool, title, description:override.description, prompt:override.prompt ?? args.prompt,
+      references, count:override.count ?? count, ...((override.ratio ?? args.ratio) === undefined ? {} : { ratio:override.ratio ?? args.ratio }),
+      ...((override.resolution ?? args.resolution) === undefined ? {} : { resolution:override.resolution ?? args.resolution }),
+      ...((override.duration ?? args.duration) === undefined ? {} : { duration:override.duration ?? args.duration }),
+      ...((override.taskOperation ?? args.taskOperation) === undefined ? {} : { operation:override.taskOperation ?? args.taskOperation }),
+      ...(override.region === undefined ? {} : { region:override.region }) };
+  });
+  const plan = compileMediaPlan({ goal:args.goal, tasks }, book, body, context);
+  return { ...plan, version:3, expansion:{ mapping:'each', targets:selected.map(entry => entry.number), template:true, commonReferences:commonRefs } };
+}
+function entryTitle(entry, template, index) {
+  if (typeof template !== 'string' || !template.trim()) return `目标 ${entry.number}`;
+  return template.trim().replaceAll('{number}',String(entry.number)).replaceAll('{label}',entry.label || '').replaceAll('{index}',String(index+1)).slice(0,120);
+}
+
+// Semantic review receives the original compact template, never defaults
+// inferred from an expanded row (the first row may be an override).
+export function templateAuditEvidence(args, plan) {
+  return {
+    kind:'repeated-template',
+    template:JSON.parse(JSON.stringify(args)),
+    programFacts:{
+      expandedTargets:plan.rows.length,
+      expectedOutputs:plan.rows.reduce((sum,row)=>sum+Number(row.count||1),0),
+      firstTargetIds:plan.rows.slice(0,3).map(row=>row.planId),
+      lastTargetIds:plan.rows.slice(-3).map(row=>row.planId),
+      dependencies:'each target is independent; no generated dependency edges',
+    },
+  };
+}
+
+export const batchTransformTool = {
+  name:'plan_batch_transform',
+  description:`把一份重复处理模板按已核验素材集合自动展开成独立的待确认任务；只规划，不执行、不提交、不扣费。适合多个目标分别做相同处理时使用，每个目标独立计数和重试。映射 each 表示一个目标对应一个逻辑任务，仍可附加公共参考；多对一、多对多、不同子任务模型或依赖图请用 plan_media_tasks。单份父计划最多 ${IMAGE_BATCH_LIMIT} 个目标，超过 ${IMAGE_BATCH_CHUNK_SIZE} 项自动分区但仍统一确认和汇总；超过总容量不得截断。`,
+  parameters:{ type:'object', required:['goal','targets','prompt'], properties:{
+    goal:{type:'string',description:'统一批处理目标'}, prompt:{type:'string',description:'适用于每个映射目标的完整局部提示词，只描述本目标需要的创作要求'},
+    targets:{type:'object',required:['source','selection'],properties:{source:{type:'string',enum:['current_submission','available']},selection:{type:'string',enum:['all','listed']},numbers:{type:'array',items:{type:'integer',minimum:1},description:'selection 为 listed 时指定目标编号'}}},
+    operation:{type:'string',enum:TASK_PLAN_TOOLS},mapping:{type:'string',enum:['each']},
+    references:{type:'array',items:{type:'integer',minimum:1},maxItems:7,description:'所有任务共享的附加参考编号；与主体及单项附加去重后总计最多8项'},
+    countPerTarget:{type:'integer',minimum:1,maximum:4},titleTemplate:{type:'string',description:'可选标题模板，支持 {number} {label} {index}'},
+    ratio:{type:'string'},resolution:{type:'string'},duration:{type:'integer',minimum:1,maximum:45},taskOperation:{type:'string',enum:['edit','compose']},
+    overrides:{type:'array',items:{type:'object',required:['number'],properties:{number:{type:'integer',minimum:1},title:{type:'string'},prompt:{type:'string'},references:{type:'array',items:{type:'integer',minimum:1},maxItems:7,description:'附加到此目标的参考；与主体及公共参考去重后总计最多8项'},count:{type:'integer',minimum:1,maximum:4},ratio:{type:'string'},resolution:{type:'string'},duration:{type:'integer'},taskOperation:{type:'string',enum:['edit','compose']},region:{type:'string'}}}},
+  }},
 };

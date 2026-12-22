@@ -99,6 +99,11 @@ describe('protocol adapters with split SSE and tool round trips',()=>{
  ])('decodes UTF-8 across split frames for %s/%s',async(protocol,mode,...events)=>{
   const frames=events.map(e=>'data: '+JSON.stringify(e)+'\r\n\r\n');const collector=createCustomAgentCollector(protocol,mode);const result=await readCustomAgentResponse(sse(frames),collector);expect(result.content).toBe('中文');
  });
+ it('captures provider-reported usage without inventing missing fields',async()=>{
+  const openai=createCustomAgentCollector('openai','chat_completions');await readCustomAgentResponse(sse(['data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":18,"prompt_tokens_details":{"cached_tokens":30},"total_tokens":138}}\n\n']),openai);expect(openai.result().usage).toEqual({inputTokens:120,outputTokens:18,cachedInputTokens:30,totalTokens:138,contextInputTokens:120});
+  const anthropic=createCustomAgentCollector('anthropic','messages');await readCustomAgentResponse(sse(['data: {"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":40}}}\n\n','data: {"type":"message_delta","usage":{"output_tokens":12}}\n\n','data: {"type":"message_stop"}\n\n']),anthropic);expect(anthropic.result().usage).toMatchObject({inputTokens:100,outputTokens:12,cachedInputTokens:40,contextInputTokens:140});
+  const missing=createCustomAgentCollector('openai','responses');await readCustomAgentResponse(sse(['data: {"type":"response.output_text.delta","delta":"hi"}\n\n','data: {"type":"response.completed"}\n\n']),missing);expect(missing.result().usage).toBeUndefined();expect('usage' in missing.result()).toBe(false);
+ });
  it('rejects truncated and error streams instead of returning partial success',async()=>{
   await expect(readCustomAgentResponse(sse(['data: {"choices":[{"delta":{"content":"partial"}}]}\n\n']),createCustomAgentCollector('openai','chat_completions'))).rejects.toMatchObject({code:'CUSTOM_API_STREAM_INTERRUPTED'});
   await expect(readCustomAgentResponse(sse(['data: {"type":"response.failed"}\n\n']),createCustomAgentCollector('openai','responses'))).rejects.toMatchObject({code:'CUSTOM_API_STREAM_FAILED'});

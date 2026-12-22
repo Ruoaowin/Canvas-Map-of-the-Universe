@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, rename, rm, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createLocalPathMaterials } from './local-path-materials.js';
+import { openAssets, openStore } from './store.js';
+import { createUpstream } from './upstream.js';
+import { createAssetCatalog } from './asset-catalog.js';
+import { createAssetAnalysisService } from './asset-analysis.js';
+import sharp from 'sharp';
+const memory=()=>{const m=new Map();return{read:(c,id)=>m.get(c+'/'+id)||null,write:(c,id,v)=>(m.set(c+'/'+id,structuredClone(v)),structuredClone(v)),list:c=>[...m].filter(([k])=>k.startsWith(c+'/')).map(([,v])=>structuredClone(v))}};
+test('path materials store locators only, detect moves and relink without copying content',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'vel-path-material-')),file=join(dir,'原图.png'),moved=join(dir,'移动后.png');t.after(()=>rm(dir,{recursive:true,force:true}));
+  const bytes=Buffer.alloc(1024*128,7);await writeFile(file,bytes);const store=memory(),svc=createLocalPathMaterials({store}),scope={project:'p',session:'s',thread:''};
+  const canonical=await realpath(file);const row=await svc.register({scope,path:file,name:'原图.png'});assert.equal(row.path,canonical);assert.equal(row.size,bytes.length);assert.ok(!JSON.stringify(row).includes(bytes.toString('base64').slice(0,20)));assert.equal(Object.keys(row).some(k=>/base64|content|bytes|preview/i.test(k)),false);
+  const repeated=await svc.register({scope,path:file,name:'再次选择.png'});assert.equal(repeated.id,row.id);assert.equal(repeated.revision,1);assert.equal(repeated.name,'原图.png');
+  assert.equal((await svc.status(row.id,scope)).state,'available');assert.equal(await svc.resolveForRead(row.id,scope),canonical);
+  assert.throws(()=>svc.get(row.id,{...scope,session:'other'}),e=>e.code==='DESKTOP_LOCAL_MATERIAL_MISSING');
+  await rename(file,moved);assert.equal((await svc.status(row.id,scope)).state,'missing');await assert.rejects(()=>svc.resolveForRead(row.id,scope),e=>e.code==='DESKTOP_LOCAL_MATERIAL_MISSING');
+  const canonicalMoved=await realpath(moved);const relinked=await svc.relink(row.id,scope,moved);assert.equal(relinked.id,row.id);assert.equal(relinked.path,canonicalMoved);assert.equal(relinked.revision,2);assert.equal((await svc.status(row.id,scope)).state,'available');
+  await writeFile(moved,Buffer.alloc(20,1));assert.equal((await svc.status(row.id,scope)).state,'changed');assert.equal((await svc.status(row.id,scope)).row.path,canonicalMoved);
+  const refreshed=await svc.register({scope,path:moved,name:'更新后的文件.png'});assert.equal(refreshed.id,row.id);assert.equal(refreshed.revision,3);assert.equal(refreshed.size,20);assert.notEqual(refreshed.sha256,relinked.sha256);assert.equal((await svc.status(row.id,scope)).state,'available');
+});
+test('registered local image is exposed as an on-demand path-backed asset without copying bytes',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'vel-path-asset-')),media=join(dir,'真实图片.png'),data=join(dir,'data');await rm(data,{recursive:true,force:true});
+  await sharp({create:{width:3,height:2,channels:3,background:{r:10,g:20,b:30}}}).png().toFile(media);
+  const store=openStore(data),assets=openAssets(data,store),svc=createLocalPathMaterials({store}),scope={project:'p',session:'s',thread:''};t.after(async()=>{try{assets.close?.()}catch{};try{store.close()}catch{};await rm(dir,{recursive:true,force:true})});
+  const row=await svc.register({scope,path:media});assert.equal(row.kind,'image');assert.equal(row.mime,'image/png');assert.equal(row.sha256.length,64);
+  const virtual=assets.get(row.id);assert.equal(virtual.localPath,true);assert.equal(virtual.sha256,row.sha256);assert.equal(virtual.path,row.path);assert.equal(virtual.url,`/api/desktop/local-materials/${row.id}/content`);
+  assert.equal(await assets.remove(row.id),false);assert.equal(await realpath(media),row.path);assert.equal(store.list('asset').length,0);await assert.rejects(()=>assets.rename(row.id,'no-copy.png'),e=>e.code==='DESKTOP_LOCAL_MATERIAL_READONLY');
+  const located=assets.locate(virtual);assert.equal(located.path,row.path);assert.equal(located.mime,'image/png');
+  const meta=await sharp(located.path).metadata();assert.equal(meta.width,3);assert.equal(meta.height,2);
+  assert.equal(store.list('asset').length,0,'registering a path reference must not create a managed copied asset record');
+  const upstream=createUpstream({assets,credentials:{get:async()=>''},store,referenceHost:null});
+  const images=await upstream.inputImages([{assetId:row.id}]);assert.equal(images.length,1);assert.match(images[0],/^data:image\/png;base64,/);
+  assert.equal(store.list('asset').length,0,'preparing model input must not persist a copied asset or base64 row');
+  const catalog=createAssetCatalog({store,assets}),collection=catalog.create({scope});catalog.append(collection.id,scope,[row.id]);
+  const analysis=createAssetAnalysisService({store,assets,catalog,analyze:async({items})=>({text:`按需分析：${items.map(item=>item.assetId).join(',')}`})});
+  const job=analysis.create({collectionId:collection.id,scope});await analysis.wait(job.id);assert.equal(analysis.get(job.id,scope).status,'completed');assert.match(analysis.get(job.id,scope).shards[0].result.text,new RegExp(row.id));assert.equal(store.list('asset').length,0);await analysis.close();
+});
+test('text documents stay at their path and are read only by requested byte range',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'vel-path-doc-')),file=join(dir,'说明.txt'),text='第一行说明\n'.repeat(80)+'结尾标识';await writeFile(file,text,'utf8');const store=memory(),svc=createLocalPathMaterials({store}),scope={project:'p',session:'s',thread:''};t.after(()=>rm(dir,{recursive:true,force:true}));
+  const row=await svc.register({scope,path:file,name:'说明.txt'});assert.equal(row.kind,'file');assert.equal(row.mime,'text/plain');assert.equal(JSON.stringify(row).includes('第一行说明'),false);assert.equal(row.sha256.length,64);
+  const first=await svc.readText(row.id,scope,{offset:0,limit:30});assert.equal(first.offset,0);assert.equal(first.eof,false);assert.ok(first.text.startsWith('第一行说明'));assert.ok(first.returnedBytes<=30);const second=await svc.readText(row.id,scope,{offset:first.nextOffset,limit:32768});assert.equal(second.eof,true);assert.match(second.text,/结尾标识/);assert.equal(first.nextOffset+second.bytesRead,row.size);
+  let offset=0,joined='',pages=0;for(;;){const part=await svc.readText(row.id,scope,{offset,limit:10});assert.ok(part.bytesRead<=10);joined+=part.text;pages++;if(part.eof)break;assert.ok(part.nextOffset>offset);offset=part.nextOffset;assert.ok(pages<200);}assert.equal(joined,text);assert.ok(pages>20);
+});

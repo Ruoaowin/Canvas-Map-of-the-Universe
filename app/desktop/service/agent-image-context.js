@@ -56,7 +56,7 @@ export async function resolveAgentTurnImages(req, body, deps) {
   const saved = await projectChat(req, deps, projectId);
   const current = scopedMessage(req, saved, scope, messageId);
   const task = selectAgentImageTask({ messages:saved.messages, scope, current, history:body.turnContext.history !== false });
-  if (task.entries.length > AGENT_IMAGE_LIMIT) throw desktopError('当前对话可用素材超过 32 张，请移除部分引用或开启新任务。');
+  if (task.entries.length > AGENT_IMAGE_LIMIT) throw desktopError(`当前对话可用素材超过 ${AGENT_IMAGE_LIMIT} 张，请移除部分引用或开启新任务。`);
   const committed = current.agentImageTask;
   if (committed?.id !== task.id || !Array.isArray(committed.keys) || committed.keys.length !== task.entries.length
       || task.entries.some((entry,i) => entry.key !== committed.keys[i])) throw unavailable();

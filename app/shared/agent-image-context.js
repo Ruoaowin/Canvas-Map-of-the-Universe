@@ -18,7 +18,9 @@ export const agentThumbnailUrl = id => `${agentOriginalUrl(id)}/thumbnail`
 export const supportedAgentImage = mime => imageTypes.has(mime)
 // A conversation catalogue may hold a larger working set; the executor sends
 // at most eight pixels directly per model request and pages the rest on demand.
-export const AGENT_IMAGE_LIMIT = 32
+// Maximum effective inherited image catalogue. Per-message registration is a
+// separate limit (currently 50) enforced by the composer and durable batches.
+export const AGENT_IMAGE_LIMIT = 200
 export const AGENT_IMAGE_MISSING = '参考原图已失效、不可访问或仅有缩略图。请移除不可用图片，或重新添加原图后再发送。'
 
 export function agentMessageImageEntries(files, messageId) {

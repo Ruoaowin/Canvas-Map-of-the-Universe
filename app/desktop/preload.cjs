@@ -1,10 +1,15 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 function invoke(name, ...args) {
   return ipcRenderer.invoke('studio:' + name, ...args)
 }
 
 contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
+  // Returns the real local path for a File chosen by the user. Clipboard blobs
+  // and synthetic files return an empty string and keep their managed upload path.
+  localFilePath: file => {
+    try { return webUtils.getPathForFile(file) || '' } catch { return '' }
+  },
   getTerms: () => invoke('get-terms'),
   acceptTerms: () => invoke('accept-terms'),
   openWorkbench: () => invoke('open-workbench'),

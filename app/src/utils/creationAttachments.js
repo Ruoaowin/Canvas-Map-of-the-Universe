@@ -11,6 +11,10 @@ import { normalizeMediaDuration } from './canvasMedia.js'
 import { assetUrl } from './galleryBudget.js'
 
 export const CREATION_ATTACHMENT_LIMIT = 5
+// Agent registers a local catalogue; this count is independent of how many
+// pixels a vision model can consume in one request.
+export const AGENT_ATTACHMENT_LIMIT = 50
+export const creationAttachmentLimit = mode => mode === 'agent' ? AGENT_ATTACHMENT_LIMIT : CREATION_ATTACHMENT_LIMIT
 export const CREATION_IMAGE_MAX_BYTES = 48 * 1024 * 1024
 export const CREATION_VIDEO_MAX_BYTES = 24 * 1024 * 1024
 export const CREATION_VIDEO_MAX_SECONDS = 15
@@ -152,6 +156,19 @@ export function uniqueCreationAttachments(files = []) {
     seen.add(key)
     return true
   })
+}
+
+/** Stable collection search and windowing for the Agent attachment manager. */
+export function filterAttachmentEntries(entries = [], query = '') {
+  const needle = String(query || '').trim().toLowerCase()
+  if (!needle) return entries.slice()
+  return entries.filter(entry => `${entry?.file?.name || ''} ${entry?.file?.type || ''} ${entry?.kindLabel || ''}`.toLowerCase().includes(needle))
+}
+export function pageAttachmentEntries(entries = [], page = 0, pageSize = 40) {
+  const size = Math.max(1, Math.floor(Number(pageSize) || 40))
+  const pageCount = Math.max(1, Math.ceil(entries.length / size))
+  const current = Math.min(pageCount - 1, Math.max(0, Math.floor(Number(page) || 0)))
+  return { page: current, pageCount, total: entries.length, items: entries.slice(current * size, current * size + size) }
 }
 
 /** 追加附件：按资产 id 或文件指纹去重，并守住总数量上限。 */

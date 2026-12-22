@@ -166,8 +166,18 @@ export function openAssets(dataDir, store) {
     operations = result.catch(() => {});
     return result;
   }
-  const get = id => store.read('asset', String(id || ''));
+  const get = id => {
+    const stored=store.read('asset',String(id||''));
+    if(stored)return stored;
+    const local=store.read('localPathMaterial',String(id||''));
+    if(!local||!local.sha256||!['image','video'].includes(local.kind))return null;
+    const url=`/api/desktop/local-materials/${encodeURIComponent(local.id)}/content`;
+    return {id:local.id,assetId:local.id,url,originalUrl:url,previewUrl:url,name:local.name,mime:local.mime,size:local.size,sha256:local.sha256,kind:local.kind,type:local.kind,mediaType:local.kind,source:'local-path',number:0,persistent:false,localPath:true,path:local.path};
+  };
   function locate(record, preview = false) {
+    if(record?.localPath){
+      try{const info=lstatSync(record.path||get(record.id)?.localPath||'');if(info.isFile()&&!info.isSymbolicLink())return{root:join(record.path,'..'),path:record.path,mime:record.mime};}catch{}
+    }
     const root = folders.checkedRoot(record.storageKey);
     const hasPreview = preview && Boolean(record.previewSha256);
     const path = file(root, hasPreview ? record.previewSha256 : record.sha256);
@@ -227,6 +237,10 @@ export function openAssets(dataDir, store) {
     return serialize(async () => {
       const record = get(id);
       if (!record) return false;
+      // Virtual path-backed materials are not owned by the managed asset store.
+      // Never let their metadata removal unlink an original or a coincidentally
+      // identical content-addressed library file.
+      if (record.localPath) return false;
       const key = record.storageKey || '';
       const root = folders.checkedRoot(key);
       store.remove('asset', String(id));
@@ -248,6 +262,7 @@ export function openAssets(dataDir, store) {
     return serialize(async () => {
       const item = get(id);
       if (!item) throw desktopError('素材不存在', 'DESKTOP_ASSET_MISSING', 404);
+      if (item.localPath) throw desktopError('本地路径素材请在原文件重命名后重新定位，不能改写资产库副本名称','DESKTOP_LOCAL_MATERIAL_READONLY',409);
       const renamed = assetRenameName(name, item.name);
       if (!renamed.ok) throw desktopError(renamed.error, 'DESKTOP_ASSET_NAME', 400);
       if (renamed.name === item.name) return item;

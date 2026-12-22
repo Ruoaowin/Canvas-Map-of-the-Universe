@@ -3,6 +3,7 @@ import { setTimeout as delay, setImmediate as nextTurn } from 'node:timers/promi
 import { desktopError } from './store.js';
 import { taskRequestId } from './tasks.js';
 import { programAcceptanceFacts } from './batch-acceptance.js';
+import { IMAGE_BATCH_CHUNK_SIZE } from './batch-image-plan.js';
 
 const id = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 const fail = (message, code = 'DESKTOP_BATCH_SCOPE', status = 409) => desktopError(message, code, status);
@@ -27,6 +28,22 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
   const refreshing = new Map();
   const monitors = new Map();
   const monitorTimers = new Map();
+  const gates = new Map();
+  function gateFor(batchId) {
+    if (gates.has(batchId)) return gates.get(batchId);
+    let paused = false;
+    const openWaiters = new Set(), closeWaiters = new Set();
+    const wake = set => { for (const resolve of [...set]) resolve(); set.clear(); };
+    const gate = {
+      isOpen: () => !paused,
+      waitUntilOpen: () => paused ? new Promise(resolve => openWaiters.add(resolve)) : Promise.resolve(),
+      waitUntilClosed: () => paused ? Promise.resolve() : new Promise(resolve => closeWaiters.add(resolve)),
+      setPaused: value => { paused = value === true; if (paused) wake(closeWaiters); else wake(openWaiters); },
+      wakeWaiters: () => wake(openWaiters),
+    };
+    gates.set(batchId, gate);
+    return gate;
+  }
   let stopping = false;
   const authorize = async account => {
     const principal = await resolveAccount();
@@ -63,13 +80,14 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
   const view = batch => {
     const revision = store.read('imageBatchRevision', batch.key);
     const expired = !batch.confirmed && revision?.revision !== batch.turnRevision;
+    const partitionByTarget = new Map((batch.children || []).flatMap(child => (child.targetIds || []).map(targetId => [targetId, child.id])));
     const items = batch.items.map(({ targetId, taskId, dependencies, ...target }) => {
       const task = tasks.get(taskId);
       const status = expired ? 'expired' : batch.confirmed && task?.status === 'confirmation_required' ? 'queued' : task?.status || 'failed';
       const receipt = task ? tasks.view(task) : {};
       const progress = Math.max(0, Math.min(100, Number(receipt.progress) || 0));
       const expected = Math.max(1, Number(target.count) || 1);
-      return { targetId, taskId, ...target, status, progress: status === 'completed' ? 100 : progress,
+      return { targetId, taskId, ...target, ...(partitionByTarget.has(targetId) ? { childId:partitionByTarget.get(targetId) } : {}), status, progress: status === 'completed' ? 100 : progress,
         attempt: task?.batchAttempt || 1, requestId: task ? taskRequestId(task) : taskId,
         expectedOutputs: expected, returnedOutputs: receipt.outputs?.length || 0, outputs: receipt.outputs || [], error: receipt.error, pollError: receipt.pollError, submission: receipt.submission || null, model: receipt.model, modelId: receipt.modelId };
     });
@@ -80,11 +98,27 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     const fulfilled = items.filter(item=>item.status==='completed' && item.returnedOutputs>=item.expectedOutputs).length;
     const shortfallOutputs = items.filter(item=>item.status==='completed').reduce((sum,item)=>sum+Math.max(0,item.expectedOutputs-item.returnedOutputs),0);
     const progressing = items.some(item => inFlight.has(item.status));
-    const status = expired ? 'expired' : !batch.confirmed ? 'confirmation_required' : progressing ? 'running'
+    const terminal = completed === items.length && fulfilled === items.length;
+    const paused = batch.confirmed && batch.paused === true && !terminal;
+    const status = expired ? 'expired' : !batch.confirmed ? 'confirmation_required' : paused ? 'paused' : progressing ? 'running'
       : completed === items.length && fulfilled === items.length ? 'completed' : deliveredOutputs(items) > 0 || completed > 0 ? 'partial' : 'failed';
+    const children = (batch.children || []).map(child => {
+      const owned = items.filter(item => child.targetIds?.includes(item.targetId));
+      const done = owned.filter(item => item.status === 'completed');
+      const good = done.filter(item => item.returnedOutputs >= item.expectedOutputs);
+      const bad = owned.filter(item => ['failed','cancelled'].includes(item.status));
+      const delivered = deliveredOutputs(owned), running = owned.some(item => inFlight.has(item.status));
+      const childPaused = batch.confirmed && batch.paused === true && owned.some(item => ['confirmation_required','queued'].includes(item.status));
+      const status = expired ? 'expired' : !batch.confirmed ? 'confirmation_required' : childPaused ? 'paused' : running ? 'running'
+        : done.length === owned.length && good.length === owned.length ? 'completed' : delivered > 0 || done.length > 0 ? 'partial' : 'failed';
+      return { childId:child.id, index:child.index, itemCount:owned.length, expectedOutputs:owned.reduce((sum,item)=>sum+item.expectedOutputs,0),
+        completed:done.length, fulfilled:good.length, failed:bad.length, returnedOutputs:owned.reduce((sum,item)=>sum+item.returnedOutputs,0), deliveredOutputs:delivered,
+        status, progress:owned.length ? Math.round(owned.reduce((sum,item)=>sum+item.progress,0)/owned.length) : 0 };
+    });
     return { batchProposalId: batch.id, goal: batch.goal || '', version: batch.version || 2, revision:Number(batch.revision)||0, scope: { project: batch.scope.project, session: batch.scope.session, thread: batch.scope.thread },
       requestedCount: items.length, confirmedTargetCount: items.length, completed, failed, fulfilled, expectedOutputs, returnedOutputs, shortfallOutputs, status,
-      progress: items.length ? Math.round(items.reduce((sum, item) => sum + item.progress, 0) / items.length) : 0, items,
+      progress: items.length ? Math.round(items.reduce((sum, item) => sum + item.progress, 0) / items.length) : 0, paused, items,
+      ...(children.length ? { children, childCapacity:IMAGE_BATCH_CHUNK_SIZE } : {}),
       ...(batch.acceptance ? { acceptance:batch.acceptance } : {}),
       ...(batch.autoRetries?.length ? { autoRetries:batch.autoRetries } : {}),
       ...(tasks.runtimeInfo ? { concurrency: tasks.runtimeInfo() } : {}) };
@@ -96,6 +130,12 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     const batchProposalId = randomUUID();
     const items = plan.rows.map(({ draft, ...row }) => ({ ...row, targetId:randomUUID(), taskId:randomUUID() }));
     const taskByPlanId = new Map(items.map(item => [item.planId, item.taskId]));
+    const children = [];
+    if (items.length > IMAGE_BATCH_CHUNK_SIZE) {
+      for (let start = 0; start < items.length; start += IMAGE_BATCH_CHUNK_SIZE) children.push({
+        id:randomUUID(), index:children.length + 1, targetIds:items.slice(start,start+IMAGE_BATCH_CHUNK_SIZE).map(item=>item.targetId),
+      });
+    }
     for (const item of items) item.dependencies = (item.dependsOn || []).map(planId => taskByPlanId.get(planId)).filter(Boolean);
     const drafts = plan.rows.map(row => {
       const draft = JSON.parse(JSON.stringify(row.draft));
@@ -108,7 +148,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     const prepared = await tasks.prepareBatchImages(drafts, proofs, signal);
     current(turn);
     const batch = { id:batchProposalId, key:turn.key, turnRevision:turn.revision, scope:turn.scope, taskId:turn.taskId,
-      revision:0, modelSelection:{},
+      revision:0, modelSelection:{}, ...(children.length ? { children } : {}),
       version:plan.version || 2, goal:plan.goal || '', confirmed:false, items, createdAt:Date.now() };
     let publishedBatch=batch;
     store.transaction(() => {
@@ -166,11 +206,11 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
         tasks.bindDependencyOutputs(taskId, outputs);
         principal.assertCurrent();
       }
-      if (!retryAttempt) return tasks.confirm(taskId, true, { waitForImageSlot:true, batchProposalId:batch.id, assertCurrent:principal.assertCurrent });
+      if (!retryAttempt) return tasks.confirm(taskId, true, { waitForImageSlot:true, batchProposalId:batch.id, assertCurrent:principal.assertCurrent, gate:gateFor(batch.id) });
       const result=await tasks.retryBatchImage(taskId, batch.id, retryAttempt, principal.assertCurrent);
       reconcileRetryLog(get(batch.id));
       return result;
-    })().catch(error => tasks.failBatchAdmission(taskId, batch.id, error)).finally(() => {
+    })().catch(error => { if(error?.code!=='DESKTOP_SERVER_STOPPING') tasks.failBatchAdmission(taskId, batch.id, error); }).finally(() => {
       running.delete(taskId);
       if (tasks.get(taskId)?.status !== 'processing') guards.delete(taskId);
       try { reconcileRetryLog(get(batch.id)); } catch { /* Batch may be gone during shutdown. */ }
@@ -273,7 +313,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
         let snapshot;
         try { snapshot=await refresh(batchProposalId,principal,{waitReview:false}); }
         catch(error) { if(error?.code==='DESKTOP_AGENT_ACCOUNT_CHANGED'||error?.code==='DESKTOP_AGENT_ACCOUNT_UNAVAILABLE') break; if(!get(batchProposalId)) break; }
-        if(snapshot && snapshot.status!=='running' && !reviews.has(batchProposalId)) break;
+        if(snapshot && snapshot.status!=='running' && !snapshot.paused && !reviews.has(batchProposalId)) break;
         await new Promise(resolve=>{
           const done=()=>{ monitorTimers.delete(batchProposalId); resolve(); };
           const timer=setTimeout(done,MONITOR_INTERVAL_MS);
@@ -307,10 +347,51 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     monitor(batchProposalId,principal);
     return refresh(batchProposalId,principal,{waitReview:true});
   }
+  async function control(batchProposalId, scope, action) {
+    const principal = await scoped(batchProposalId, scope);
+    const batch = get(batchProposalId);
+    if (!batch.confirmed) throw fail('请先确认任务计划');
+    if (!['pause','resume','cancel_queued'].includes(action)) throw fail('不支持的调度操作');
+    principal.assertCurrent();
+    const gate = gateFor(batch.id);
+    if (action === 'pause') {
+      if (batch.paused) return view(batch);
+      store.write(category,batch.id,{...get(batch.id),paused:true,pausedAt:Date.now()});
+      gate.setPaused(true);
+      monitor(batch.id,principal);
+      return view(get(batch.id));
+    }
+    if (action === 'resume') {
+      if (!batch.paused) return view(batch);
+      const resumed=store.write(category,batch.id,{...get(batch.id),paused:false,resumedAt:Date.now()});
+      gate.setPaused(false);
+      for (const item of dependencyOrder(resumed.items)) {
+        if (!running.has(item.taskId) && tasks.get(item.taskId)?.status==='confirmation_required') launch(item,resumed,principal);
+      }
+      monitor(batch.id,principal);
+      return view(get(batch.id));
+    }
+    for (const item of batch.items) if (tasks.get(item.taskId)?.status==='confirmation_required') tasks.cancelQueued(item.taskId,batch.id);
+    store.write(category,batch.id,{...get(batch.id),paused:false,cancelledQueuedAt:Date.now(),acceptance:undefined});
+    gate.setPaused(false);
+    gate.wakeWaiters();
+    monitor(batch.id,principal);
+    return view(get(batch.id));
+  }
+  async function manifest(batchProposalId, scope) {
+    const principal=await scoped(batchProposalId,scope);principal.assertCurrent();
+    const batch=get(batchProposalId);
+    const snapshot=view(batch);
+    return {schemaVersion:1,generatedAt:Date.now(),batchId:snapshot.batchProposalId,goal:snapshot.goal,status:snapshot.status,revision:snapshot.revision,
+      counts:{plannedTasks:snapshot.confirmedTargetCount,expectedOutputs:snapshot.expectedOutputs,returnedOutputs:snapshot.returnedOutputs,fulfilledTasks:snapshot.fulfilled,completedTasks:snapshot.completed,failedTasks:snapshot.failed,shortfallOutputs:snapshot.shortfallOutputs},
+      items:snapshot.items.map(item=>({targetId:item.targetId,taskId:item.taskId,title:item.title,childId:item.childId||null,status:item.status,expectedOutputs:item.expectedOutputs,returnedOutputs:item.returnedOutputs,tool:item.tool||'generate_image',model:item.model||'',outputs:(item.outputs||[]).map((output,index)=>({index:index+1,id:String(output.assetId||output.id||''),name:output.name||'',mime:output.mime||'',kind:output.kind||'',...output.duration?{duration:output.duration}:{}})).filter(output=>/^[A-Za-z0-9_-]{1,160}$/.test(output.id)),...(item.error?{error:{code:item.error.code||'',message:item.error.message||''}}:{})})),
+      ...(snapshot.acceptance?{acceptance:snapshot.acceptance}:{})};
+  }
   async function retry(batchProposalId, scope, targetId, attempt) {
     const principal = await scoped(batchProposalId, scope);
     const batch = get(batchProposalId);
     if (!batch.confirmed) throw fail('请先确认任务计划');
+    if (batch.paused) throw fail('任务计划已暂停调度，请先恢复后再重试','DESKTOP_BATCH_PAUSED');
     const item = batch.items.find(row => row.targetId === targetId);
     if (!item) throw fail('目标不属于该批次', 'DESKTOP_BATCH_TARGET', 404);
     principal.assertCurrent();
@@ -329,9 +410,11 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
     return view(get(batchProposalId));
   }
   const batchIdOr=batch=>batch.id;
-  for (const batch of store.list(category).filter(row => row.confirmed)) for (const item of batch.items) {
-    const status = tasks.get(item.taskId)?.status;
-    if (status === 'confirmation_required') tasks.failBatchAdmission(item.taskId, batch.id, fail('上次任务未提交，请核对后逐项重试', 'DESKTOP_BATCH_INTERRUPTED'));
+  for (const batch of store.list(category).filter(row => row.confirmed)) {
+    if (batch.paused) { gateFor(batch.id).setPaused(true); continue; }
+    // confirmation_required is a durable, never-submitted state. It is safe
+    // to enqueue again after restart; ambiguous submitting states remain
+    // owned by tasks.js and are never resent here.
   }
   // Resume durable recovery without any renderer polling. Persisted reviewing
   // runs from an old process are orphans and are reviewed again, never re-executed.
@@ -341,19 +424,21 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
       try {
         const principal=await authorize();
         const batch=get(initial.id);
+        if(!batch.paused) for(const item of dependencyOrder(batch.items)) if(tasks.get(item.taskId)?.status==='confirmation_required'&&!running.has(item.taskId)) launch(item,batch,principal);
         for(const entry of batch.autoRetries||[]){
           if(entry.state!=='reserved') continue;
           const task=tasks.get(entry.taskId);
           if(autoRetryEligible(task) && task.batchAttempt===entry.fromAttempt) launch(batch.items.find(item=>item.taskId===entry.taskId),batch,principal,entry.fromAttempt);
         }
         const snapshot=view(get(batch.id));
-        if(snapshot.status==='running'||!snapshot.acceptance||snapshot.acceptance.status==='reviewing') monitor(batch.id,principal);
+        if(snapshot.status==='running'||snapshot.paused||!snapshot.acceptance||snapshot.acceptance.status==='reviewing') monitor(batch.id,principal);
       } catch { /* Account unavailable: keep durable batch untouched for later access. */ }
     })();
   }
-  return { authorize, startTurn, stage, confirm, status, retry, hasWork: () => running.size > 0 || reviews.size > 0 || monitors.size > 0 || refreshing.size > 0,
+  return { authorize, startTurn, stage, confirm, status, control, manifest, retry, hasWork: () => running.size > 0 || reviews.size > 0 || monitors.size > 0 || refreshing.size > 0,
     close: async()=>{
       stopping=true;
+      for(const gate of gates.values())gate.setPaused(false);
       for(const entry of monitorTimers.values()){ clearTimeout(entry.timer); entry.done(); }
       monitorTimers.clear();
       await Promise.allSettled([...running.values(),...reviews.values(),...refreshing.values(),...monitors.values()]);

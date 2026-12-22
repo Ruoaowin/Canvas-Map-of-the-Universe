@@ -115,7 +115,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
 <template>
  <section class="generation-plan custom-api-task" :aria-busy="busy||switching||['submitting','processing'].includes(task.status)">
   <header><strong>{{ task.kind==='video'?'视频':'图片' }} · {{ billingSource==='platform'?'平台模型':'自定义 API' }}</strong><span>{{ {confirmation_required:'待确认',submitting:'正在提交',processing:'生成中',completed:'已完成',failed:'失败',cancelled:'已取消'}[task.status] }}</span></header>
-  <MediaModelPicker v-if="canChoose" ref="modelPicker" :plan-id="task.id" :api="api" :revision="task.revision" :read-only="busy || !isCurrent()" @switching="switching = $event" @updated="modelsUpdated" />
+  <MediaModelPicker v-if="canChoose" ref="modelPicker" :plan-id="task.id" :api="api" :revision="task.revision" :read-only="busy || !isCurrent()" :show-specs="false" @switching="switching = $event" @updated="modelsUpdated" />
   <p v-else>{{ task.model }} · {{ task.source==='platform'?'平台积分计费':'上游 Key 计费' }}</p>
   <template v-if="waiting">
     <template v-if="!fixedParameters">

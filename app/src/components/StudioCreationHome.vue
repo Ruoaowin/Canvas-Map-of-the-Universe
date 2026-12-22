@@ -66,7 +66,11 @@
               <div v-if="attachmentsEnabled && attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
                 <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
-                  <span><strong>本地上传</strong><small>支持 {{ acceptLabel }}，最多 5 个</small></span>
+                  <span><strong>本地上传</strong><small>{{ currentMode === 'agent' ? '支持图片、文档及批量选择' : `支持 ${acceptLabel}，可追加多个` }}</small></span>
+                </button>
+                <button v-if="currentMode === 'agent'" type="button" role="menuitem" data-ch="attach-folder" @click="chooseLocalFolder">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.8 6.2h5l1.4 1.7h8v8.3h-14.4zM2.8 6.2V4.2h5" /></svg>
+                  <span><strong>导入文件夹</strong><small>批量登记文件夹内的图片和文档</small></span>
                 </button>
                 <button type="button" role="menuitem" data-ch="attach-library" @click="chooseLibraryAssets">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4" width="13" height="12" rx="2" /><path d="m4.5 13 3.2-3.4 2.4 2.3 1.9-1.8 3.5 3.1M7.8 7.6h.01" /></svg>
@@ -75,7 +79,7 @@
               </div>
             </div>
             <div v-if="files.length || showSupplementChip" class="ch-files" aria-label="待发送附件">
-              <span v-for="(file, index) in files" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-image': attachmentKind(file) === 'image', 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
+              <span v-for="(file, index) in visibleFiles" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-image': attachmentKind(file) === 'image', 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
                 <button type="button" class="ch-file-open" :aria-label="`预览 ${file.name}`" :title="file.fromAssetLibrary ? `来自资产库 · ${assetNumberLabel(file.assetNumber)} · ${file.name}` : file.name" @click="openAttachmentPreview(file)">
                   <span class="ch-file-thumb" :class="{ 'is-video': attachmentKind(file) === 'video', 'is-doc': !attachmentKind(file) }">
                     <img v-if="attachmentKind(file) === 'image' && attachmentThumb(file)" :src="attachmentThumb(file)" alt="" @error="markThumbFailed(file)" />
@@ -92,6 +96,7 @@
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8" /></svg>
                 </button>
               </span>
+              <span v-if="hiddenAttachmentCount" class="ch-file-overflow" :title="`另有 ${hiddenAttachmentCount} 项附件`">+{{ hiddenAttachmentCount }}</span>
               <button
                 v-if="showSupplementChip"
                 ref="supplementTrigger"
@@ -109,7 +114,24 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
               </button>
             </div>
+            <div v-if="!conversationTitle && currentMode === 'agent'" ref="usageRoot" class="ch-usage">
+              <button type="button" class="ch-usage-ring" data-ch="context-usage" :title="usageTitle" :aria-label="usageTitle" :aria-expanded="usageOpen" @click.stop="usageOpen = !usageOpen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" class="ch-usage-track" /><circle cx="12" cy="12" r="8" class="ch-usage-fill" :stroke-dasharray="`${50.27 * (usageSnapshot.percent || 0) / 100} 50.27`" /></svg>
+              </button>
+              <section v-if="usageOpen" class="ch-usage-panel" role="dialog" aria-label="上下文与调用统计" @click.stop>
+                <header><strong>上下文与调用</strong><button type="button" aria-label="关闭用量详情" @click="usageOpen = false">×</button></header>
+                <div class="ch-usage-tabs"><button type="button" :aria-pressed="usageMode === 'round'" @click="usageMode = 'round'">本轮</button><button type="button" :aria-pressed="usageMode === 'session'" @click="usageMode = 'session'">本会话</button></div>
+                <dl><dt>当前模型</dt><dd>{{ currentModelLabel }}</dd><dt>用户配置容量</dt><dd>{{ usageNumber(usageSnapshot.configured) }}</dd><dt>模型声明上限</dt><dd>{{ usageSnapshot.modelLimit === null ? '暂无数据（按配置容量）' : usageNumber(usageSnapshot.modelLimit) }}</dd><dt>实际有效容量</dt><dd>{{ usageNumber(usageSnapshot.effective) }}</dd><dt>最近请求占用</dt><dd>{{ usageNumber(usageSnapshot.used) }}<small v-if="usageSnapshot.used !== null"> · 剩余 {{ usageNumber(usageSnapshot.remaining) }} · {{ usageSnapshot.percent.toFixed(1) }}%</small></dd><dt>自动压缩</dt><dd>{{ activeDraft.params.autoCompact ? '开启' : '关闭' }} · 阈值 {{ activeDraft.params.compactThreshold }}%</dd><dt>累计压缩次数</dt><dd>{{ props.compressionCount }}</dd><dt>最近压缩前后</dt><dd>{{ props.compressionNotice }}</dd></dl>
+                <h4>模型请求 <small>真实回执，缺失不估算</small></h4><dl><dt>请求次数</dt><dd>{{ usageSnapshot.requests }}</dd><dt>累计输入 / 输出 Token</dt><dd>{{ usageNumber(usageSnapshot.input) }} / {{ usageNumber(usageSnapshot.output) }}</dd><dt>缓存命中 Token</dt><dd>{{ usageNumber(usageSnapshot.cached) }}</dd><dt>累计耗时</dt><dd>{{ usageSnapshot.elapsedMs === null ? '暂无数据' : (usageSnapshot.elapsedMs / 1000).toFixed(2) + ' 秒' }}</dd></dl>
+                <h4>工具调用 <small>逻辑调用次数，不等于展开任务数</small></h4><dl><dt>调用总数 / 成功 / 失败</dt><dd>{{ toolStats.calls }} / {{ toolStats.success }} / {{ toolStats.failed }}</dd><dt>自动纠错次数</dt><dd>{{ toolStats.corrections }}</dd><dt>展开目标数</dt><dd>{{ toolStats.list.reduce((n, g) => n + g.expandedTasks, 0) }}</dd><dt>工具累计耗时</dt><dd>{{ (toolStats.elapsedMs / 1000).toFixed(2) }} 秒</dd></dl><details v-if="toolStats.list.length" class="ch-usage-tools"><summary>按工具展开（{{ toolStats.list.length }}种）</summary><ul><li v-for="tool in toolStats.list" :key="tool.name"><span>{{ tool.name }}</span><small>{{ tool.calls }}次 · 成功{{ tool.success }} · 失败{{ tool.failed }} · {{ tool.elapsedMs }}ms<template v-if="tool.expandedTasks"> · 展开{{ tool.expandedTasks }}项</template></small></li></ul></details>
+                <p>上下文占用取最近一次真实请求快照；未返回 usage 时显示暂无数据，不以历史累计替代。</p>
+              </section>
+            </div>
             <button v-if="!conversationTitle" type="button" class="ch-library" data-ch="open-library" @click="emit('open-cases')">提示词库</button>
+          </div>
+          <div v-if="currentMode === 'agent' && files.length > 4" class="ch-attachment-summary" data-ch="attachment-summary">
+            <span>已添加 {{ uniqueAttachmentCount }} 项素材 · {{ attachmentSizeLabel }}</span>
+            <button type="button" @click="manageAttachments">管理素材 · 追加</button>
           </div>
 
           <div class="ch-editor" :class="{ 'is-expanded': conversationTitle && editorExpanded }">
@@ -123,10 +145,70 @@
               :placeholder="activeMode.placeholder"
               :maxlength="activeMode.limit"
               rows="3"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              aria-autocomplete="list"
+              :aria-expanded="promptHistoryVisible"
+              :aria-controls="promptHistoryVisible ? promptHistoryId : undefined"
+              :aria-activedescendant="promptHistoryVisible && promptHistoryActive >= 0 ? `${promptHistoryId}-${promptHistoryActive}` : undefined"
+              @focus="openPromptHistory"
+              @click="openPromptHistory"
               @input="onPromptInput"
               @keydown.enter="onPromptEnter"
-              @keydown.esc.stop="closeComposerMenus"
+              @keydown.down="movePromptHistory(1, $event)"
+              @keydown.up="movePromptHistory(-1, $event)"
+              @keydown.esc.stop="onPromptEscape"
             ></textarea>
+            <div
+              v-if="promptHistoryVisible"
+              :id="promptHistoryId"
+              ref="promptHistoryPanel"
+              class="ch-prompt-history"
+              data-ch="prompt-history"
+              role="listbox"
+              aria-label="最近输入"
+              @pointerdown.stop
+              @keydown.esc.stop.prevent="onPromptHistoryEscape"
+              @scroll.passive="onPromptHistoryScroll"
+            >
+              <div
+                v-for="(entry, index) in filteredPromptHistory"
+                :key="entry"
+                class="ch-prompt-history-row"
+                :class="{ 'is-active': promptHistoryActive === index, 'is-confirming': pendingDeleteEntry === entry }"
+                role="none"
+              >
+                <button
+                  :id="`${promptHistoryId}-${index}`"
+                  type="button"
+                  class="ch-prompt-history-pick"
+                  role="option"
+                  tabindex="-1"
+                  :aria-selected="promptHistoryActive === index"
+                  :title="rememberedPromptTitle(entry)"
+                  @click="choosePromptHistory(entry)"
+                >{{ promptHistoryText(entry) }}</button>
+                <button
+                  :ref="element => rememberDeleteTrigger(entry, element)"
+                  type="button"
+                  class="ch-prompt-history-delete"
+                  :aria-label="`删除历史输入：${rememberedPromptTitle(entry)}`"
+                  title="删除这条输入记录"
+                  aria-haspopup="dialog"
+                  :aria-expanded="pendingDeleteEntry === entry"
+                  @click.stop="requestDeletePromptHistory(entry)"
+                >
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 6h11M8 3.8h4M6 6l.7 10h6.6L14 6M8.5 8.8v4.5m3-4.5v4.5" /></svg>
+                </button>
+                <div v-if="pendingDeleteEntry === entry" class="ch-prompt-delete-confirm" role="dialog" aria-label="确认删除历史输入" @click.stop>
+                  <span>删除这条记录？</span>
+                  <button type="button" class="ch-prompt-confirm-cancel" @click="cancelDeletePromptHistory">取消</button>
+                  <button type="button" class="ch-prompt-confirm-delete" @click="confirmDeletePromptHistory">删除</button>
+                </div>
+              </div>
+            </div>
             <button v-if="conversationTitle" type="button" class="ch-icon ch-editor-expand" :aria-label="editorExpanded ? '收起输入框' : '展开输入框'" :title="editorExpanded ? '收起输入框' : '展开输入框'" :aria-expanded="editorExpanded" :aria-controls="promptInputId" @click="editorExpanded = !editorExpanded">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="editorExpanded ? 'M4 20l6-6m-5 0h5v5m10-15l-6 6m0-5v5h5' : 'M14 5h5v5m0-5-6 6m-3 8H5v-5m0 5 6-6'" /></svg>
             </button>
@@ -200,7 +282,11 @@
               <div v-if="attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
                 <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
-                  <span><strong>本地上传</strong><small>支持 {{ acceptLabel }}，最多 5 个</small></span>
+                  <span><strong>本地上传</strong><small>{{ currentMode === 'agent' ? '支持图片、文档及批量选择' : `支持 ${acceptLabel}，可追加多个` }}</small></span>
+                </button>
+                <button v-if="currentMode === 'agent'" type="button" role="menuitem" data-ch="attach-folder" @click="chooseLocalFolder">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.8 6.2h5l1.4 1.7h8v8.3h-14.4zM2.8 6.2V4.2h5" /></svg>
+                  <span><strong>导入文件夹</strong><small>批量登记文件夹内的图片和文档</small></span>
                 </button>
                 <button type="button" role="menuitem" data-ch="attach-library" @click="chooseLibraryAssets">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4" width="13" height="12" rx="2" /><path d="m4.5 13 3.2-3.4 2.4 2.3 1.9-1.8 3.5 3.1M7.8 7.6h.01" /></svg>
@@ -219,6 +305,17 @@
             <button v-if="!conversationTitle" type="button" class="ch-icon" data-ch="memory" aria-label="记忆" title="创作记忆" aria-haspopup="dialog" @click="openMemory">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg>
             </button>
+            <div v-if="conversationTitle && currentMode === 'agent'" ref="usageRoot" class="ch-usage">
+              <button type="button" class="ch-usage-ring" data-ch="context-usage" :title="usageTitle" :aria-label="usageTitle" :aria-expanded="usageOpen" @click.stop="usageOpen = !usageOpen"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" class="ch-usage-track" /><circle cx="12" cy="12" r="8" class="ch-usage-fill" :stroke-dasharray="`${50.27 * (usageSnapshot.percent || 0) / 100} 50.27`" /></svg></button>
+              <section v-if="usageOpen" class="ch-usage-panel" role="dialog" aria-label="上下文与调用统计" @click.stop>
+                <header><strong>上下文与调用</strong><button type="button" aria-label="关闭用量详情" @click="usageOpen = false">×</button></header>
+                <div class="ch-usage-tabs"><button type="button" :aria-pressed="usageMode === 'round'" @click="usageMode = 'round'">本轮</button><button type="button" :aria-pressed="usageMode === 'session'" @click="usageMode = 'session'">本会话</button></div>
+                <dl><dt>当前模型</dt><dd>{{ currentModelLabel }}</dd><dt>用户配置容量</dt><dd>{{ usageNumber(usageSnapshot.configured) }}</dd><dt>模型声明上限</dt><dd>{{ usageSnapshot.modelLimit === null ? '暂无数据（按配置容量）' : usageNumber(usageSnapshot.modelLimit) }}</dd><dt>实际有效容量</dt><dd>{{ usageNumber(usageSnapshot.effective) }}</dd><dt>最近请求占用</dt><dd>{{ usageNumber(usageSnapshot.used) }}<small v-if="usageSnapshot.used !== null"> · 剩余 {{ usageNumber(usageSnapshot.remaining) }} · {{ usageSnapshot.percent.toFixed(1) }}%</small></dd><dt>自动压缩</dt><dd>{{ activeDraft.params.autoCompact ? '开启' : '关闭' }} · 阈值 {{ activeDraft.params.compactThreshold }}%</dd><dt>累计压缩次数</dt><dd>{{ props.compressionCount }}</dd><dt>最近压缩前后</dt><dd>{{ props.compressionNotice }}</dd></dl>
+                <h4>模型请求 <small>真实回执，缺失不估算</small></h4><dl><dt>请求次数</dt><dd>{{ usageSnapshot.requests }}</dd><dt>累计输入 / 输出 Token</dt><dd>{{ usageNumber(usageSnapshot.input) }} / {{ usageNumber(usageSnapshot.output) }}</dd><dt>缓存命中 Token</dt><dd>{{ usageNumber(usageSnapshot.cached) }}</dd><dt>累计耗时</dt><dd>{{ usageSnapshot.elapsedMs === null ? '暂无数据' : (usageSnapshot.elapsedMs / 1000).toFixed(2) + ' 秒' }}</dd></dl>
+                <h4>工具调用 <small>逻辑调用次数，不等于展开任务数</small></h4><dl><dt>调用总数 / 成功 / 失败</dt><dd>{{ toolStats.calls }} / {{ toolStats.success }} / {{ toolStats.failed }}</dd><dt>自动纠错次数</dt><dd>{{ toolStats.corrections }}</dd><dt>展开目标数</dt><dd>{{ toolStats.list.reduce((n, g) => n + g.expandedTasks, 0) }}</dd><dt>工具累计耗时</dt><dd>{{ (toolStats.elapsedMs / 1000).toFixed(2) }} 秒</dd></dl><details v-if="toolStats.list.length" class="ch-usage-tools"><summary>按工具展开（{{ toolStats.list.length }}种）</summary><ul><li v-for="tool in toolStats.list" :key="tool.name"><span>{{ tool.name }}</span><small>{{ tool.calls }}次 · 成功{{ tool.success }} · 失败{{ tool.failed }} · {{ tool.elapsedMs }}ms<template v-if="tool.expandedTasks"> · 展开{{ tool.expandedTasks }}项</template></small></li></ul></details>
+                <p>上下文占用取最近一次真实请求快照；未返回 usage 时显示暂无数据。</p>
+              </section>
+            </div>
             <button v-if="conversationTitle" type="button" class="ch-icon" data-ch="open-library" aria-label="提示词库" title="提示词库" @click="emit('open-cases')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v14m0-14C9 4 6 4 3 5v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1Z" /></svg>
             </button>
@@ -235,7 +332,7 @@
           </div>
 
           <div v-show="paramsOpen" id="studio-creation-parameters" class="ch-params" data-ch="params" :aria-label="`${activeMode.label}参数`">
-            <div v-for="group in paramGroups" :key="group.key" class="ch-param" :class="{ 'is-wide': group.kind === 'ratio' || (group.options?.length || 0) > 6 || (group.gridOptions?.length || 0) > 0 }" :data-ch-group="group.key" role="group" :aria-label="group.label">
+            <div v-for="group in paramGroups" :key="group.key" class="ch-param" :class="{ 'is-wide': group.kind === 'ratio' || (group.options?.length || 0) > 6 || (group.gridOptions?.length || 0) > 0, 'is-threshold': group.key === 'compactThreshold' }" :data-ch-group="group.key" role="group" :aria-label="group.label">
               <span class="ch-param-label">{{ group.label }}</span>
               <div class="ch-param-body">
                 <template v-if="group.kind === 'ratio'">
@@ -392,6 +489,18 @@
       aria-hidden="true"
       @change="onFilePicked"
     />
+    <input
+      ref="folderInput"
+      class="ch-file-input"
+      type="file"
+      multiple
+      webkitdirectory
+      directory
+      :accept="acceptAttribute"
+      tabindex="-1"
+      aria-hidden="true"
+      @change="onFilePicked"
+    />
     <CreationAssetPicker
       :open="assetPickerOpen"
       :mode="currentMode"
@@ -399,6 +508,7 @@
       :public-video-required="publicVideoRequired"
       :existing-ids="existingAssetIds"
       :existing-count="uniqueAttachmentCount"
+      :limit="attachmentLimit"
       @close="closeAssetPicker"
       @confirm="addLibraryAssets"
     />
@@ -415,6 +525,35 @@
         <pre v-else>{{ previewFile.text }}</pre>
       </section>
     </dialog>
+    <dialog v-if="managerOpen" ref="attachmentManagerDialog" class="ch-manager" aria-label="管理待发送素材" @cancel.prevent="closeAttachmentManager" @click="onAttachmentManagerBackdrop">
+      <section class="ch-manager-panel" @click.stop>
+        <header class="ch-manager-head">
+          <div><h2>待发送素材</h2><p>{{ uniqueAttachmentCount }} 项 · {{ attachmentSizeLabel }} · 输入框保留前 4 项缩略图</p></div>
+          <button type="button" aria-label="关闭素材管理" @click="closeAttachmentManager">关闭</button>
+        </header>
+        <div class="ch-manager-tools">
+          <label><span>搜索素材</span><input v-model="managerQuery" type="search" placeholder="按文件名或类型筛选" aria-label="搜索待发送素材" /></label>
+          <button type="button" :disabled="busy || !attachmentsEnabled" @click="appendFromManager">追加素材</button>
+        </div>
+        <ol v-if="managerPageItems.length" class="ch-manager-list" aria-label="待发送素材列表">
+          <li v-for="entry in managerPageItems" :key="entry.key">
+            <span class="ch-manager-index">{{ entry.index + 1 }}</span>
+            <span class="ch-manager-thumb" :class="{ 'is-doc': !attachmentKind(entry.file) }"><img v-if="attachmentKind(entry.file) === 'image' && attachmentThumb(entry.file)" :src="attachmentThumb(entry.file)" alt="" loading="lazy" decoding="async" /><svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h6l4 4v9H5zM11 3.5v4h4" /></svg></span>
+            <span class="ch-manager-name"><strong :title="entry.file.name">{{ entry.file.name }}</strong><small>{{ entry.kindLabel }} · {{ attachmentSize(entry.file) }}{{ entry.file.fromAssetLibrary ? ' · 资产库复用' : entry.file.fromSharedAssetLibrary ? ' · 共享素材' : '' }}</small></span>
+            <button type="button" @click="openAttachmentPreview(entry.file)">预览</button>
+            <button type="button" :disabled="busy || props.conversationBusy" @click="removeManagedFile(entry)">移除</button>
+          </li>
+        </ol>
+        <p v-else class="ch-manager-empty">没有匹配的素材。可清空搜索条件，或追加新的图片和文档。</p>
+        <footer class="ch-manager-foot">
+          <span>筛选 {{ managerFiltered.length }} 项 · 第 {{ managerPage + 1 }} / {{ managerPageCount }} 页 · 每页 40 项</span>
+          <div>
+            <button type="button" :disabled="managerPage === 0" @click="managerPage--">上一页</button>
+            <button type="button" :disabled="managerPage + 1 >= managerPageCount" @click="managerPage++">下一页</button>
+          </div>
+        </footer>
+      </section>
+    </dialog>
     <StudioCreationMemory v-if="memoryOpen" @close="closeMemory" />
     <datalist v-if="currentMode === 'audio'" id="ch-voice-options">
       <option v-for="voice in VOICE_PRESETS" :key="voice" :value="voice"></option>
@@ -426,6 +565,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useLalangChatScroll } from '../composables/useLalangChatScroll.js'
 import { IMAGE_QUALITY_LABELS, QUALITY_KEY_ORDER, normalizeImageResolution } from '../../shared/image-quality-pricing.js'
+import {
+  PROMPT_HISTORY_MAX_LENGTH, PROMPT_HISTORY_STORAGE_KEY,
+  addPromptHistory, filterPromptHistory, normalizePromptHistory, promptHistoryLabel, removePromptHistory,
+} from '../utils/promptHistory.js'
 import { IMAGE_PANEL_RATIOS, ratioTileRect } from '../utils/promptImageSettings.js'
 import {
   normalizeVideoDuration,
@@ -438,6 +581,7 @@ import {
   videoResolutionOptionsForModel,
 } from '../utils/canvas-video-workflow.js'
 import { modelIconPath } from '../utils/model-icons.js'
+import { conversationSnapshot, sumUsage } from '../utils/creationUsage.js'
 import { desktopModelFeatureLabels } from '../../shared/desktop-model-config.js'
 import { applyOptionPrefs, isGroupHidden } from '../utils/creationParamPrefs.js'
 import {
@@ -446,6 +590,7 @@ import {
   COMPACT_THRESHOLD_DEFAULT,
   COMPACT_THRESHOLD_MAX,
   COMPACT_THRESHOLD_MIN,
+  contextWindowTokens,
 } from '../../shared/context-budget.js'
 import StudioHomeCases from './StudioHomeCases.vue'
 import StudioCreationMemory from './StudioCreationMemory.vue'
@@ -456,10 +601,13 @@ import {
   assetToCreationAttachment,
   attachmentKey,
   CREATION_ATTACHMENT_LIMIT,
+  creationAttachmentLimit,
+  filterAttachmentEntries,
   creationAttachmentIssue,
   creationAttachmentKind,
   isCreationDocument,
   mergeCreationAttachments,
+  pageAttachmentEntries,
   uniqueCreationAttachments,
 } from '../utils/creationAttachments.js'
 
@@ -481,7 +629,12 @@ const props = defineProps({
   agentMaterialCount: { type: Number, default: 0 },
   agentMaterialIssue: { type: Number, default: 0 },
   agentMaterialsOpen: { type: Boolean, default: false },
+  usageRecords: { type: Array, default: () => [] },
+  toolTraces: { type: Array, default: () => [] },
+  compressionCount: { type: Number, default: 0 },
+  compressionNotice: { type: String, default: '暂无数据' },
   bootPhase: { type: String, default: 'done' },
+  historyPrompts: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['open-cases', 'open-settings', 'new-conversation', 'open-conversation', 'reuse-chat-image', 'toggle-agent-materials', 'open-agent-materials'])
 
@@ -553,6 +706,7 @@ const BACKGROUND_LABELS = Object.freeze({ auto: '自动', opaque: '不透明', t
  */
 
 const promptInputId = 'studio-creation-prompt'
+const promptHistoryId = `studio-prompt-history-${useId()}`
 const currentMode = ref('agent')
 const busy = ref(false)
 const error = ref('')
@@ -565,9 +719,21 @@ const paramsOpen = ref(false)
 const audioUrl = ref('')
 const caseFill = ref(null)
 const promptEl = ref(null)
+const promptHistoryPanel = ref(null)
+const rememberedPrompts = ref([])
+const promptHistoryOpen = ref(false)
+const promptHistoryActive = ref(-1)
+const pendingDeleteEntry = ref('')
+let promptHistoryInitialized = false
+const deleteTriggers = new Map()
+const filteredPromptHistory = computed(() => filterPromptHistory(rememberedPrompts.value, activeDraft.value.text))
+const promptHistoryVisible = computed(() => promptHistoryOpen.value && filteredPromptHistory.value.length > 0)
 const fileInput = ref(null)
+const folderInput = ref(null)
 const previewDialog = ref(null)
 const previewFile = ref(null)
+const attachmentManagerDialog = ref(null)
+const managerOpen = ref(false), managerQuery = ref(''), managerPage = ref(0)
 const attachMenuOpen = ref(false)
 const attachTrigger = ref(null), compactAttachTrigger = ref(null), supplementTrigger = ref(null), attachMenu = ref(null)
 const assetPickerOpen = ref(false)
@@ -628,6 +794,55 @@ const acceptAttribute = computed(() => {
 })
 const acceptLabel = computed(() => (localVideoBlocked.value && currentMode.value === 'video' ? '图片' : activeMode.value.acceptLabel))
 const files = computed(() => activeDraft.value.files)
+const attachmentLimit = computed(() => creationAttachmentLimit(currentMode.value))
+const visibleFiles = computed(() => currentMode.value === 'agent' ? files.value.slice(0, 4) : files.value)
+const usageMode = ref('round'), usageOpen = ref(false), usageRoot = ref(null)
+const usageRows = computed(() => (props.usageRecords || []).filter(row => usageMode.value === 'session' || row.round))
+const toolStats = computed(() => {
+  const rows = (props.toolTraces || []).filter(row => usageMode.value === 'session' || row.round)
+  const groups = new Map()
+  for (const row of rows) {
+    const group = groups.get(row.name) || { name:row.name, calls:0, success:0, failed:0, elapsedMs:0, expandedTasks:0 }
+    group.calls++;group[row.status === 'success' ? 'success' : 'failed']++;group.elapsedMs += Number(row.elapsedMs) || 0;group.expandedTasks += Number(row.expandedTasks) || 0;groups.set(row.name, group)
+  }
+  const list = [...groups.values()].sort((a,b)=>b.calls-a.calls||a.name.localeCompare(b.name))
+  return { rows, list, calls:list.reduce((n,g)=>n+g.calls,0), success:list.reduce((n,g)=>n+g.success,0), failed:list.reduce((n,g)=>n+g.failed,0), corrections:rows.filter(row=>row.status === 'failed' && row.autoCorrection).length, elapsedMs:rows.reduce((n,row)=>n+(Number(row.elapsedMs)||0),0) }
+})
+const usageSnapshot = computed(() => {
+  const rows = usageRows.value.slice().sort((a, b) => Number(a.receivedAt || 0) - Number(b.receivedAt || 0))
+  const { last, used } = conversationSnapshot(props.usageRecords || [])
+  const configured = contextWindowTokens(activeDraft.value.params.contextWindow)
+  const modelLimit = Number(currentModel.value?.contextWindow || currentModel.value?.capabilitySpec?.inputs?.context?.maxLength)
+  const effective = Number.isFinite(modelLimit) && modelLimit > 0 ? Math.min(configured, modelLimit) : configured
+  const sum = key => sumUsage(rows, key)
+  const input = sum('inputTokens'), output = sum('outputTokens'), cached = sum('cachedInputTokens'), elapsedMs = sum('elapsedMs')
+  const percent = used === null ? null : Math.min(100, Math.max(0, used / Math.max(1, effective) * 100))
+  return { rows, last, used, remaining: used === null ? null : Math.max(0, effective - used), configured, effective, modelLimit: Number.isFinite(modelLimit) && modelLimit > 0 ? modelLimit : null, percent, requests: rows.length, input, output, cached, elapsedMs }
+})
+const usageTitle = computed(() => usageSnapshot.value.used === null ? '上下文用量：暂无数据' : `已用 ${usageSnapshot.value.used} / 有效容量 ${usageSnapshot.value.effective} · ${usageSnapshot.value.percent.toFixed(1)}% · 剩余 ${usageSnapshot.value.remaining}`)
+const usageNumber = value => value === null || value === undefined ? '暂无数据' : Number(value).toLocaleString('zh-CN')
+function closeUsageOnOutside(event) { if (usageOpen.value && !usageRoot.value?.contains(event.target)) usageOpen.value = false }
+function closeUsageOnEscape(event) { if (event.key === 'Escape' && usageOpen.value) usageOpen.value = false }
+watch(usageOpen, open => { if (open) { document.addEventListener('pointerdown', closeUsageOnOutside, true); document.addEventListener('keydown', closeUsageOnEscape, true) } else { document.removeEventListener('pointerdown', closeUsageOnOutside, true); document.removeEventListener('keydown', closeUsageOnEscape, true) } })
+onBeforeUnmount(() => { document.removeEventListener('pointerdown', closeUsageOnOutside, true); document.removeEventListener('keydown', closeUsageOnEscape, true) })
+const hiddenAttachmentCount = computed(() => Math.max(0, files.value.length - visibleFiles.value.length))
+const managerFiltered = computed(() => {
+  const entries = files.value.map((file, index) => ({ file, index, key: `${attachmentKey(file)}-${index}`, kindLabel: attachmentKind(file) === 'image' ? '图片' : attachmentKind(file) === 'video' ? '视频' : '文档' }))
+  return filterAttachmentEntries(entries, managerQuery.value)
+})
+const managerPageState = computed(() => pageAttachmentEntries(managerFiltered.value, managerPage.value, 40))
+const managerPageCount = computed(() => managerPageState.value.pageCount)
+const managerPageItems = computed(() => managerPageState.value.items)
+watch(managerQuery, () => { managerPage.value = 0 })
+watch(() => managerFiltered.value.length, () => { managerPage.value = Math.min(managerPage.value, managerPageCount.value - 1) })
+function attachmentSize(file) {
+  const bytes = Number(file?.size) || 0
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.ceil(bytes / 1024))} KB`
+}
+const attachmentSizeLabel = computed(() => {
+  const bytes = uniqueCreationAttachments(files.value).reduce((sum, file) => sum + (Number(file.size) || 0), 0)
+  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(0, Math.ceil(bytes / 1024))} KB`
+})
 const videoReferencesAllowed = computed(() => videoCapabilitiesForModel(currentModel.value || {}).maxReferenceVideos > 0)
 const publicVideoRequired = computed(() => requiresPublicVideo(currentModel.value))
 const existingAssetIds = computed(() => files.value.map((file) => String(file.assetId || '')).filter(Boolean))
@@ -973,12 +1188,134 @@ function setParam(key, value) {
 
 function selectMode(mode) {
   if (currentMode.value === mode) return
+  closePromptHistory()
   currentMode.value = mode
   nextTick(() => promptEl.value?.focus())
 }
 function onPromptInput() {
   error.value = ''
   if (caseFill.value?.mode === currentMode.value && activeDraft.value.text !== caseFill.value.applied) caseFill.value = null
+  pendingDeleteEntry.value = ''
+  promptHistoryActive.value = -1
+  initializePromptHistory()
+  if (document.activeElement === promptEl.value && filteredPromptHistory.value.length) promptHistoryOpen.value = true
+  else if (!filteredPromptHistory.value.length) promptHistoryOpen.value = false
+}
+
+function persistPromptHistory() {
+  try { localStorage.setItem(PROMPT_HISTORY_STORAGE_KEY, JSON.stringify({ version: 1, entries: rememberedPrompts.value })) } catch {}
+}
+function initializePromptHistory() {
+  if (promptHistoryInitialized) return
+  let saved = null
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROMPT_HISTORY_STORAGE_KEY) || 'null')
+    if (Array.isArray(raw)) saved = raw
+    else if (Array.isArray(raw?.entries)) saved = raw.entries
+  } catch { saved = null }
+  if (saved) {
+    rememberedPrompts.value = normalizePromptHistory(saved)
+    promptHistoryInitialized = true
+    return
+  }
+  const seeded = normalizePromptHistory(props.historyPrompts)
+  if (!seeded.length) return
+  rememberedPrompts.value = seeded
+  promptHistoryInitialized = true
+  persistPromptHistory()
+}
+function rememberPromptHistory(value) {
+  initializePromptHistory()
+  promptHistoryInitialized = true
+  rememberedPrompts.value = addPromptHistory(rememberedPrompts.value, value)
+  persistPromptHistory()
+}
+function promptHistoryText(entry) { return promptHistoryLabel(entry, PROMPT_HISTORY_MAX_LENGTH) }
+function rememberedPromptTitle(entry) { return promptHistoryLabel(entry, 96) }
+function rememberDeleteTrigger(entry, element) {
+  if (element) deleteTriggers.set(entry, element)
+  else deleteTriggers.delete(entry)
+}
+function openPromptHistory() {
+  if (busy.value || !props.active) return
+  initializePromptHistory()
+  if (!filteredPromptHistory.value.length) { promptHistoryOpen.value = false; return }
+  promptHistoryOpen.value = true
+  if (promptHistoryActive.value >= filteredPromptHistory.value.length) promptHistoryActive.value = -1
+}
+function closePromptHistory() {
+  promptHistoryOpen.value = false
+  promptHistoryActive.value = -1
+  pendingDeleteEntry.value = ''
+}
+function choosePromptHistory(entry) {
+  if (busy.value || !rememberedPrompts.value.includes(entry)) return
+  activeDraft.value.text = entry.slice(0, activeMode.value.limit)
+  caseFill.value = null
+  error.value = ''
+  notice.value = ''
+  closePromptHistory()
+  nextTick(() => {
+    const input = promptEl.value
+    input?.focus({ preventScroll: true })
+    input?.setSelectionRange(input.value.length, input.value.length)
+  })
+}
+function movePromptHistory(direction, event) {
+  if (busy.value || event?.isComposing) return
+  initializePromptHistory()
+  const entries = filteredPromptHistory.value
+  if (!entries.length) return
+  event?.preventDefault()
+  pendingDeleteEntry.value = ''
+  if (!promptHistoryOpen.value) {
+    promptHistoryOpen.value = true
+    promptHistoryActive.value = direction > 0 ? 0 : entries.length - 1
+    return
+  }
+  promptHistoryActive.value = promptHistoryActive.value < 0
+    ? (direction > 0 ? 0 : entries.length - 1)
+    : (promptHistoryActive.value + direction + entries.length) % entries.length
+}
+function onPromptEscape() {
+  if (promptHistoryOpen.value || pendingDeleteEntry.value) closePromptHistory()
+  else closeComposerMenus()
+}
+function requestDeletePromptHistory(entry) {
+  if (busy.value) return
+  promptHistoryOpen.value = true
+  promptHistoryActive.value = -1
+  pendingDeleteEntry.value = pendingDeleteEntry.value === entry ? '' : entry
+  nextTick(() => {
+    if (pendingDeleteEntry.value === entry) promptHistoryPanel.value?.querySelector('.ch-prompt-delete-confirm .ch-prompt-confirm-cancel')?.focus({ preventScroll: true })
+  })
+}
+function cancelDeletePromptHistory(returnFocus = true) {
+  const entry = pendingDeleteEntry.value
+  pendingDeleteEntry.value = ''
+  if (!returnFocus || !entry) return
+  nextTick(() => {
+    const trigger = deleteTriggers.get(entry)
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+  })
+}
+function confirmDeletePromptHistory() {
+  const entry = pendingDeleteEntry.value
+  if (!entry || !rememberedPrompts.value.includes(entry)) { pendingDeleteEntry.value = ''; return }
+  rememberedPrompts.value = removePromptHistory(rememberedPrompts.value, entry)
+  pendingDeleteEntry.value = ''
+  promptHistoryActive.value = -1
+  persistPromptHistory()
+  nextTick(() => {
+    if (!filteredPromptHistory.value.length) promptHistoryOpen.value = false
+    promptEl.value?.focus({ preventScroll: true })
+  })
+}
+function onPromptHistoryScroll() { if (pendingDeleteEntry.value) cancelDeletePromptHistory(false) }
+function onPromptHistoryEscape() {
+  if (pendingDeleteEntry.value) { cancelDeletePromptHistory(); return }
+  closePromptHistory()
+  nextTick(() => promptEl.value?.focus({ preventScroll: true }))
 }
 function applyCase(item) {
   const text = String(item?.prompt || item?.text || item?.content || '').trim()
@@ -1053,6 +1390,7 @@ function closeAssetPicker() {
 function closeComposerMenus() {
   closeModelMenu()
   attachMenuOpen.value = false
+  closePromptHistory()
 }
 function attachmentKind(file) {
   return creationAttachmentKind(file)
@@ -1156,12 +1494,21 @@ function allowedFiles(list) {
   return { accepted, rejected, rejectedVideo, blockedByPublicLink, message }
 }
 function appendAttachments(incoming) {
-  const result = mergeCreationAttachments(activeDraft.value.files, incoming)
+  const result = mergeCreationAttachments(activeDraft.value.files, incoming, attachmentLimit.value)
   activeDraft.value.files = result.files
   return result
 }
 function addFiles(list) {
   const { accepted, rejected, rejectedVideo, blockedByPublicLink, message } = allowedFiles(list)
+  const bridge = window.walangxDesktop
+  if (typeof bridge?.localFilePath === 'function') {
+    for (const file of accepted) {
+      const localPath = bridge.localFilePath(file)
+      if (localPath) {
+        try { Object.defineProperty(file, 'localPath', { value: localPath, enumerable: false, configurable: true }) } catch { /* The managed upload path remains available for non-extensible File objects. */ }
+      }
+    }
+  }
   if (rejected) {
     notice.value = ''
     if (message) error.value = message
@@ -1173,7 +1520,7 @@ function addFiles(list) {
   if (!rejected) error.value = ''
   notice.value = ''
   const result = appendAttachments(accepted)
-  if (result.limitReached) error.value = '一次最多添加 5 个附件。'
+  if (result.limitReached) error.value = `一次最多添加 ${attachmentLimit.value} 个附件。`
 }
 function addLibraryAssets(items) {
   closeAssetPicker()
@@ -1197,7 +1544,7 @@ function addLibraryAssets(items) {
   const result = appendAttachments(attachments)
   notice.value = ''
   if (issueMessage) error.value = issueMessage
-  else if (result.limitReached) error.value = '一次最多添加 5 个附件。'
+  else if (result.limitReached) error.value = `一次最多添加 ${attachmentLimit.value} 个附件。`
   else if (!result.added.length && result.skipped) error.value = '所选素材已在附件中。'
   else {
     error.value = ''
@@ -1205,8 +1552,41 @@ function addLibraryAssets(items) {
   }
 }
 function onFilePicked(event) {
-  addFiles(event.target?.files)
+  const incoming = Array.from(event.target?.files || []).sort((a, b) => String(a.webkitRelativePath || a.name).localeCompare(String(b.webkitRelativePath || b.name), 'zh-CN'))
+  addFiles(incoming)
   if (event.target) event.target.value = ''
+}
+function chooseLocalFolder() {
+  attachMenuOpen.value = false
+  if (busy.value || !attachmentsEnabled.value || currentMode.value !== 'agent') return
+  folderInput.value?.click()
+}
+function manageAttachments() {
+  error.value = ''
+  managerQuery.value = ''
+  managerPage.value = 0
+  managerOpen.value = true
+  nextTick(() => { if (attachmentManagerDialog.value && !attachmentManagerDialog.value.open) attachmentManagerDialog.value.showModal() })
+}
+function closeAttachmentManager() {
+  if (attachmentManagerDialog.value?.open) attachmentManagerDialog.value.close()
+  managerOpen.value = false
+}
+function onAttachmentManagerBackdrop(event) {
+  if (event.target === attachmentManagerDialog.value) closeAttachmentManager()
+}
+function removeManagedFile(entry) {
+  if (busy.value || props.conversationBusy) return
+  const index = activeDraft.value.files.indexOf(entry.file)
+  if (index < 0) return
+  removeFile(index)
+  if (!activeDraft.value.files.length) closeAttachmentManager()
+}
+function appendFromManager() {
+  closeAttachmentManager()
+  nextTick(() => {
+    if (!busy.value && attachmentsEnabled.value) fileInput.value?.click()
+  })
 }
 function removeFile(index) {
   const [removed] = activeDraft.value.files.splice(index, 1)
@@ -1221,7 +1601,7 @@ function addMessageImage(image) {
   const issue = creationAttachmentIssue(item, { mode:'agent', library:true })
   if (issue) { error.value = issue; return }
   const result = appendAttachments([item])
-  error.value = result.limitReached ? `一次最多添加 ${CREATION_ATTACHMENT_LIMIT} 个附件。` : ''
+  error.value = result.limitReached ? `一次最多添加 ${attachmentLimit.value} 个附件。` : ''
   notice.value = result.skipped ? '图片已在当前草稿中。' : ''
 }
 function onMessageImageDrop(event) {
@@ -1297,12 +1677,17 @@ function requestParams(mode) {
 
 function onPromptEnter(event) {
   if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+  if (promptHistoryVisible.value && promptHistoryActive.value >= 0) {
+    const entry = filteredPromptHistory.value[promptHistoryActive.value]
+    if (entry) { event.preventDefault(); choosePromptHistory(entry); return }
+  }
   event.preventDefault()
   void submit()
 }
 
 async function submit() {
   if (busy.value) return
+  closePromptHistory()
   const mode = currentMode.value
   const draft = drafts[mode]
   const text = draft.text.trim()
@@ -1340,6 +1725,12 @@ async function submit() {
   const submittedText = draft.text
   const submittedFiles = [...draft.files]
   let accepted = false
+  let remembered = false
+  function rememberSubmittedPrompt() {
+    if (remembered) return
+    remembered = true
+    rememberPromptHistory(text)
+  }
   function clearSubmittedDraft() {
     if (draft.text === submittedText) draft.text = ''
     if (draft.files.length === submittedFiles.length && draft.files.every((file, index) => file === submittedFiles[index])) {
@@ -1357,7 +1748,7 @@ async function submit() {
       prompt: text,
       files: [...submittedFiles],
       params: requestParams(mode),
-      onAccepted: () => { accepted = true; clearSubmittedDraft() },
+      onAccepted: () => { accepted = true; rememberSubmittedPrompt(); clearSubmittedDraft() },
     })
     const blob = mode === 'audio' && result instanceof Blob ? result : null
     if (result === false) {
@@ -1365,7 +1756,7 @@ async function submit() {
       return
     }
     if (blob) setAudioResult(blob)
-    if (!accepted) clearSubmittedDraft()
+    if (!accepted) { rememberSubmittedPrompt(); clearSubmittedDraft() }
     if (!blob && !props.conversationTitle) notice.value = '已提交，结果会显示在下方。'
   } catch (reason) {
     error.value = reason?.message || '提交失败，草稿已保留。'
@@ -1411,9 +1802,13 @@ let greetingTimer = null
 function onDocumentPointerDown(event) {
   if (modelMenuOpen.value && !event.target?.closest?.('.ch-model')) closeModelMenu()
   if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap, .ch-attach-compact-wrap, .ch-file-add')) attachMenuOpen.value = false
+  if ((promptHistoryOpen.value || pendingDeleteEntry.value) && !event.target?.closest?.('.ch-editor')) closePromptHistory()
 }
+watch(() => props.historyPrompts, () => { if (!promptHistoryInitialized) initializePromptHistory() })
+watch(() => props.active, active => { if (!active) closePromptHistory() })
 onMounted(() => {
   restoreDrafts()
+  initializePromptHistory()
   greetingHour.value = new Date().getHours()
   greetingTimer = window.setInterval(() => { greetingHour.value = new Date().getHours() }, 60_000)
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
@@ -1435,6 +1830,7 @@ onBeforeUnmount(() => {
     try { URL.revokeObjectURL(url) } catch {}
   }
   localPreviewUrls.clear()
+  deleteTriggers.clear()
 })
 
 defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.value?.focus({ preventScroll: true }) })
@@ -1741,6 +2137,11 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   pointer-events: auto;
 }
 .ch-files { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-height: 66px; overflow: auto; }
+.ch-file-overflow { display: inline-flex; align-items: center; justify-content: center; min-width: 46px; height: 42px; padding: 0 9px; border: 1px solid var(--ch-card-border); border-radius: 10px; color: var(--ch-text); font-size: 12px; font-weight: 650; }
+.ch-attachment-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; color: var(--ch-muted); font-size: 12px; }
+.ch-attachment-summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-attachment-summary button { flex: none; padding: 2px 5px; border: 0; border-radius: 6px; background: transparent; color: var(--ch-text); font: inherit; font-weight: 600; cursor: pointer; }
+.ch-attachment-summary button:hover { background: var(--ch-chip-hover); }
 .ch-file {
   display: inline-flex;
   align-items: center;
@@ -1913,6 +2314,30 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   cursor: pointer;
 }
 .ch-library:hover { color: var(--ch-text); background: var(--ch-chip-hover); }
+.ch-usage { position: relative; flex: none; display: inline-flex; align-items: center; }
+.ch-usage-ring { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; color: var(--ch-muted); background: transparent; cursor: pointer; }
+.ch-usage-ring:hover, .ch-usage-ring[aria-expanded=true] { color: var(--ch-text); background: var(--ch-chip-hover); }
+.ch-usage-ring svg { width: 20px; height: 20px; transform: rotate(-90deg); }
+.ch-usage-ring circle { fill: none; stroke-width: 2.4; }
+.ch-usage-track { stroke: var(--ch-card-border); }
+.ch-usage-fill { stroke: var(--ch-accent); stroke-linecap: round; }
+.ch-usage-panel { position: absolute; z-index: 60; right: 0; top: 36px; width: min(360px, calc(100vw - 24px)); max-height: min(520px, calc(100dvh - 80px)); overflow: auto; padding: 14px; border: 1px solid var(--ch-card-border); border-radius: 14px; color: var(--ch-text); background: var(--ch-panel, #20242b); box-shadow: 0 16px 42px rgba(0,0,0,.32); font-size: 12px; }
+.ch-usage-panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.ch-usage-panel header button { border: 0; color: inherit; background: transparent; cursor: pointer; }
+.ch-usage-panel h4 { margin: 12px 0 4px; font-size: 12px; }
+.ch-usage-panel h4 small { color: var(--ch-muted); font-weight: 400; }
+.ch-usage-panel dl { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 5px 12px; margin: 0; }
+.ch-usage-panel dt { color: var(--ch-muted); }
+.ch-usage-panel dd { margin: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
+.ch-usage-panel p { margin: 10px 0 0; color: var(--ch-muted); font-size: 11px; }
+.ch-usage-tabs { display: flex; gap: 5px; margin-bottom: 8px; }
+.ch-usage-tabs button { padding: 4px 10px; border: 1px solid var(--ch-card-border); border-radius: 999px; color: inherit; background: transparent; cursor: pointer; }
+.ch-usage-tabs button[aria-pressed=true] { border-color: var(--ch-accent); background: var(--ch-chip-hover); font-weight: 650; }
+.ch-usage-tools { margin-top: 7px; }
+.ch-usage-tools summary { cursor: pointer; color: var(--ch-muted); }
+.ch-usage-tools ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 5px; }
+.ch-usage-tools li { display: grid; grid-template-columns: minmax(90px, auto) 1fr; gap: 8px; align-items: baseline; }
+.ch-usage-tools small { color: var(--ch-muted); text-align: right; }
 
 .ch-input {
   width: 100%;
@@ -2143,6 +2568,12 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-range-mark::before { content: ''; position: absolute; left: 50%; top: -5px; width: 1px; height: 4px; background: currentColor; opacity: .5; transform: translateX(-50%); }
 .ch-range-mark:hover, .ch-range-mark.on { color: var(--ch-text); }
 .ch-range-value { display: inline-flex; align-items: baseline; gap: 6px; color: var(--ch-text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ch-param.is-threshold { grid-template-columns: 72px minmax(0, 1fr); }
+.ch-param.is-threshold .ch-param-label { width: 72px; max-width: none; }
+.ch-param.is-threshold .ch-param-body { display: grid; grid-template-columns: minmax(60px, 1fr) 4ch; align-items: center; column-gap: 10px; width: 100%; }
+.ch-param.is-threshold .ch-range-wrap { width: 100%; min-width: 0; padding-bottom: 0; display: flex; align-items: center; }
+.ch-param.is-threshold .ch-range { display: block; height: 20px; margin: 0; }
+.ch-param.is-threshold .ch-range-value { width: 4ch; justify-content: flex-end; align-items: center; line-height: 20px; white-space: nowrap; }
 .ch-range-cap { color: var(--ch-muted); font-size: 10.5px; }
 .ch-switch {
   display: inline-flex;
@@ -2217,7 +2648,121 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   .ch-library { display: none; }
 }
 /* The conversation owns its scroll area; the composer stays in its own bottom row. */
-.ch-editor { display: flex; min-width: 0; }
+.ch-editor { display: flex; min-width: 0; position: relative; }
+/* The native browser suggestion history is disabled; this list is local and
+   removable. Deletion never touches persisted conversations. */
+.ch-prompt-history {
+  position: absolute;
+  z-index: 70;
+  top: calc(100% + 7px);
+  left: 0;
+  width: min(380px, max(240px, calc(100vw - 48px)));
+  max-width: 100%;
+  max-height: min(352px, 42vh);
+  padding: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid color-mix(in srgb, var(--ch-text) 16%, transparent);
+  border-radius: 16px;
+  background: var(--ch-card);
+  color: var(--ch-text);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .4), inset 0 1px 0 color-mix(in srgb, var(--ch-text) 8%, transparent);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ch-text) 24%, transparent) transparent;
+}
+.ch-home.is-light .ch-prompt-history { box-shadow: 0 14px 36px rgba(15, 23, 42, .16); }
+.ch-prompt-history-row { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 10px; }
+.ch-prompt-history-row:hover,
+.ch-prompt-history-row.is-active,
+.ch-prompt-history-row.is-confirming { background: var(--ch-chip-hover); }
+.ch-prompt-history-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 4px 8px 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ch-text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ch-prompt-history-delete {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0 5px 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ch-muted);
+  cursor: pointer;
+  opacity: .72;
+}
+.ch-prompt-history-delete svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ch-prompt-history-row:hover .ch-prompt-history-delete,
+.ch-prompt-history-delete:focus-visible,
+.ch-prompt-history-delete[aria-expanded="true"] { opacity: 1; color: var(--ch-text); background: var(--ch-chip); }
+.ch-prompt-history-delete:hover { color: var(--ch-danger); background: color-mix(in srgb, var(--ch-danger) 14%, transparent); }
+.ch-prompt-delete-confirm {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 38px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px 5px 11px;
+  border: 1px solid color-mix(in srgb, var(--ch-text) 20%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ch-card) 84%, var(--ch-text) 16%);
+  color: var(--ch-text);
+  box-shadow: 0 7px 20px rgba(0, 0, 0, .32);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  cursor: default;
+}
+.ch-prompt-delete-confirm::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -5px;
+  width: 9px;
+  height: 9px;
+  background: inherit;
+  border-top: 1px solid color-mix(in srgb, var(--ch-text) 20%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--ch-text) 20%, transparent);
+  transform: translateY(-50%) rotate(45deg);
+}
+.ch-prompt-delete-confirm > span { margin-right: 3px; }
+.ch-prompt-delete-confirm button {
+  position: relative;
+  z-index: 1;
+  min-height: 25px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ch-prompt-delete-confirm .ch-prompt-confirm-cancel { background: transparent; }
+.ch-prompt-delete-confirm .ch-prompt-confirm-cancel:hover { background: var(--ch-chip-hover); }
+.ch-prompt-delete-confirm .ch-prompt-confirm-delete { background: #b64250; color: #fff; }
+.ch-prompt-delete-confirm .ch-prompt-confirm-delete:hover { background: #99313e; }
 .ch-home.is-conversation {
   --ch-accent: var(--ui-action, #3765c8);
   --ch-thread-width: 1000px;
@@ -2462,4 +3007,28 @@ html.theme-glass .is-conversation .ch-composer::after { content: none; }
 .ch-preview-panel > video { display: block; max-width: 100%; max-height: calc(100dvh - 112px); margin: 0 auto; background: #0b0d12; object-fit: contain; }
 .ch-preview-panel > video { width: 100%; }
 .ch-preview-panel > pre { margin: 0; padding: 16px; max-height: 60dvh; overflow: auto; color: var(--ch-text); font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ch-manager { width:min(720px,calc(100vw - 28px)); max-height:min(720px,calc(100vh - 28px)); padding:0; border:1px solid var(--ch-edge-b, rgba(128,128,128,.25)); border-radius:18px; color:var(--ch-text); background:var(--ch-panel, #20242b); box-shadow:0 24px 80px rgba(0,0,0,.38); overflow:hidden; }
+.ch-manager::backdrop { background:rgba(0,0,0,.48); backdrop-filter:blur(3px); }
+.ch-manager-panel { display:flex; flex-direction:column; max-height:inherit; }
+.ch-manager-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:20px 22px 14px; }
+.ch-manager-head h2 { margin:0 0 4px; font-size:18px; }
+.ch-manager-head p { margin:0; color:var(--ch-muted); font-size:12px; }
+.ch-manager-head > button,.ch-manager-tools button,.ch-manager-list button,.ch-manager-foot button { padding:6px 11px; border:1px solid var(--ch-card-border, rgba(128,128,128,.24)); border-radius:8px; color:inherit; background:var(--ch-chip, transparent); font:inherit; font-size:12px; cursor:pointer; }
+.ch-manager button:disabled { opacity:.45; cursor:default; }
+.ch-manager-tools { display:flex; align-items:end; flex-wrap:wrap; gap:10px; padding:0 22px 14px; border-bottom:1px solid var(--ch-card-border, rgba(128,128,128,.18)); }
+.ch-manager-tools label { display:flex; flex-direction:column; gap:4px; flex:1 1 260px; color:var(--ch-muted); font-size:11px; }
+.ch-manager-tools input { height:34px; padding:0 10px; border:1px solid var(--ch-card-border, rgba(128,128,128,.24)); border-radius:8px; color:var(--ch-text); background:var(--ch-input, rgba(128,128,128,.08)); font:inherit; font-size:13px; }
+.ch-manager-list { list-style:none; margin:0; padding:8px 14px; overflow:auto; flex:1 1 auto; min-height:100px; }
+.ch-manager-list li { display:flex; align-items:center; gap:10px; min-height:52px; padding:6px 8px; border-bottom:1px solid var(--ch-card-border, rgba(128,128,128,.12)); }
+.ch-manager-index { flex:none; width:30px; color:var(--ch-muted); font-size:11px; font-variant-numeric:tabular-nums; text-align:right; }
+.ch-manager-thumb { display:grid; place-items:center; flex:none; width:36px; height:36px; overflow:hidden; border-radius:8px; background:var(--ch-chip, rgba(128,128,128,.1)); }
+.ch-manager-thumb img { width:100%; height:100%; object-fit:cover; }
+.ch-manager-thumb svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.4; }
+.ch-manager-name { display:flex; flex-direction:column; min-width:0; flex:1; }
+.ch-manager-name strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:550; }
+.ch-manager-name small { color:var(--ch-muted); font-size:11px; }
+.ch-manager-empty { margin:0; padding:44px 22px; color:var(--ch-muted); text-align:center; }
+.ch-manager-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:12px 22px; border-top:1px solid var(--ch-card-border, rgba(128,128,128,.18)); color:var(--ch-muted); font-size:12px; }
+.ch-manager-foot > div { display:flex; gap:6px; }
 </style>

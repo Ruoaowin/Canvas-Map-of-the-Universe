@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   CREATION_ATTACHMENT_LIMIT,
+  AGENT_ATTACHMENT_LIMIT,
+  creationAttachmentLimit,
   CREATION_IMAGE_MAX_BYTES,
   CREATION_VIDEO_MAX_BYTES,
   CREATION_VIDEO_MAX_SECONDS,
@@ -10,6 +12,8 @@ import {
   creationAttachmentIssue,
   creationAttachmentKind,
   mergeCreationAttachments,
+  filterAttachmentEntries,
+  pageAttachmentEntries,
   planAssetSelection,
   uniqueCreationAttachments,
 } from '../creationAttachments.js'
@@ -83,6 +87,34 @@ describe('资产库素材转成输入框附件', () => {
     expect(result.skipped).toBe(1)
     expect(result.limitReached).toBe(true)
     expect(result.files).toHaveLength(CREATION_ATTACHMENT_LIMIT)
+  })
+
+  it('Agent 目录与普通创作数量分开，支持50项登记而不截断普通模式', () => {
+    expect(AGENT_ATTACHMENT_LIMIT).toBe(50)
+    expect(creationAttachmentLimit('agent')).toBe(AGENT_ATTACHMENT_LIMIT)
+    for (const mode of ['image', 'video', 'audio']) expect(creationAttachmentLimit(mode)).toBe(CREATION_ATTACHMENT_LIMIT)
+    const incoming = Array.from({ length: 55 }, (_, i) => assetToCreationAttachment(imageAsset({ id: `batch-${i}`, name: `商品-${i}.png` })))
+    const filled = mergeCreationAttachments([], incoming, creationAttachmentLimit('agent'))
+    expect(filled.added).toHaveLength(AGENT_ATTACHMENT_LIMIT)
+    expect(filled.limitReached).toBe(true)
+    expect(filled.added[0].assetId).toBe('batch-0')
+    expect(filled.added[49].assetId).toBe('batch-49')
+    const appended = mergeCreationAttachments(filled.files, [assetToCreationAttachment(imageAsset({ id: 'late-1' })), assetToCreationAttachment(imageAsset({ id: 'late-2' }))], AGENT_ATTACHMENT_LIMIT)
+    expect(appended.added).toEqual([])
+    expect(appended.limitReached).toBe(true)
+    expect(appended.files).toHaveLength(50)
+  })
+  it('素材管理按名称类型筛选并稳定分页，移除后的列表不改变原始槽位', () => {
+    const entries = Array.from({ length: 205 }, (_, i) => ({ file: { name: i === 77 ? '蓝衬衫.png' : `素材-${i + 1}.${i % 3 ? 'png' : 'md'}`, type: i % 3 ? 'image/png' : 'text/markdown' }, index: i, kindLabel: i % 3 ? '图片' : '文档' }))
+    expect(filterAttachmentEntries(entries, '蓝衬衫')).toEqual([entries[77]])
+    expect(filterAttachmentEntries(entries, '文档')).toHaveLength(Math.ceil(205 / 3))
+    expect(filterAttachmentEntries(entries, '')).toEqual(entries)
+    expect(pageAttachmentEntries(entries, 0).items).toHaveLength(40)
+    expect(pageAttachmentEntries(entries, 5)).toMatchObject({ page: 5, pageCount: 6, total: 205 })
+    expect(pageAttachmentEntries(entries, 5).items).toHaveLength(5)
+    expect(pageAttachmentEntries(entries, 99)).toMatchObject({ page: 5 })
+    expect(pageAttachmentEntries(entries, -3)).toMatchObject({ page: 0 })
+    expect(pageAttachmentEntries(entries, 2).items[0].index).toBe(80)
   })
 })
 

@@ -67,7 +67,7 @@ function fallbackReason(error) {
 }
 
 export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
-  imageBatches, selection: mediaSelection, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
+  imageBatches, selection: mediaSelection, awareness = null, materialCatalog = null, materialAnalysis = null, localPathMaterials = null, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -80,7 +80,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     const memorySession=memoryArrival ? platform.captureMemorySession?.() : undefined;
     const messages=body.turnContext?.history===false ? [last] : supplied.slice(0,supplied.lastIndexOf(last)+1);
     let references=Array.isArray(last.images)?last.images:[];
-    let scopedImages, attachmentAccount;
+    let scopedImages, attachmentAccount, material = null;
     const requestId=String(body.idempotencyKey || randomUUID());
     if (!/^[A-Za-z0-9_-]{1,160}$/.test(requestId)) throw desktopError('请求标识无效');
     const controller=new AbortController();
@@ -129,6 +129,12 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         attachmentAccount = await resolveAccount(platform);
         scopedImages = await resolveTurnImages(req, body, {store, assets, projects, platform, attachmentAccount});
         attachmentAccount.assertCurrent();
+        if (materialCatalog && scopedImages?.scope) {
+          const collection = materialCatalog.ensure(scopedImages.scope);
+          materialCatalog.sync(collection.id, scopedImages.scope, [...(scopedImages.references || []), ...(scopedImages.overflow || [])].map(input => input.assetId));
+          const documents=localPathMaterials?.list(scopedImages.scope).filter(row=>row.kind==='file').map(row=>({id:row.id,name:row.name,mime:row.mime,size:row.size}))||[];
+          material = { catalog:materialCatalog, analysis:materialAnalysis, reader:localPathMaterials, collectionId:collection.id, scope:scopedImages.scope, documents };
+        }
         // The saved scoped binding is the only image source. Compacted, retried,
         // or bridged message payloads cannot smuggle older visual attachments.
         for (const row of messages) {
@@ -201,15 +207,17 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       stage('textModel',cloud?'completed':'running',label());
       stage('analyze','running','结合本轮消息和可用上下文');
       if (!cloud) tasks.queueUsage(`agent-${requestId}`);
+      let modelRequestSequence=0;
       const ask=async options=>{
         let started=false;
         while (true) {
+          const requestStartedAt=Date.now();
           signal.throwIfAborted();
           const review=options.review;
           const native=!review && !cloud && selection.model.tools===true && !selection.callScript;
           const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
-          const tools=review ? [] : availableTools({...options,vision,selection:mediaSelection});
-          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection});
+          const tools=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material});
+          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material});
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
           const factualReview=Boolean(body.turnContext?.taskAttachments && !organize);
@@ -230,6 +238,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             if (text) { show(text,Boolean(preview.shown)); preview.shown+=text; }
           };
           const completed=result=>{
+            emit({_usage:{...result.usage,requestId:`${requestId}:model:${++modelRequestSequence}`,model:String(label()),startedAt:requestStartedAt,elapsedMs:Math.max(0,Date.now()-requestStartedAt),
+              contextRole:review?'review':'conversation',contextInputTokens:result.usage?.contextInputTokens??result.usage?.inputTokens}});
             const content=String(result.content || '');
             if (preview.shown && content!==deltaText) {
               throw desktopError('上游结束快照与已显示的回复冲突，未执行工具。','CUSTOM_API_STREAM_INVALID',502);
@@ -329,7 +339,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }
         }
       };
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');

@@ -22,15 +22,28 @@ export function presentModelGroups(groups = []) {
       : group.candidates.find(candidate => candidate.ref === group.selectedRef)
     const options = group.candidates.map(modelOption)
     const selected = options.find(option => option.value === current?.ref)
-    const limits = current?.limits
-    const specs = [
-      limits?.ratios?.length && `比例 ${limits.ratios.join(' / ')}`,
-      limits?.resolutions?.length && `分辨率 ${limits.resolutions.join(' / ')}`,
-    ].filter(Boolean)
     return {
       key: group.key, label: groups.length > 1 ? `${label} · ${group.taskCount} 项` : label,
-      selected, options, price: current?.billing?.display || '价格未知', specs,
+      selected, options,
     }
+  })
+}
+
+// Plan-level supported specifications are actual editable controls. Prices
+// are deliberately absent from this presentation; billing stays an internal
+// receipt/eligibility concern and is never displayed in the confirmation UI.
+export function presentPlanParameters(parameters) {
+  if (!parameters || typeof parameters !== 'object') return []
+  return [
+    { key: 'ratio', label: '比例', state: parameters.ratio },
+    { key: 'resolution', label: '分辨率', state: parameters.resolution },
+  ].flatMap(({ key, label, state }) => {
+    const values = Array.isArray(state?.options) ? state.options.filter(value => typeof value === 'string' && value) : []
+    if (!values.length) return []
+    return [{
+      key, label, options: values.map(value => ({ value, label: value })),
+      value: values.includes(state.value) ? state.value : '', mixed: state.mixed === true,
+    }]
   })
 }
 

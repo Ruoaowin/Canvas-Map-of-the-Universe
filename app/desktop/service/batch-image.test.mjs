@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { startDesktopService } from './index.mjs';
 import { sourceBook } from './chat-agent.js';
-import { compileMediaPlan, mediaTasksTool } from './batch-image-plan.js';
+import { compileMediaPlan, mediaTasksTool, expandBatchTransform, templateAuditEvidence } from './batch-image-plan.js';
+import { estimateTokens } from '../../shared/context-budget.js';
 import { openStore } from './store.js';
 import { programAcceptanceFacts } from './batch-acceptance.js';
 import { createMediaSelectionService } from './media-selection.js';
+import { createModelAwareness } from './model-awareness.js';
 
 const SHA = bytes => createHash('sha256').update(bytes).digest('hex');
 const token = 'fixture-session-for-autonomous-task-orchestrator';
@@ -578,4 +580,215 @@ test('a pending plan keeps its selected model across service restart, and failed
   await second.mutate(created.batch,'retry',{targetId:failed.items[0].targetId,attempt:1});const done=await second.wait(created.batch);assert.equal(done.status,'completed');assert.equal(done.items[0].attempt,2);assert.equal(secondMock.wires.length,2);assert.deepEqual(secondMock.wires.map(row=>row.modelName),['restart-real-model-b','restart-real-model-b']);
   const reader=openStore(first.dataDir);const task=reader.read('task',done.items[0].taskId);reader.close();assert.equal(task.selection.modelId,'fixture-image-restart-b');assert.equal(task.modelSelection.optionId,'desktop:fixture-image-restart-b');assert.equal(task.parameters.count,1);
   await second.service.close();
+});
+
+test('pending plan ratios and resolutions are editable, atomic, compatible with the actual models and frozen at confirmation',async t=>{
+  const base=process.env.BATCH_TEST_TMP||join(import.meta.dirname,'..','node_modules','.cache');const dir=await mkdtemp(join(base,'.plan-params-'));const store=openStore(dir);t.after(async()=>{try{store.close()}catch{};await rm(dir,{recursive:true,force:true})});
+  const option=(modelName,limits)=>({value:`desktop:${modelName}`,source:'custom',provider:'规格测试供应商',modelName,label:modelName,limits,billing:{unit:'张',price:null}});
+  let restricted=false;
+  const models={
+    async generationOptions(feature){
+      const all=option('通用模型',{ratios:['auto','1:1','16:9','2:1'],resolutions:['1K','2K','4K'],counts:{min:1,max:4}});
+      const limited=option('仅宽屏模型',{ratios:restricted?['2:1']:['auto','1:1','16:9','2:1'],resolutions:restricted?['2K']:['1K','2K','4K'],counts:{min:1,max:4}});
+      return [all,limited];
+    },
+    async select(feature,value){return {source:'custom',modelId:String(value).replace(/^desktop:/,''),model:{}};}
+  };
+  const service=createMediaSelectionService({store,models});
+  const mk=(id,parameters,extra={})=>({id,feature:'image-to-image',kind:'image',status:'confirmation_required',prompt:`保留提示词 ${id}`,parameters,references:[{assetId:'reference-'+id}],selection:{source:'custom',modelId:'通用模型',model:{}},...extra});
+  const a=mk('pa',{ratio:'1:1',resolution:'1K',count:1,quality:'high'}),b=mk('pb',{ratio:'16:9',resolution:'2K',count:3,background:'opaque'});
+  for(const task of [a,b])store.write('task',task.id,task);
+  const batch={id:'editable-plan',confirmed:false,revision:0,modelSelection:{},items:[{taskId:'pa'},{taskId:'pb'}],scope:{project:'p',session:'s',thread:''}};store.write('imageBatch',batch.id,batch);
+  const before=await service.discover({planId:batch.id});
+  assert.equal(before.result.revision,0);assert.equal(before.result.parameters.taskCount,2);
+  assert.deepEqual(before.result.parameters.ratio,{options:['auto','1:1','16:9','2:1'],value:'',mixed:true});
+  assert.deepEqual(before.result.parameters.resolution,{options:['1K','2K','4K'],value:'',mixed:true});
+  await assert.rejects(()=>service.updateParameters({planId:batch.id,revision:0,parameters:{count:2}}),e=>e.code==='DESKTOP_PLAN_PARAMETERS_INVALID'&&e.status===400);
+  await assert.rejects(()=>service.updateParameters({planId:batch.id,revision:0,parameters:{ratio:'21:9'}}),e=>e.code==='DESKTOP_PLAN_PARAMETER_UNAVAILABLE');
+  assert.equal(store.read('imageBatch',batch.id).revision,0);assert.equal(store.read('task','pa').parameters.ratio,'1:1');
+  restricted=true;// The first task still uses the general model; the second model becoming restricted must not block it.
+  const wider=await service.updateParameters({planId:batch.id,revision:0,parameters:{ratio:'2:1'}});
+  assert.equal(wider.revision,1);assert.equal(wider.parameters.ratio.value,'2:1');assert.equal(wider.parameters.ratio.mixed,false);
+  assert.equal(wider.parameters.resolution.value,''); // resolutions remain individually preserved until chosen
+  const changedTasks=store.read('imageBatch',batch.id).items.map(item=>store.read('task',item.taskId));
+  assert.deepEqual(changedTasks.map(task=>task.parameters.ratio),['2:1','2:1']);
+  assert.deepEqual(changedTasks.map(task=>task.parameters.resolution),['1K','2K']);
+  assert.deepEqual(changedTasks.map(task=>[task.parameters.count,task.parameters.quality,task.parameters.background]),[[1,'high',undefined],[3,undefined,'opaque']]);
+  assert.ok(changedTasks.every(task=>task.revision===1&&task.prompt.startsWith('保留提示词')&&task.references.length===1));
+  await assert.rejects(()=>service.updateParameters({planId:batch.id,revision:0,parameters:{resolution:'4K'}}),e=>e.code==='DESKTOP_PLAN_REVISION_CONFLICT');
+  const next=await service.updateParameters({planId:batch.id,revision:1,parameters:{resolution:'4K'}});
+  assert.equal(next.revision,2);assert.equal(next.parameters.resolution.value,'4K');assert.equal(next.parameters.ratio.value,'2:1');
+  assert.ok(store.read('imageBatch',batch.id).items.every(item=>store.read('task',item.taskId).parameters.resolution==='4K'));
+  // The new parameters immediately filter model candidates by real limits.
+  restricted=true;const narrowed=await service.discover({planId:batch.id});
+  assert.deepEqual(narrowed.result.groups[0].candidates.map(c=>c.modelName),['通用模型']);
+  assert.equal(narrowed.result.revision,2);
+  await assert.rejects(()=>service.update({planId:batch.id,revision:2,snapshotId:narrowed.result.snapshotId,candidateRef:'M2',groupKey:narrowed.result.groups[0].key}),e=>e.code==='DESKTOP_MODEL_SNAPSHOT_STALE'||e.code==='DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
+  restricted=false;const again=await service.discover({planId:batch.id});assert.equal(again.result.groups[0].candidates.length,2);
+  const other=await service.update({planId:batch.id,revision:2,snapshotId:again.result.snapshotId,candidateRef:again.result.groups[0].candidates.find(c=>c.modelName==='仅宽屏模型').ref,groupKey:again.result.groups[0].key});
+  assert.equal(other.revision,3);assert.equal(other.parameters.ratio.value,'2:1');assert.equal(other.parameters.resolution.value,'4K');
+  assert.equal(store.read('task','pa').selection.modelId,'仅宽屏模型');
+  // A PUT on one selected model keeps parameters supported by the new binding.
+  assert.equal(other.groups[0].candidates.find(c=>c.ref===other.groups[0].selectedRef).modelName,'仅宽屏模型');
+  assert.equal((await service.validateForConfirm(batch.id,3)),true);
+  await assert.rejects(()=>service.validateForConfirm(batch.id,2),e=>e.code==='DESKTOP_PLAN_REVISION_CONFLICT');
+  store.write('imageBatch',batch.id,{...store.read('imageBatch',batch.id),confirmed:true});
+  await assert.rejects(()=>service.updateParameters({planId:batch.id,revision:3,parameters:{ratio:'auto'}}),e=>e.code==='DESKTOP_PLAN_MODEL_LOCKED');
+  assert.equal(store.read('task','pa').parameters.ratio,'2:1');
+  store.close();
+});
+
+test('Agent inherited catalogue retains 200 verified references across 50-item messages while direct visual input stays bounded',()=>{
+  const refs=Array.from({length:200},(_,i)=>({assetId:`bulk_${i+193}`,origin:i>=192?'current':'history',expectedOriginalSha256:`digest_${i}`}));
+  const assets=new Map(refs.map(ref=>[ref.assetId,{id:ref.assetId,mime:'image/png',sha256:ref.expectedOriginalSha256}]));
+  const direct=refs.filter(ref=>ref.origin==='current').slice(0,8);
+  const overflow=refs.filter(ref=>!direct.includes(ref));
+  assert.equal(direct.length,8);assert.equal(overflow.length,192);
+  const book=sourceBook({},direct,{tasks:{get:()=>null},assets:{get:id=>assets.get(id)},store:{chat:()=>null},scopedImages:{continued:true,references:direct,overflow}});
+  assert.equal(book.input.length,200);assert.equal(book.attachedCount,8);assert.equal(book.hasUnseen,true);
+  const last=book.picked([200]);assert.equal(last.length,1);assert.equal(last[0].input.assetId,'bulk_384');
+  const eighth=book.picked([1,2,3,4,5,6,7,8]);assert.deepEqual(eighth.map(x=>x.input.assetId),refs.slice(192).map(x=>x.assetId));
+  assert.throws(()=>book.picked([1,2,3,4,5,6,7,8,9]),/只选择工具目录/);
+});
+
+test('model awareness is read-only, reports declared limits and never treats unknown capability or price as free',async()=>{
+  const known={value:'desktop:known',source:'custom',provider:'规格渠道',modelName:'known-image',label:'已知图像',billing:{unit:'张',price:2,display:'2积分'},capabilities:{templateId:'openai.gpt-image',capabilitySource:'manual',operations:['text-to-image','image-to-image'],inputs:{prompt:{enabled:true,type:'text',maxLength:32000},referenceImages:{enabled:true,type:'media-list',min:0,max:4}},outputs:{ratio:{enabled:true,type:'enum',values:['1:1','16:9']},resolution:{enabled:true,type:'enum',values:['1K','2K']},count:{enabled:true,type:'number',min:1,max:4}},controls:{quality:{values:['auto','high']},generateAudio:{enabled:false}}}};
+  const unknown={value:'desktop:unknown',source:'custom',provider:'未知渠道',modelName:'unverified-image',label:'未知图像',billing:{unit:'张',price:null,display:'价格未知'},capabilities:null,secretBaseUrl:'hidden',apiKey:'hidden'};
+  const models={async generationOptions(feature){return feature==='text-to-video'?[]:[known,unknown]}};
+  const a=createModelAwareness({models});
+  const listed=await a.listModels({feature:'text-to-image'});assert.equal(listed.models.length,2);assert.ok(!JSON.stringify(listed).match(/secretBaseUrl|apiKey|hidden/));
+  const detail=await a.getCapabilities({modelRef:'desktop:known',feature:'text-to-image'});assert.equal(detail.inputs.state,'known');assert.equal(detail.inputs.value.referenceImages.max,4);assert.equal(detail.runtime.state,'unknown');assert.equal((await a.getCapabilities({modelRef:'desktop:unknown',feature:'text-to-image'})).outputs.state,'unknown');assert.equal((await a.getCapabilities({modelRef:'not-listed',feature:'text-to-image'})).error.code,'MODEL_NOT_AVAILABLE');
+  const ok=await a.check({modelRef:'desktop:known',feature:'text-to-image',parameters:{ratio:'16:9',resolution:'2K',quality:'high',count:4,referenceImageCount:4,promptLength:1200}});assert.equal(ok.ok,true);assert.equal(ok.status,'compatible');
+  const bad=await a.check({modelRef:'desktop:known',feature:'text-to-image',parameters:{ratio:'21:9',resolution:'8K',count:5,referenceImageCount:5,generateAudio:true,promptLength:50000}});assert.equal(bad.ok,false);assert.deepEqual(bad.errors.map(x=>x.field).sort(),['count','generateAudio','promptLength','ratio','referenceImageCount','resolution']);
+  const unsure=await a.check({modelRef:'desktop:unknown',feature:'text-to-image',parameters:{ratio:'1:1',count:2}});assert.equal(unsure.status,'unknown');assert.equal(unsure.ok,true);assert.ok(unsure.unknown.length>=2);
+  const quote=await a.estimate({items:[{modelRef:'desktop:known',feature:'text-to-image',count:3,parameters:{ratio:'1:1',count:3}},{modelRef:'desktop:unknown',feature:'text-to-image',count:1}]});assert.equal(quote.status,'partiallyUnknown');assert.equal(quote.total,null);assert.equal(quote.lines[0].knownSubtotal,6);assert.equal(quote.lines[1].display,'价格未知');assert.ok(!JSON.stringify(quote).match(/"price":0|"total":0/));
+});
+
+test('batch transform expands one template into independent verified targets with shared references and per-target overrides',()=>{
+  const entries=Array.from({length:520},(_,i)=>({number:i+1,origin:i<128?'current':'history',attached:i<8,usable:true,label:`素材 ${i+1}`,input:{assetId:`asset_${i+1}`,expectedOriginalSha256:`digest_${i+1}`}}));
+  const book={scoped:true,input:entries,picked(numbers,max=8){assert.ok(numbers.length<=max);return numbers.map(n=>entries[n-1]);}};
+  const plan=expandBatchTransform({goal:'统一处理全部本轮目标',targets:{source:'current_submission',selection:'all'},operation:'generate_image',mapping:'each',prompt:'保持主体细节并转换为所需成品',countPerTarget:1,ratio:'1:1',references:[1],overrides:[{number:2,title:'特别目标',count:2,ratio:'16:9'},{number:3,references:[1,128]}]},book,{sessionId:'batch-session'},{});
+  assert.equal(plan.version,3);assert.equal(plan.rows.length,128);assert.deepEqual(plan.expansion.targets.slice(0,3),[1,2,3]);assert.equal(plan.confirmedTargetCount,128);
+  assert.equal(new Set(plan.rows.map(row=>row.planId)).size,128);assert.ok(plan.rows.every(row=>row.tool==='generate_image'));assert.equal(plan.rows.filter(row=>row.count===1).length,127);assert.equal(plan.rows[1].count,2);
+  const first=plan.rows[0],second=plan.rows[1],third=plan.rows[2],last=plan.rows[127];
+  assert.deepEqual(first.bindings.map(b=>[b.number,b.assetId]),[[1,'asset_1']]);
+  assert.deepEqual(second.bindings.map(b=>b.number),[2,1]);assert.equal(second.count,2);assert.equal(second.draft.body.ratio,'16:9');assert.equal(second.title,'特别目标');
+  assert.deepEqual(third.bindings.map(b=>b.number),[3,1,128]);
+  assert.deepEqual(last.bindings.map(b=>[b.number,b.assetId]),[[128,'asset_128'],[1,'asset_1']]);
+  assert.ok(plan.rows.every(row=>row.draft.body.prompt==='保持主体细节并转换为所需成品'));assert.ok(plan.rows.every(row=>row.draft.body.count===undefined||row.count===row.draft.body.count));
+  const listed=expandBatchTransform({goal:'只处理指定历史素材',targets:{source:'available',selection:'listed',numbers:[129,130]},operation:'generate_image',prompt:'独立处理此目标',overrides:[{number:130,ratio:'4:3',resolution:'2K'}]},book,{sessionId:'batch-session'},{});
+  const onlyTwo=expandBatchTransform({goal:'多项目录只处理两项',targets:{source:'current_submission',selection:'listed',numbers:[1,2]},prompt:'只处理选中的素材，不扩展到其他项目'},book,{sessionId:'batch-session'},{});assert.deepEqual(onlyTwo.expansion.targets,[1,2]);assert.equal(onlyTwo.confirmedTargetCount,2);
+  const bad=cases=>assert.throws(()=>expandBatchTransform({goal:'范围错误',prompt:'x',...cases},book,{sessionId:'batch-session'},{}),e=>/^DESKTOP_TEMPLATE_/.test(e.code));
+  bad({targets:{source:'current_submission'}});bad({targets:{source:'current_submission',selection:'all',numbers:[]}});bad({targets:{source:'current_submission',selection:'listed',numbers:[]}});bad({targets:{source:'current_submission',selection:'listed',numbers:[1,1]}});bad({targets:{source:'current_submission',selection:'list',numbers:[1]}});bad({targets:{source:'current_submission',selection:'listed',numberz:[1]}});bad({targets:{source:'current_submission',selection:'listed',numbers:[999]}});bad({targets:{source:'current_submission',selection:'all'},overide:[]});
+  assert.deepEqual(listed.rows.map(row=>row.planId),['target_129','target_130']);assert.equal(listed.rows[1].draft.body.resolution,'2K');
+  assert.throws(()=>expandBatchTransform({goal:'错误映射',targets:{source:'current_submission',selection:'all'},mapping:'all_to_one',prompt:'x'},book,{sessionId:'batch-session'},{}),/mapping/);
+  assert.throws(()=>expandBatchTransform({goal:'错误来源',targets:{source:'current_submission',selection:'listed',numbers:[129]},prompt:'x'},book,{sessionId:'batch-session'},{}),/目标|素材/);
+  assert.throws(()=>expandBatchTransform({goal:'超载',targets:{source:'available',selection:'all'},prompt:'x'},book,{sessionId:'batch-session'},{}),/单份父计划最多/);
+  const invalidTarget=()=>expandBatchTransform({goal:'覆盖目标越界',targets:{source:'available',selection:'listed',numbers:[1,2,3,4,5]},prompt:'独立处理',overrides:[{number:51,ratio:'16:9'}]},book,{sessionId:'batch-session'},{});assert.throws(invalidTarget,e=>e.code==='DESKTOP_TEMPLATE_OVERRIDE_TARGET'&&/51/.test(e.message));
+  const merged=expandBatchTransform({goal:'重复覆盖无冲突合并',targets:{source:'available',selection:'listed',numbers:[1,2]},prompt:'独立处理',overrides:[{number:2,title:'合并标题',ratio:'16:9'},{number:2,count:2},{number:2,title:'合并标题'}]},book,{sessionId:'batch-session'},{});assert.equal(merged.rows[1].title,'合并标题');assert.equal(merged.rows[1].count,2);assert.equal(merged.rows[1].draft.body.ratio,'16:9');
+  const conflicting=()=>expandBatchTransform({goal:'覆盖冲突',targets:{source:'available',selection:'listed',numbers:[1,2]},prompt:'独立处理',overrides:[{number:2,prompt:'要求甲'},{number:2,prompt:'要求乙'}]},book,{sessionId:'batch-session'},{});assert.throws(conflicting,e=>e.code==='DESKTOP_TEMPLATE_OVERRIDE_CONFLICT'&&/prompt/.test(e.message));
+  const tooMany=()=>expandBatchTransform({goal:'最终容量超限',targets:{source:'available',selection:'listed',numbers:[8]},prompt:'独立处理',references:[1,2,3,4,5,6,7],overrides:[{number:8,references:[129]}]},book,{sessionId:'batch-session'},{});assert.throws(tooMany,e=>e.code==='DESKTOP_TEMPLATE_REFERENCE_LIMIT'&&/9 项/.test(e.message));
+  const exactlyEight=expandBatchTransform({goal:'最终容量恰好八项',targets:{source:'available',selection:'listed',numbers:[1]},prompt:'独立处理',references:[2,3,4,5,6,7,8],overrides:[{number:1,references:[8]}]},book,{sessionId:'batch-session'},{});assert.deepEqual(exactlyEight.rows[0].bindings.map(b=>b.number),[1,2,3,4,5,6,7,8]);
+});
+
+test('template semantic review preserves original common defaults and all overrides without expanding repeated prompts',()=>{
+  const entries=Array.from({length:512},(_,i)=>({number:i+1,origin:'current',usable:true,label:`目标${i+1}`,input:{assetId:`asset_${i+1}`,expectedOriginalSha256:`digest_${i+1}`}}));
+  const book={scoped:true,input:entries,picked(numbers,max=8){assert.ok(numbers.length<=max);return numbers.map(n=>entries[n-1]);}},body={sessionId:'audit-session'},context={};
+  for(const overrides of [[{number:1,count:3}],[{number:25,count:3}],[{number:50,count:3}]]){
+    const args={goal:'核对五十二张产物',prompt:'保持主体并生成目标要求的成品',targets:{source:'available',selection:'listed',numbers:Array.from({length:50},(_,i)=>i+1)},operation:'generate_image',mapping:'each',countPerTarget:1,overrides};
+    const plan=expandBatchTransform(args,book,body,context),evidence=templateAuditEvidence(args,plan);
+    assert.equal(evidence.template.countPerTarget,1);assert.deepEqual(evidence.template.overrides,overrides);assert.equal(evidence.programFacts.expectedOutputs,52);assert.equal(plan.rows.reduce((n,row)=>n+row.count,0),52);
+    const hit=overrides[0].number-1;assert.equal(plan.rows[hit].count,3);assert.equal(plan.rows.filter((row,i)=>i!==hit&&row.count===1).length,49);
+  }
+  const args={goal:'全参数覆盖核对',prompt:'公共提示词只出现一次',targets:{source:'available',selection:'all'},operation:'generate_video',mapping:'each',references:[1,2],countPerTarget:1,ratio:'16:9',resolution:'720p',duration:8,taskOperation:undefined,titleTemplate:'视频-{number}',
+    overrides:[{number:7,references:[4],ratio:'9:16',resolution:'1080p',duration:12,title:'独立时长与画幅'},{number:300,duration:5,prompt:'仅该目标使用独立提示词'}]};
+  delete args.taskOperation;
+  const plan=expandBatchTransform(args,book,body,context),evidence=templateAuditEvidence(args,plan);
+  assert.deepEqual(evidence.template,args);assert.equal(evidence.programFacts.expectedOutputs,512);
+  assert.equal(plan.rows[6].draft.body.duration,12);assert.equal(plan.rows[6].draft.body.ratio,'9:16');assert.equal(plan.rows[6].draft.body.resolution,'1080p');assert.deepEqual(plan.rows[6].bindings.map(b=>b.number),[7,1,2,4]);
+  assert.equal(plan.rows[299].count,1);assert.equal(plan.rows[299].prompt,'仅该目标使用独立提示词');assert.equal(plan.rows[299].title,'视频-300');assert.equal(plan.rows[298].draft.body.duration,8);assert.equal(plan.rows[298].draft.body.ratio,'16:9');assert.equal(plan.rows[298].draft.body.resolution,'720p');
+  const old={tasks:plan.rows.map(row=>({tool:row.tool,title:row.title,prompt:row.prompt,count:row.count,references:row.bindings.map(b=>b.number),dependsOn:row.dependsOn}))};
+  const oldText=JSON.stringify(old),newText=JSON.stringify(evidence);assert.ok(Buffer.byteLength(newText)<Buffer.byteLength(oldText));assert.ok(estimateTokens(newText)<estimateTokens(oldText));
+  assert.equal((newText.match(/公共提示词只出现一次/g)||[]).length,1);
+});
+
+test('a 300-target parent plan creates three nonduplicating execution partitions for one confirmation',async t=>{
+  const names=Array.from({length:300},(_,i)=>`目标 ${i+1}`);
+  const plan={goal:'批量处理三百个独立目标',tasks:names.map((title,i)=>({id:`job_${i+1}`,tool:'generate_image',title,prompt:`只处理第 ${i+1} 个目标`,count:1}))};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan)});
+  const fixture=await serviceFixture(t,{mock});
+  const created=await fixture.chat(),batch=created.batch;
+  assert.equal(batch.confirmedTargetCount,300);assert.equal(batch.expectedOutputs,300);assert.equal(batch.items.length,300);assert.equal(new Set(batch.items.map(item=>item.taskId)).size,300);assert.equal(new Set(batch.items.map(item=>item.targetId)).size,300);
+  assert.deepEqual(batch.children.map(child=>child.itemCount),[128,128,44]);assert.deepEqual(batch.children.map(child=>child.index),[1,2,3]);assert.equal(batch.children.every(child=>child.status==='confirmation_required'),true);
+  const partitions=batch.children.flatMap(child=>child.childId?[child.childId]:[]);assert.equal(new Set(partitions).size,3);
+  const fromItems=new Map();for(const item of batch.items){assert.ok(item.childId);const row=fromItems.get(item.childId)||[];row.push(item.targetId);fromItems.set(item.childId,row)}
+  assert.deepEqual(batch.children.map(child=>fromItems.get(child.childId).length),[128,128,44]);
+  const stored=openStore(fixture.dataDir);const raw=stored.read('imageBatch',batch.batchProposalId);assert.equal(raw.generated===undefined,true);assert.equal(raw.items.length,300);assert.equal(raw.children.length,3);assert.equal(stored.read('task',raw.items[0].taskId).status,'confirmation_required');const storedCount=raw.items.filter(item=>stored.read('task',item.taskId)).length;assert.equal(storedCount,300);stored.close();
+  const batchUrl=`/api/desktop/image-batches/${batch.batchProposalId}`;
+  const full=(await fixture.req(`${batchUrl}?${new URLSearchParams(scope)}`)).batch;assert.equal(full.items.length,300);assert.equal(full.itemPage,undefined);assert.equal(full.children.length,3);
+  for(const offset of [0,24,288]){
+    const page=(await fixture.req(`${batchUrl}?${new URLSearchParams({...scope,pageSize:'24',offset:String(offset)})}`)).batch;
+    assert.deepEqual(page.itemPage,{offset,limit:24,total:300,returned:Math.min(24,300-offset)});
+    assert.equal(page.items.length,Math.min(24,300-offset));assert.deepEqual(page.items.map(item=>item.targetId),full.items.slice(offset,offset+24).map(item=>item.targetId));
+    assert.equal(page.confirmedTargetCount,300);assert.equal(page.expectedOutputs,300);assert.equal(page.completed,0);assert.deepEqual(page.children.map(child=>child.itemCount),[128,128,44]);
+    assert.equal(page.items.filter(item=>item.childId).length,page.items.length);
+  }
+  const clamped=(await fixture.req(`${batchUrl}?${new URLSearchParams({...scope,pageSize:'1000',offset:'9999'})}`)).batch;
+  assert.equal(clamped.itemPage.limit,100);assert.equal(clamped.itemPage.offset,299);assert.equal(clamped.itemPage.returned,1);assert.equal(clamped.items[0].targetId,full.items[299].targetId);assert.equal(clamped.confirmedTargetCount,300);
+  const manifest=(await fixture.req(`${batchUrl}/manifest?${new URLSearchParams(scope)}`)).manifest;assert.equal(manifest.schemaVersion,1);assert.equal(manifest.batchId,batch.batchProposalId);assert.equal(manifest.counts.plannedTasks,300);assert.equal(manifest.items.length,300);assert.equal(manifest.items.reduce((n,item)=>n+item.expectedOutputs,0),300);assert.ok(manifest.items.every(item=>['confirmation_required','queued'].includes(item.status)&&item.outputs.length===0));assert.equal(manifest.items.filter(item=>item.childId).length,300);assert.ok(!JSON.stringify(manifest).match(/apiKey|credential|baseUrl/));
+  assert.equal(mock.wires.length,0);
+});
+
+test('plan pause stops new admissions, resume continues queued tasks, and cancel only cancels tasks not yet submitted',async t=>{
+  const files=(await makeFiles()).slice(0,2);
+  const plan={goal:'分阶段调度',tasks:Array.from({length:8},(_,i)=>({id:`pause_${i+1}`,tool:'generate_image',title:`调度项 ${i+1}`,prompt:`处理 ${i+1}`,references:[i%2+1],count:1}))};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),pause:row=>row.sequence<=2?180:0});
+  const fixture=await serviceFixture(t,{mock,assets:files});
+  await fixture.req('/api/desktop/settings/runtime',{maxConcurrentTasks:2},'PUT');
+  const first=await fixture.chat();await fixture.mutate(first.batch,'confirm');
+  await fixture.wait(first.batch,b=>b.items.some(item=>item.status==='processing')||mock.wires.length>=1);
+  const paused=await fixture.mutate(first.batch,'control',{action:'pause'});assert.equal(paused.batch.paused,true);assert.equal(paused.batch.status,'paused');
+  const baseline=mock.wires.length;assert.ok(baseline<=2);await postpone(140);const still=await fixture.status(first.batch);assert.equal(mock.wires.length,baseline);assert.equal(still.paused,true);assert.ok(still.items.filter(item=>item.status==='queued').length>=6);
+  await postpone(220);const drained=await fixture.status(first.batch);assert.equal(mock.wires.length,baseline);assert.equal(drained.paused,true);assert.ok(drained.items.filter(item=>['completed','failed'].includes(item.status)).length>=1);assert.ok(drained.items.some(item=>item.status==='queued'));
+  const resumed=await fixture.mutate(first.batch,'control',{action:'resume'});assert.equal(resumed.batch.paused,false);
+  const done=await fixture.wait(first.batch);assert.equal(done.status,'completed');assert.equal(done.fulfilled,8);assert.equal(mock.wires.length,8);assert.equal(new Set(mock.wires.map(row=>row.requestId)).size,8);
+
+
+});
+
+test('plan cancel_queued keeps submitted receipts and cancels only waiting tasks',async t=>{
+  const files=(await makeFiles()).slice(0,2);
+  const plan2={goal:'取消排队项',tasks:Array.from({length:6},(_,i)=>({id:`cancel_${i+1}`,tool:'generate_image',title:`可取消项 ${i+1}`,prompt:`处理取消测试 ${i+1}`,references:[i%2+1],count:1}))};
+  const mock2=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan2),pause:row=>row.sequence<=2?180:0});
+  const second=await serviceFixture(t,{mock:mock2,assets:files});await second.req('/api/desktop/settings/runtime',{maxConcurrentTasks:2},'PUT');
+  const created=await second.chat();await second.mutate(created.batch,'confirm');await second.wait(created.batch,b=>b.items.some(item=>item.status==='processing')||mock2.wires.length>=1);
+  const held=await second.mutate(created.batch,'control',{action:'pause'});assert.equal(held.batch.paused,true);const admitted=mock2.wires.length;assert.ok(admitted<=2);
+  const cancelled=await second.mutate(created.batch,'control',{action:'cancel_queued'});assert.equal(cancelled.batch.paused,false);assert.equal(cancelled.batch.items.filter(item=>item.status==='cancelled').length,6-admitted);
+  const final=await second.wait(created.batch);assert.equal(mock2.wires.length,admitted);assert.equal(final.items.filter(item=>item.status==='completed').length,admitted);assert.equal(final.items.filter(item=>item.status==='cancelled').length,6-admitted);
+  assert.equal(final.returnedOutputs,admitted);assert.equal(final.status,admitted>0?'partial':'failed');
+});
+
+test('task-level model assignments stay pending-plan scoped, validate per task, and group overrides replace them',async t=>{
+  const base=process.env.BATCH_TEST_TMP||join(import.meta.dirname,'..','node_modules','.cache');const dir=await mkdtemp(join(base,'.task-models-'));const store=openStore(dir);t.after(async()=>{try{store.close()}catch{};await rm(dir,{recursive:true,force:true})});
+  const limits={ratios:['1:1','16:9'],resolutions:['1K','2K'],counts:{min:1,max:4}},option=(id,name,price)=>({value:`desktop:${id}`,source:'custom',provider:'供应商',modelName:name,label:name,limits,billing:{unit:'张',price,display:String(price)}});
+  const models={async generationOptions(){return[option('m1','模型一',10),option('m2','模型二',20)]},async select(feature,value){return{source:'custom',modelId:String(value).replace(/^desktop:/,''),model:{}}}};
+  const service=createMediaSelectionService({store,models});
+  const tasks=['a','b'].map(id=>({id,feature:'text-to-image',parameters:{ratio:'1:1',resolution:'1K',count:1},status:'confirmation_required',kind:'image',selection:{source:'custom',modelId:'m1'}}));for(const task of tasks)store.write('task',task.id,task);
+  store.write('imageBatch','mixed-plan',{id:'mixed-plan',confirmed:false,revision:0,modelSelection:{},items:tasks.map(t=>({taskId:t.id})),scope:{project:'p',session:'s',thread:''}});
+  const {snapshot}=await service.discover({planId:'mixed-plan'});const candidate=snapshot.candidates.find(c=>c.value==='desktop:m2'),group=snapshot.groups.find(g=>g.tasks.includes('a'));assert.ok(group.tasks.includes('b'));
+  await assert.rejects(()=>service.update({planId:'mixed-plan',revision:0,snapshotId:snapshot.id,candidateRef:candidate.ref,groupKey:group.key,taskIds:['missing']}),e=>e.code==='DESKTOP_PLAN_MODEL_TARGET');
+  assert.equal(store.read('task','a').selection.modelId,'m1');assert.equal(store.read('imageBatch','mixed-plan').revision,0);
+  const updated=await service.update({planId:'mixed-plan',revision:0,snapshotId:snapshot.id,candidateRef:candidate.ref,groupKey:group.key,taskIds:['a']});
+  assert.equal(updated.revision,1);assert.deepEqual(Object.keys(updated.assignments),['a']);assert.equal(updated.assignments.a.ref,candidate.ref);assert.equal(updated.pricePreview.affectedTasks,1);assert.equal(store.read('task','a').selection.modelId,'m2');assert.equal(store.read('task','b').selection.modelId,'m1');assert.equal(store.read('imageBatch','mixed-plan').modelSelection['task:a'].optionId,'desktop:m2');assert.equal(store.read('imageBatch','mixed-plan').modelSelection[group.key],undefined);assert.equal(store.read('imageBatch','mixed-plan').default,undefined);assert.equal(await service.validateForConfirm('mixed-plan',1),true);
+  const restored=await service.update({planId:'mixed-plan',revision:1,snapshotId:snapshot.id,candidateRef:candidate.ref,groupKey:group.key});assert.equal(restored.assignments.a.label,'模型二');assert.equal(store.read('task','a').selection.modelId,'m2');assert.equal(store.read('task','b').selection.modelId,'m2');assert.equal(store.read('imageBatch','mixed-plan').modelSelection['task:a'],undefined);
+});
+
+test('runtime channel and model concurrency caps admit only available resources before global capacity is exhausted',async t=>{
+  const files=(await makeFiles()).slice(0,2),plan={goal:'分层限流',tasks:Array.from({length:6},(_,i)=>({id:`limit_${i+1}`,tool:'generate_image',title:`限流项 ${i+1}`,prompt:`处理素材 ${i+1}`,references:[i%2+1],count:1}))};
+  const mock=mockOutbound(t,{decision:()=>call('plan_media_tasks',plan),pause:row=>row.sequence<=2?120:0});const fixture=await serviceFixture(t,{mock,assets:files});
+  const configured=await fixture.req('/api/desktop/settings/runtime',{maxConcurrentTasks:4,maxConcurrentPerModel:2,maxConcurrentPerChannel:3,requestsPerMinute:50,modelRequestsPerMinute:30},'PUT');
+  assert.equal(configured.maxConcurrentTasks,4);assert.equal(configured.maxConcurrentPerModel,2);assert.equal(configured.maxConcurrentPerChannel,3);assert.equal(configured.requestsPerMinute,50);assert.equal(configured.modelRequestsPerMinute,30);
+  await fixture.req('/api/desktop/settings/runtime',{maxConcurrentTasks:4,maxConcurrentPerModel:99},'PUT',400);
+  const created=await fixture.chat();await fixture.mutate(created.batch,'confirm');await fixture.wait(created.batch,b=>mock.wires.length>=1);await postpone(70);assert.ok(mock.wires.length<=2,`model limit allowed ${mock.wires.length} requests`);
+  const done=await fixture.wait(created.batch);assert.equal(done.status,'completed');assert.equal(done.fulfilled,6);assert.equal(mock.wires.length,6);assert.equal(new Set(mock.wires.map(row=>row.requestId)).size,6);
 });

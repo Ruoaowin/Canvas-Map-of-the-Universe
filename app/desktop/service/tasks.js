@@ -19,7 +19,10 @@ export const TASK_CONCURRENCY_DEFAULT = 4;
 export const TASK_CONCURRENCY_MAX = 16;
 export function taskRuntimeConfig(input = {}) {
   const requested = Number(input?.maxConcurrentTasks);
-  return { maxConcurrentTasks: Number.isInteger(requested) && requested >= 1 && requested <= TASK_CONCURRENCY_MAX ? requested : TASK_CONCURRENCY_DEFAULT };
+  const positive = (value, max = 10000, fallback = null) => Number.isInteger(value) && value >= 1 && value <= max ? value : fallback;
+  return { maxConcurrentTasks: Number.isInteger(requested) && requested >= 1 && requested <= TASK_CONCURRENCY_MAX ? requested : TASK_CONCURRENCY_DEFAULT,
+    maxConcurrentPerChannel:positive(input?.maxConcurrentPerChannel,TASK_CONCURRENCY_MAX),maxConcurrentPerModel:positive(input?.maxConcurrentPerModel,TASK_CONCURRENCY_MAX),
+    requestsPerMinute:positive(input?.requestsPerMinute),channelRequestsPerMinute:positive(input?.channelRequestsPerMinute),modelRequestsPerMinute:positive(input?.modelRequestsPerMinute) };
 }
 
 export function referenceInputs(body) {
@@ -92,6 +95,24 @@ async function cloudJson(response) {
 export function createTaskService({ store, assets, models, upstream, platform, recordUsage = () => {}, resultPreferences = defaultResultPreferences, referencePreferences = () => null, runtimePreferences = () => null }) {
   const submissions = new Map();
   const imageAdmission = new Map();
+  const admissionHistory = new Map();
+  for (const row of store.list('rateAdmission')) if (row?.key && Array.isArray(row.times)) { const recent = row.times.filter(time => Number(time) > Date.now() - 60_000); if (recent.length) admissionHistory.set(row.key, recent); }
+  const resourceCooldowns = new Map();
+  for (const row of store.list('resourceCooldown')) if (row?.key && Number(row.until) > Date.now()) resourceCooldowns.set(row.key,Number(row.until));
+  const taskResourceKeys = task => {
+    const selection=task.selection||{};
+    return {channel:`${selection.source||'custom'}:${selection.connection?.channelId||selection.connection?.baseUrl||selection.adapter||'default'}`,model:`${selection.source||'custom'}:${selection.modelId||selection.connection?.model||'unknown'}`};
+  };
+  const retryAfterMs = error => {
+    const raw=error?.retryAfter??error?.retry_after??error?.response?.headers?.get?.('retry-after')??error?.headers?.get?.('retry-after');
+    if(raw!==undefined&&raw!==null&&String(raw).trim()){
+      const seconds=Number(raw);if(Number.isFinite(seconds)&&seconds>0)return Math.min(3_600_000,Math.ceil(seconds*1000));
+      const date=Date.parse(String(raw));if(Number.isFinite(date))return Math.min(3_600_000,Math.max(0,date-Date.now()));
+    }
+    // Many gateways omit Retry-After. Use a short local cool-down; batches also
+    // retain their explicit, receipt-gated automatic retry policy.
+    return 1_000;
+  };
   const polls = new Map();
   const controllers = new Map();
   let stopping = false;
@@ -449,6 +470,10 @@ export function createTaskService({ store, assets, models, upstream, platform, r
         const prefs = task.imagePreferences?.referenceImages;
         if (prefs && ['CUSTOM_API_UPSTREAM_413', 'DESKTOP_PLATFORM_413'].includes(fields.code)) fields.message = referenceSizeMessage(prefs);
         const outcome=submissionOutcome(current,error);
+        if((error?.retryAfter!==undefined||error?.retry_after!==undefined||fields.code==='CUSTOM_API_UPSTREAM_429'||fields.httpStatus===429)){
+          const keys=taskResourceKeys(current),until=Date.now()+retryAfterMs(error);
+          for(const key of [`channel:${keys.channel}`,`model:${keys.model}`]){const effective=Math.max(resourceCooldowns.get(key)||0,until);resourceCooldowns.set(key,effective);store.write('resourceCooldown',key,{key,until:effective,updatedAt:Date.now()});}
+        }
         if (outcome==='unknown' && current.upstreamTaskId) {
           // An already accepted asynchronous operation is polled, never sent again.
           return update(current, { status:'processing', pollError:fields.message, submission:{ ...(current.submission||{}),state:'accepted',outcome:'accepted',updatedAt:Date.now() } });
@@ -460,33 +485,58 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return running;
   }
   const busy = () => desktopError('执行任务过多，请稍后重试', 'DESKTOP_TASK_LIMIT', 429);
-  async function confirm(id, wait = false, { waitForImageSlot = false, batchProposalId, assertCurrent } = {}) {
+  const serviceStopping = () => desktopError('本地服务正在停止，尚未提交的任务已保留等待恢复', 'DESKTOP_SERVER_STOPPING', 503);
+  async function confirm(id, wait = false, { waitForImageSlot = false, batchProposalId, assertCurrent, gate } = {}) {
     const before = requireTask(id);
     guardBatch(before,batchProposalId,assertCurrent);
     if (before.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : before;
-    if (stopping) throw busy();
+    if (stopping) throw serviceStopping();
     const assertAttachmentAccount = before.batchProposalId ? assertCurrent
       : before.attachmentAccount !== undefined || before.useAgentOriginals ? await verifyAttachmentAccount(before) : undefined;
     assertAttachmentAccount?.();
     const task = requireTask(id);
     if (task.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : task;
-    if (stopping) throw busy();
-    const submissionLimit = taskRuntimeConfig(runtimePreferences()).maxConcurrentTasks;
+    if (stopping) throw serviceStopping();
+    if (gate && !gate.isOpen()) {
+      await gate.waitUntilOpen();
+      if (stopping) throw serviceStopping();
+      const latest = requireTask(id);
+      if (latest.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : latest;
+    }
+    const config = taskRuntimeConfig(runtimePreferences()), submissionLimit = config.maxConcurrentTasks;
+    const resourceKeys = taskResourceKeys;
+    const capacity = () => {
+      const keys=resourceKeys(task),now=Date.now(),active=[...submissions.keys()].map(id=>{try{return resourceKeys(requireTask(id))}catch{return null}}).filter(Boolean);
+      if((resourceCooldowns.get(`channel:${keys.channel}`)||0)>now||(resourceCooldowns.get(`model:${keys.model}`)||0)>now)return false;
+      if(submissions.size>=submissionLimit)return false;
+      if(config.maxConcurrentPerChannel&&active.filter(x=>x.channel===keys.channel).length>=config.maxConcurrentPerChannel)return false;
+      if(config.maxConcurrentPerModel&&active.filter(x=>x.model===keys.model).length>=config.maxConcurrentPerModel)return false;
+      for(const [windowKey,limit] of [['all',config.requestsPerMinute],[`channel:${keys.channel}`,config.channelRequestsPerMinute],[`model:${keys.model}`,config.modelRequestsPerMinute]]){
+        if(!limit)continue;
+        const recent=(admissionHistory.get(windowKey)||[]).filter(time=>time>now-60_000);admissionHistory.set(windowKey,recent);
+        if(recent.length>=limit)return false;
+      }
+      return true;
+    };
+    const recordAdmission = () => {const keys=resourceKeys(task),now=Date.now();for(const key of ['all',`channel:${keys.channel}`,`model:${keys.model}`]){const recent=[...(admissionHistory.get(key)||[]).filter(time=>time>now-60_000),now];admissionHistory.set(key,recent);store.write('rateAdmission',key,{key,times:recent,updatedAt:now});}};
     // Plans may be much larger than the worker pool. Queue overflow waits for
     // a worker instead of rejecting the plan or asking the user to split it.
     const backlogLimit = waitForImageSlot ? Math.max(256, submissionLimit * 4) : Math.max(16, submissionLimit * 4);
-    if (submissions.size >= submissionLimit) {
+    if (!capacity()) {
       if (!waitForImageSlot) throw busy();
       const existing = imageAdmission.get(id);
       if (existing) return existing;
       if (imageAdmission.size >= backlogLimit) throw busy();
       const admission = (async () => {
         try {
-          while (!stopping && submissions.size >= submissionLimit && requireTask(id).status === 'confirmation_required') {
-            await Promise.race(submissions.values());
+          while (!stopping && requireTask(id).status === 'confirmation_required') {
+            if (gate && !gate.isOpen()) { await gate.waitUntilOpen(); continue; }
+            if (capacity()) break;
+            await Promise.race([...submissions.values(), ...(gate ? [gate.waitUntilClosed()] : []), new Promise(resolve=>setTimeout(resolve,250))]);
           }
+          if(stopping)return null;
           assertAttachmentAccount?.();
-          return await confirm(id, wait, {batchProposalId,assertCurrent});
+          return await confirm(id, wait, {batchProposalId,assertCurrent,gate});
         } finally { imageAdmission.delete(id); }
       })();
       imageAdmission.set(id, admission);
@@ -509,6 +559,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       submitted.parameters = parameters;
     }
     const row = update(task, submitted);
+    recordAdmission();
     if (!task.counted) queueUsage(row.id);
     const promise = launch({ ...row, assertAttachmentAccount, assertCurrent });
     return wait ? promise : row;
@@ -522,6 +573,14 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       return result;
     }
     return task;
+  }
+  // Plan controllers may cancel only work that has not crossed the submission
+  // boundary. Already dispatched tasks remain owned by their real receipts.
+  function cancelQueued(id, batchProposalId) {
+    const task = requireTask(id);
+    if (task.batchProposalId !== batchProposalId) throw desktopError('任务不属于该计划', 'DESKTOP_BATCH_TARGET', 409);
+    if (task.status !== 'confirmation_required' || submissions.has(id)) return task;
+    return update(task, {status:'cancelled',modelSelection:null,error:{message:'已取消尚未提交的任务。'}});
   }
   async function status(id, { batchProposalId, assertCurrent } = {}) {
     const task = requireTask(id);
@@ -550,6 +609,6 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     for (const controller of controllers.values()) controller.abort();
     await Promise.allSettled([...submissions.values(), ...imageAdmission.values(), ...polls.values()]);
   }
-  const runtimeInfo = () => ({ ...taskRuntimeConfig(runtimePreferences()), active: submissions.size, queued: imageAdmission.size });
-  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, view, close, queueUsage, runtimeInfo };
+  const runtimeInfo = () => ({ ...taskRuntimeConfig(runtimePreferences()), active: submissions.size, queued: imageAdmission.size, cooldowns:Object.fromEntries([...resourceCooldowns].filter(([,until])=>until>Date.now())) });
+  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, cancelQueued, view, close, queueUsage, runtimeInfo };
 }

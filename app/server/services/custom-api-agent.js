@@ -68,12 +68,28 @@ export function buildCustomAgentRequest(config, apiKey, messages, { stream = tru
 
 export function createCustomAgentCollector(protocol, endpointMode, onEvent = () => {}, { completedReply = false } = {}) {
   const calls = new Map(); let content = ''; let ended = false;
+  let usage;
+  const number = value => Number.isFinite(Number(value)) ? Number(value) : undefined;
+  const mergeUsage = raw => {
+    if (!raw || typeof raw !== 'object') return;
+    const input=number(raw.prompt_tokens??raw.input_tokens??raw.promptTokenCount??raw.inputTokens);
+    const output=number(raw.completion_tokens??raw.output_tokens??raw.candidatesTokenCount??raw.outputTokens);
+    const cached=number(raw.prompt_tokens_details?.cached_tokens??raw.input_tokens_details?.cached_tokens??raw.cache_read_input_tokens??raw.cachedContentTokenCount??raw.cacheReadInputTokens);
+    const cacheMiss=number(raw.cache_creation_input_tokens??raw.cacheCreationInputTokens);
+    const total=number(raw.total_tokens??raw.totalTokenCount??raw.totalTokens);
+    const next={...(usage||{}),...(input!==undefined?{inputTokens:input}:{}) ,...(output!==undefined?{outputTokens:output}:{}) ,...(cached!==undefined?{cachedInputTokens:cached}:{}) ,...(cacheMiss!==undefined?{cacheCreationInputTokens:cacheMiss}:{}) ,...(total!==undefined?{totalTokens:total}:{})};
+    if(next.inputTokens!==undefined)next.contextInputTokens=next.inputTokens+(protocol==='anthropic'?(next.cachedInputTokens||0)+(next.cacheCreationInputTokens||0):0);
+    if(Object.keys(next).length)usage=next;
+  };
   const emitText = text => { if (text) { content += text; onEvent({ content: text }); } };
   function call(index, values = {}, append = false) {
     const old = calls.get(index) || { id: '', name: '', arguments: '' };
     calls.set(index, { ...old, ...values, arguments: append ? old.arguments + (values.arguments || '') : values.arguments ?? old.arguments });
   }
   function event(payload) {
+    if(protocol==='anthropic')mergeUsage(payload.message?.usage||payload.usage);
+    else if(protocol==='gemini')mergeUsage(payload.usageMetadata);
+    else mergeUsage(payload.usage);
     if (payload.type === 'message_stop' || payload.type === 'response.completed' || payload.candidates?.[0]?.finishReason || payload.choices?.[0]?.finish_reason) ended = true;
     if (payload.error || payload.type === 'error' || payload.type === 'response.failed') throw customApiError('上游返回请求失败，请检查模型与接口配置', 'CUSTOM_API_STREAM_FAILED', 502);
     const stopReason=payload.choices?.[0]?.finish_reason || payload.candidates?.[0]?.finishReason || payload.delta?.stop_reason || payload.stop_reason;
@@ -115,7 +131,7 @@ export function createCustomAgentCollector(protocol, endpointMode, onEvent = () 
       for (const item of delta.tool_calls || []) call(item.index ?? item.id ?? calls.size, { ...(item.id ? { id: item.id } : {}), ...(item.function?.name ? { name: item.function.name } : {}), arguments: item.function?.arguments || '' }, true);
     }
   }
-  function result() { return { content, toolCalls: [...calls.values()].filter(item => item.name).map(item => ({ id: item.id || 'tool_' + crypto.randomUUID(), type: 'function', ...(item.thoughtSignature ? { thoughtSignature: item.thoughtSignature } : {}), function: { name: item.name, arguments: item.arguments || '{}' } })) }; }
+  function result() { return { content, toolCalls: [...calls.values()].filter(item => item.name).map(item => ({ id: item.id || 'tool_' + crypto.randomUUID(), type: 'function', ...(item.thoughtSignature ? { thoughtSignature: item.thoughtSignature } : {}), function: { name: item.name, arguments: item.arguments || '{}' } })),...(usage?{usage}:{}) }; }
   return { event, result, ended: () => ended, completedReply };
 }
 

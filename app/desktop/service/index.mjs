@@ -2,6 +2,8 @@ import express from 'express';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { createCanvasProjectRoutes } from '../../server/routes/canvas-projects.js';
 import { createCanvasProjectService } from '../../server/services/canvas-project-service.js';
 import { desktopAudioFeature } from '../../shared/desktop-model-config.js';
@@ -14,6 +16,10 @@ import * as agentImages from './agent-image-context.js';
 import { createImageBatchService } from './batch-image-service.js';
 import { createBatchAcceptanceReviewer } from './batch-acceptance.js';
 import { createMediaSelectionService } from './media-selection.js';
+import { createModelAwareness } from './model-awareness.js';
+import { createAssetCatalog } from './asset-catalog.js';
+import { createAssetAnalysisService } from './asset-analysis.js';
+import { createLocalPathMaterials } from './local-path-materials.js';
 import { connectionForModel, createModelService, normalizeBase } from './models.js';
 import { createPromptLibrary } from './prompts.js';
 import { createPromptCovers } from './prompt-covers.js';
@@ -150,6 +156,31 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const runtimePreferences = () => taskRuntimeConfig(store.read('preferences', 'runtime'));
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
   const mediaSelection = createMediaSelectionService({ store, models });
+  const modelAwareness = createModelAwareness({ models });
+  const assetCatalog = createAssetCatalog({ store, assets });
+  const localPathMaterials = createLocalPathMaterials({ store });
+  // Drop only the obsolete body-copy records created by the retired API.
+  // Original user files live outside the database and are never touched.
+  for (const legacyDocument of store.list('documentMaterial')) store.remove('documentMaterial',legacyDocument.id);
+  const assetAnalysis = createAssetAnalysisService({ store, assets, catalog:assetCatalog, analyze:async ({items,prompt,signal})=>{
+    const selection=await models.select('vision');
+    if(selection?.source!=='custom' || !selection.model?.capabilities?.includes('vision')) throw Object.assign(new Error('当前仅支持已配置的本机视觉模型进行分片分析'),{code:'DESKTOP_ANALYSIS_MODEL_UNAVAILABLE'});
+    const urls=await upstream.inputImages(items,signal);
+    const result=await upstream.agent(selection,[{role:'user',content:[{type:'text',text:`${prompt}\n请按输入顺序逐项标明素材，只报告可确认的观察。`},...urls.map(url=>({type:'image_url',image_url:{url}}))]}],{signal,onEvent:()=>{},tools:[],maxTokens:2048});
+    return {text:String(result.content||'').slice(0,32000)};
+  }, aggregate:async ({prompt,shards,signal})=>{
+    const selection=await models.select('agent');
+    if(selection?.source!=='custom') throw Object.assign(new Error('当前仅支持已配置的本机文本模型进行跨片汇总'),{code:'DESKTOP_ANALYSIS_MODEL_UNAVAILABLE'});
+    const evidence=shards.map(shard=>({shard:shard.index,items:shard.items.map(item=>item.refId),observation:shard.result?.text||''}));
+    const result=await upstream.agent(selection,[{role:'system',content:'你是素材观察汇总器。只依据给定分片结果，合并同类信息、标明冲突与不确定项，不补造未观察的细节。'},{role:'user',content:`原始分析要求：${prompt}\n以下是全部真实完成的分片观察，请给出跨片统一报告：\n${JSON.stringify(evidence)}`}],{signal,onEvent:()=>{},tools:[],maxTokens:4096});
+    return {text:String(result.content||'').slice(0,48000)};
+  }, resolveBudget:async ()=>{
+    const selection=await models.select('vision');if(selection?.source!=='custom'||!selection.model?.capabilities?.includes('vision'))throw Object.assign(new Error('当前视觉路由不支持声明式分片预算'),{code:'DESKTOP_ANALYSIS_MODEL_UNAVAILABLE'});
+    const declared=Number(selection.model.maxReferenceImages??selection.model.capabilitySpec?.inputs?.referenceImages?.max);
+    const analyzerKey=`custom:${selection.modelId||selection.model?.id||selection.connection?.model||'vision'}:${declared||'undeclared'}`;
+    if(Number.isInteger(declared)&&declared>0)return{itemsPerShard:Math.min(8,declared),limit:declared,source:'declared-vision-input-limit',analyzerKey};
+    return{itemsPerShard:4,source:'conservative-default-unknown-model-limit',analyzerKey};
+  }});
   // Task 1 supplies this shared production contract. No inferred account or offline fallback.
   const imageBatches = createImageBatchService({ store, tasks, reviewCompletion: createBatchAcceptanceReviewer({ models, upstream }), resolveAccount: () => {
     if (typeof agentImageContracts.resolveAgentAccount !== 'function') throw error('批量任务账号核验暂不可用', 'DESKTOP_AGENT_ACCOUNT_UNAVAILABLE', 503);
@@ -207,7 +238,14 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   app.put('/api/desktop/settings/runtime', (req, res) => {
     const value = req.body?.maxConcurrentTasks;
     if (!Number.isInteger(value) || value < 1 || value > TASK_CONCURRENCY_MAX) throw error(`并发任务数需为 1–${TASK_CONCURRENCY_MAX} 的整数`, 'DESKTOP_TASK_SETTINGS_INVALID', 400);
-    store.write('preferences', 'runtime', { maxConcurrentTasks: value });
+    const runtime = { maxConcurrentTasks:value };
+    for (const key of ['maxConcurrentPerChannel','maxConcurrentPerModel','requestsPerMinute','channelRequestsPerMinute','modelRequestsPerMinute']) {
+      const amount=req.body?.[key];if(amount===undefined||amount===null)continue;
+      const maximum=key.startsWith('maxConcurrent')?TASK_CONCURRENCY_MAX:10000;
+      if(!Number.isInteger(amount)||amount<1||amount>maximum)throw error(`${key} 需为 1–${maximum} 的整数`,'DESKTOP_TASK_SETTINGS_INVALID',400);
+      runtime[key]=amount;
+    }
+    store.write('preferences', 'runtime', runtime);
     res.json({ ok: true, ...tasks.runtimeInfo(), limits: { maxConcurrentTasks: TASK_CONCURRENCY_MAX } });
   });
   app.put('/api/desktop/settings/reference-images', async (req, res) => {
@@ -328,7 +366,10 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   });
   app.put('/api/desktop/generation-plans/:id/model-selection',async (req,res)=>{
     const body=req.body||{};let account='';try{account=(await agentImageContracts.resolveAgentAccount(platform)).account}catch{}
-    const result=await mediaSelection.update({planId:req.params.id,revision:body.revision,snapshotId:body.snapshotId,candidateRef:body.candidateRef,groupKey:body.groupKey||'',account});res.json({ok:true,...result});
+    const result=await mediaSelection.update({planId:req.params.id,revision:body.revision,snapshotId:body.snapshotId,candidateRef:body.candidateRef,groupKey:body.groupKey||'',taskIds:body.taskIds||[],account});res.json({ok:true,...result});
+  });
+  app.put('/api/desktop/generation-plans/:id/parameters',async (req,res)=>{
+    const body=req.body||{};res.set('Cache-Control','no-store').json({ok:true,...await mediaSelection.updateParameters({planId:req.params.id,revision:body.revision,parameters:body.parameters})});
   });
   app.get('/api/desktop/tasks/:id/models',async (req,res)=>{
     const task=tasks.get(req.params.id);
@@ -369,13 +410,48 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     res.json({ ok: !['failed', 'cancelled'].includes(state), status: state, progress: row.progress || 0, item: row.outputs?.[0], error: row.error?.message, pollError: row.pollError });
   });
   const batchPath = '/api/desktop/image-batches/:id';
-  app.get(batchPath, async (req, res) => {
-    res.set('Cache-Control', 'no-store').json({ batch: await imageBatches.status(req.params.id, req.query) });
+  app.post('/api/desktop/asset-collections', (req,res)=>res.json({collection:assetCatalog.create({scope:req.body?.scope||{},title:req.body?.title})}));
+  app.get('/api/desktop/asset-collections', (req,res)=>res.json({collections:assetCatalog.list(req.query||{})}));
+  app.get('/api/desktop/asset-collections/:id', (req,res)=>res.json({collection:assetCatalog.get(req.params.id,req.query)}));
+  app.post('/api/desktop/asset-collections/:id/append', (req,res)=>res.json(assetCatalog.append(req.params.id,req.body?.scope,req.body?.assetIds)));
+  app.post('/api/desktop/asset-collections/:id/remove', (req,res)=>res.json({collection:assetCatalog.remove(req.params.id,req.body?.scope,req.body?.refId)}));
+  // Full-text document persistence was retired in favour of local path
+  // references. Keep explicit responses so stale callers cannot silently
+  // assume that a new body copy was stored.
+  for (const stalePath of ['/api/desktop/document-materials','/api/desktop/document-materials/:id']) {
+    app.all(stalePath, (_req,res)=>res.status(410).json({ok:false,code:'DESKTOP_DOCUMENT_STORAGE_RETIRED',error:'文档正文不再入库，请使用本地路径素材登记与按需读取接口'}));
+  }
+  app.post('/api/desktop/local-materials', async (req,res)=>res.status(201).json({material:await localPathMaterials.register(req.body||{})}));
+  app.get('/api/desktop/local-materials', (req,res)=>res.json({materials:localPathMaterials.list(req.query||{})}));
+  app.get('/api/desktop/local-materials/:id', async (req,res)=>{const found=await localPathMaterials.status(req.params.id,req.query||{});res.json({material:found.row,state:found.state,observed:found.observed});});
+  app.get('/api/desktop/local-materials/:id/content', async (req,res)=>{
+    const file=await localPathMaterials.resolveForRead(req.params.id,req.query||{}),info=await localPathMaterials.status(req.params.id,req.query||{});
+    const length=info.observed.size,range=/^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range||''));let start=0,end=Math.max(0,length-1),status=200;
+    if(range){const from=range[1]===''?null:Number(range[1]),to=range[2]===''?null:Number(range[2]);if(from===null&&to!==null){start=Math.max(0,length-to);}else{start=from??0;if(to!==null)end=Math.min(length-1,to);}if(start>end||start>=length){res.status(416).set('Content-Range',`bytes */${length}`).end();return;}status=206;res.set('Content-Range',`bytes ${start}-${end}/${length}`);}
+    res.status(status).set({'Content-Type':info.row.mime,'Content-Length':String(end-start+1),'Accept-Ranges':'bytes','Cache-Control':'no-store'});await pipeline(createReadStream(file,{start,end}),res);
   });
+  app.post('/api/desktop/local-materials/:id/relink', async (req,res)=>res.json({material:await localPathMaterials.relink(req.params.id,req.query||{},req.body?.path)}));
+  app.get(batchPath, async (req, res) => {
+    const batch = await imageBatches.status(req.params.id, req.query);
+    if (req.query?.pageSize !== undefined) {
+      const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize, 10) || 24));
+      const total = batch.items.length;
+      const offset = Math.min(Math.max(0, total - 1), Math.max(0, Number.parseInt(req.query.offset, 10) || 0));
+      const items = batch.items.slice(offset, offset + limit);
+      return res.set('Cache-Control', 'no-store').json({ batch: { ...batch, items, itemPage: { offset, limit, total, returned: items.length } } });
+    }
+    res.set('Cache-Control', 'no-store').json({ batch });
+  });
+  app.get(`${batchPath}/manifest`, async (req, res) => res.json({manifest:await imageBatches.manifest(req.params.id,req.query)}));
   app.post(`${batchPath}/confirm`, async (req, res) => { await mediaSelection.validateForConfirm(req.params.id,req.body?.revision); res.json({ batch: await imageBatches.confirm(req.params.id, req.body?.scope) }); });
+  app.post(`${batchPath}/control`, async (req, res) => res.json({ batch: await imageBatches.control(req.params.id, req.body?.scope, req.body?.action) }));
   app.post(`${batchPath}/retry`, async (req, res) => res.json({ batch: await imageBatches.retry(req.params.id, req.body?.scope, req.body?.targetId, req.body?.attempt) }));
   registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
     selection:mediaSelection,
+    awareness:modelAwareness,
+    materialCatalog:assetCatalog,
+    materialAnalysis:assetAnalysis,
+    localPathMaterials,
     imageBatches: typeof agentImageContracts.resolveAgentAccount === 'function' ? imageBatches : null,
     resolveTurnImages: agentImageContracts.resolveAgentTurnImages, resolveAccount: agentImageContracts.resolveAgentAccount });
   agentImages.registerMessageImageLookup(app, { store, assets, projects, platform });
@@ -417,7 +493,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
       const response = await platform.request('/api/billing/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: cloud }) }).then(json).catch(() => ({}));
       quotes = response.previews || [];
     }
-    res.json({ ok: true, previews: [...quotes, ...local.map(({ key, modelId, resolution, quality }) => ({ key, modelId, resolution, quality, unitCost: 0, cost: 0, totalCost: 0, affordable: true, source: 'custom' }))] });
+    res.json({ ok: true, previews: [...quotes, ...local.map(({ key, modelId, resolution, quality }) => ({ key, modelId, resolution, quality, unitCost: null, cost: null, totalCost: null, affordable: null, known: false, status: 'unknown', display: '价格未知', source: 'custom' }))] });
   });
   for (const [path, fallback] of Object.entries({
     '/api/credits': { credits: 0, recentTransactions: [] },
@@ -466,6 +542,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
       const closed = new Promise((fulfill, reject) => server.close(reason => reason ? reject(reason) : fulfill()));
       server.closeAllConnections();
       await sync.close();
+      await assetAnalysis.close();
       await tasks.close();
       await imageBatches.close();
       await closed;
