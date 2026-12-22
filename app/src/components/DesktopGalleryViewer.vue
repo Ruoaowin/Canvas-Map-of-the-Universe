@@ -8,6 +8,8 @@ const emit=defineEmits(['close','navigate'])
 const dialog=ref(null), stage=ref(null), image=ref(null), video=ref(null)
 const status=ref('loading'), error=ref(''), dims=ref(null), factor=ref(1), dx=ref(0), dy=ref(0)
 const bounds=ref({w:1,h:1}), revealing=ref(false), retry=ref(0)
+const menu=ref(null), actionBusy=ref(''), notice=ref('')
+let noticeTimer=0
 const src=computed(()=>assetUrl(props.item))
 const isVideo=computed(()=>props.item.kind==='video')
 const ratio=computed(()=>dims.value ? Math.min(1,bounds.value.w/dims.value.w,bounds.value.h/dims.value.h) : 1)
@@ -43,6 +45,24 @@ function ready(e){
 }
 function failed(e){ if(e.target===image.value || e.target===video.value) status.value='failed' }
 function close(){dialog.value?.close();emit('close')}
+function closeMenu(){menu.value=null}
+function openMenu(e){
+  menu.value={x:Math.max(8,Math.min(e.clientX,window.innerWidth-228)),y:Math.max(8,Math.min(e.clientY,window.innerHeight-188))}
+}
+function notify(text){notice.value=text;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>{notice.value=''},2400)}
+async function readImage(){const response=await fetch(src.value);if(!response.ok)throw Error('读取原图失败');return new Uint8Array(await response.arrayBuffer())}
+async function imageAction(action){
+  if(action==='copy'&&(isVideo.value||status.value!=='ready'))return
+  actionBusy.value=action;closeMenu()
+  try{
+    const result=await window.walangxDesktop?.imageAction?.(action,await readImage(),item.name)
+    if(!result?.ok)throw Error(result?.error||'当前环境不支持此操作')
+    if(!result.canceled)notify(action==='copy'?'已复制图片，可粘贴到其他应用':'已另存图片')
+  }catch(e){notify(e.message||'操作失败')}
+  finally{actionBusy.value=''}
+}
+async function copyName(){closeMenu();try{const result=await window.walangxDesktop?.copyText?.(String(item.name||''));if(!result?.ok)throw Error('复制失败');notify('已复制素材名称')}catch(e){notify(e.message)}}
+async function revealFromMenu(){closeMenu();await reveal()}
 function step(n){if(props.index+n>=0 && props.index+n<props.total) emit('navigate',props.index+n)}
 function key(e){
   if(e.ctrlKey || e.metaKey || e.altKey || e.target.tagName==='VIDEO') return
@@ -72,10 +92,10 @@ onMounted(async()=>{
   observer=new ResizeObserver(([entry])=>{bounds.value={w:entry.contentRect.width,h:entry.contentRect.height};clampPan(dx.value,dy.value)})
   observer.observe(stage.value)
 })
-onBeforeUnmount(()=>{video.value?.pause();observer?.disconnect();dialog.value?.close()})
+onBeforeUnmount(()=>{clearTimeout(noticeTimer);video.value?.pause();observer?.disconnect();dialog.value?.close()})
 </script>
 <template>
-  <dialog ref="dialog" class="local-viewer" aria-label="本地素材查看器" @keydown.stop="key" @keyup.stop @cancel.stop.prevent="close" @click.self="close">
+  <dialog ref="dialog" class="local-viewer" aria-label="本地素材查看器" @keydown.stop="key" @keyup.stop @pointerdown="closeMenu" @cancel.stop.prevent="close" @click.self="close">
     <header>
       <div class="title"><em class="number">{{assetNumberLabel(item.number)}}</em><strong :title="item.name">{{item.name}}</strong><span>{{index+1}} / {{total}}</span></div>
       <button type="button" class="gallery-locate" :aria-disabled="revealing" @click="reveal" title="在文件夹中选中原始素材"><Icon name="folder"/>定位文件</button>
@@ -83,7 +103,7 @@ onBeforeUnmount(()=>{video.value?.pause();observer?.disconnect();dialog.value?.c
     </header>
     <div class="viewer-body">
       <button type="button" class="prev" title="上一个 · ←" aria-label="上一个素材" :disabled="index===0" @click="step(-1)"><Icon name="previous"/></button>
-      <div ref="stage" class="stage" :class="{magnified:factor>1}" @pointerdown="begin" @pointermove="pan" @lostpointercapture="endPan" @pointercancel="endPan" @pointerup="endPan"
+      <div ref="stage" class="stage" :class="{magnified:factor>1}" @pointerdown="closeMenu();begin($event)" @pointermove="pan" @lostpointercapture="endPan" @pointercancel="endPan" @pointerup="endPan" @contextmenu.prevent.stop="openMenu"
            @wheel.stop.prevent="zoom(factor * ($event.deltaY>0?.82:1.22),$event)" @dblclick="!isVideo && (factor>1?fit():zoom(Math.max(2,1/ratio),$event))">
         <video v-if="isVideo" :key="item.id+retry" ref="video" controls playsinline preload="metadata" :src="src" @loadedmetadata="ready" @error="failed"/>
         <img v-else ref="image" :key="item.id+retry" :src="item.mime==='image/svg+xml'?src+'/preview':src" :alt="item.name" :style="imageStyle" draggable="false" decoding="async" @load="ready" @error="failed"/>
@@ -104,6 +124,13 @@ onBeforeUnmount(()=>{video.value?.pause();observer?.disconnect();dialog.value?.c
         <button type="button" title="适应窗口 · 0" aria-label="适应窗口" @click="fit"><Icon name="fit"/></button>
       </div>
     </footer>
+    <div v-if="menu" class="viewer-context-menu" role="menu" aria-label="图片操作" :style="{left:menu.x+'px',top:menu.y+'px'}" @pointerdown.stop @contextmenu.prevent>
+      <button type="button" role="menuitem" :disabled="isVideo||status!=='ready'||Boolean(actionBusy)" @click="imageAction('copy')">{{actionBusy==='copy'?'正在复制…':'复制图片'}}<kbd>Ctrl+C</kbd></button>
+      <button type="button" role="menuitem" :disabled="isVideo||status!=='ready'||Boolean(actionBusy)" @click="imageAction('save')">图片另存为…</button>
+      <button type="button" role="menuitem" @click="revealFromMenu">在文件夹中显示</button>
+      <button type="button" role="menuitem" @click="copyName">复制素材名称</button>
+    </div>
+    <p v-if="notice" class="viewer-notice" role="status">{{notice}}</p>
   </dialog>
 </template>
 <style scoped>
@@ -119,4 +146,5 @@ header,footer{flex-wrap:wrap;padding:12px 18px;background:var(--panel)}.title{fl
 .stage-status{position:absolute;inset:0;display:flex;gap:14px;align-items:center;justify-content:center;background:var(--bg);color:var(--muted)}.viewer-error{margin:0 20px;color:var(--danger)}
 footer{justify-content:space-between;min-height:40px}.meta{gap:15px;flex-wrap:wrap}.zoom-tools{gap:2px;font-variant-numeric:tabular-nums}.zoom-tools button:nth-child(2){min-width:64px}
 @media(max-width:780px){.local-viewer{width:calc(100vw - 12px);height:calc(100dvh - 12px)}.viewer-body{grid-template-columns:38px minmax(0,1fr) 38px}header,footer{padding:8px 10px;gap:6px}.meta{gap:7px}.meta span:last-child{display:none}.viewer-body button{padding-inline:4px}}
+.viewer-context-menu{position:fixed;z-index:20;display:flex;flex-direction:column;gap:2px;width:220px;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:0 14px 40px #0008}.local-viewer[open] .viewer-context-menu button{justify-content:space-between;width:100%;min-height:34px;padding:5px 9px;border-radius:8px;text-align:left;font-size:13px}.viewer-context-menu kbd{font:inherit;font-size:11px;color:var(--muted)}.viewer-notice{position:absolute;left:50%;bottom:66px;transform:translateX(-50%);margin:0;padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--ink);box-shadow:0 8px 24px #0006;font-size:13px;pointer-events:none}
 </style>
