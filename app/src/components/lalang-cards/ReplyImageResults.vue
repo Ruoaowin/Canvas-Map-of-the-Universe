@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 const props = defineProps({ items: { type: Array, required: true }, desktop: Boolean, adoptedOutputs: { type: Object, default: () => ({}) } })
-const emit = defineEmits(['open', 'adopt'])
+const emit = defineEmits(['open', 'adopt','displayed'])
 const downloadError = ref('')
 const downloading = new Set()
 const multiple = computed(() => props.items.length > 1)
@@ -48,7 +48,7 @@ async function downloadOriginal(event, entry) {
           type="button" class="reply-image-preview" :title="entry.label"
           :aria-label="`预览图片 ${index + 1}：${entry.label}`" @click="$emit('open', entry.item, $event.currentTarget)"
         >
-          <img :src="entry.src" alt="" decoding="async" />
+          <img :src="entry.src" alt="" decoding="async" @load="emit('displayed',entry.item.assetId || outputOf(entry))" />
         </button>
         <div class="reply-image-overlay">
           <span class="reply-image-caption" :title="entry.label">{{ entry.label }}</span>

@@ -56,7 +56,7 @@
           <button v-for="(output, index) in item.outputs" :key="output.id" type="button" class="batch-result" :aria-label="item.outputs.length > 1 ? `打开候选 ${index + 1}` : '打开结果'" :title="item.outputs.length > 1 ? `候选 ${index + 1}` : '打开结果'" @click="emit('open', output, $event.currentTarget)">
             <video v-if="isVideoOutput(item, output)" :src="output.url" muted playsinline preload="metadata" aria-hidden="true"></video>
             <svg v-else-if="output.mime === 'image/svg+xml'" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2.5" /><path d="m5 17 4-4 3 2.5 3.5-4L20 16M8 9h.01" /></svg>
-            <img v-else :src="resultThumbnail(output)" alt="" loading="lazy" decoding="async" @error="fallbackResultImage($event, output)" />
+            <img v-else :src="resultThumbnail(output)" alt="" loading="lazy" decoding="async" @load="emit('displayed',output.assetId || output.id)" @error="fallbackResultImage($event, output)" />
             <span v-if="item.outputs.length > 1" aria-hidden="true">{{ index + 1 }}</span>
           </button>
         </div>
@@ -84,7 +84,7 @@ import { pageAttachmentEntries } from '../../utils/creationAttachments.js'
 import './generation-plan.css'
 
 const props = defineProps({ locator: { type: Object, required: true }, api: { type: Function, required: true }, isCurrent: { type: Function, required: true }, disabled: Boolean, accountVersion: Number })
-const emit = defineEmits(['open'])
+const emit = defineEmits(['open','displayed'])
 const isCurrentContext = computed(() => props.isCurrent())
 const batch = shallowRef(null), busy = ref(false), error = ref('')
 const editing = ref(null), editDraft = ref(''), editSaving = ref(false), editInput = ref(null)

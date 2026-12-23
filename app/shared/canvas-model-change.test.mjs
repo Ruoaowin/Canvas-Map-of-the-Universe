@@ -7,6 +7,16 @@ base.push({id:'wf_ref',groupId:'wf',workflowKind:'image_input',assetId:'origin',
 const links=base.filter(n=>n.workflowKind==='image_prompt').flatMap((n,i)=>[{id:`a${i}`,from:'wf_ref',to:n.id,kind:'ref',role:'reference_image'},{id:`b${i}`,from:n.id,to:'wf_out1',kind:'result-output'}])
 const model={id:'nano-3',label:'nano-banana-3',capabilities:['image-to-image'],limits:{ratios:['1:1'],resolutions:['2K'],counts:{min:1,max:1}}}
 
+test('copy only switches selected nodes and subsequent updates never touch the copy',()=>{
+  const args={nodes:base,links,workflowRef:'wf',targetModel:model,changeId:'c'}
+  const copy=computeCanvasModelChange({...args,mode:'copy',nodeRefs:['wf_task3']})
+  assert.deepEqual(copy.addedNodes.filter(n=>n.modelId===model.id).map(n=>n.id),[copy.idMap.wf_task3])
+  const updated=computeCanvasModelChange({...args,nodes:copy.updatedNodes,links:copy.updatedLinks})
+  assert.equal(updated.updatedNodeIds.length,10);assert.deepEqual(updated.updatedNodes.slice(base.length),copy.addedNodes)
+  assert.throws(()=>computeCanvasModelChange({...args,nodes:base.map(n=>({...n,loading:true}))}),{code:'CANVAS_WORKFLOW_RUNNING'})
+  assert.throws(()=>computeCanvasModelChange({...args,targetModel:{...model,capabilities:['text-to-image']}}),{code:'CANVAS_MODEL_INCOMPATIBLE'})
+})
+
 test('update changes only target prompt model fields and keeps layout, prompts, references, parameters and links',()=>{
   const before=JSON.stringify({base,links}),result=computeCanvasModelChange({nodes:base,links,workflowRef:'wf',revision:4,expectedRevision:4,targetModel:model,mode:'update',changeId:'c1'})
   assert.equal(result.changed,true);assert.equal(JSON.stringify({base,links}),before);assert.equal(result.updatedLinks.filter(x=>x.id.startsWith('b')).length,10)

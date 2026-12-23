@@ -852,11 +852,18 @@ test('stored pending card survives restart: text and organize can recover the ex
   };
   const {result:card,row}=await turn(first,'m1','用原图提取十件物品的可见图案',[call('generate_image',{sources:[1],prompt:'整理成一张平面合集'})],{files:[{kind:'image',assetId:material.id}]});
   assert.equal(card.tasks[0].status,'confirmation_required');
+  assert.equal(card.delivery.executionState,'pending');assert.equal(card.delivery.expected,1);
   await first.req(chatPath,{sessionId,messages:[row,{...common,id:'r1',role:'assistant',status:'completed',parentMessageId:'m1',customApiTasks:card.tasks}]},'PUT');
   await first.service.close();
   const second=await serviceFixture(t,{mock,account,storedChat:true,dataDir:first.dataDir});
   try {
     saved=(await second.req(chatPath)).messages;
+    const shown=await turn(second,'check','查看上次任务',[call('show_delivery',{resultRef:card.tasks[0].id})]);
+    assert.equal(shown.result.delivery.requestRef,card.delivery.requestRef);
+    assert.equal(shown.result.delivery.executionState,'pending');assert.equal(shown.result.tasks[0].id,card.tasks[0].id);
+    const claim='7 张图片任务实际已经生成完成，成图编号为 13–19。';
+    const noProof=await turn(second,'no-proof','怎么只生成了文字，我需要图片',[claim,claim]);
+    assert.equal(noProof.result.delivery.executionState,'no_verified_delivery');assert.doesNotMatch(noProof.result.content,/13|19|生成完成/);
     const receipt=(chat,name)=>JSON.parse(chat.messages.findLast(m=>m.role==='tool'&&m.name===name).content);
     const canvas=count=>call('plan_canvas_workflow',{title:'平面提取',count,items:Array.from({length:count},(_,i)=>({title:`图案${i+1}`,sources:[1],requiredSources:[1],prompt:`提取区域 ${i+1}`}))});
     const switched=await turn(second,'m2','直接输出画布工作流',[
@@ -906,6 +913,50 @@ test('stored pending card survives restart: text and organize can recover the ex
     const refreshed=await second.req('/api/desktop/local-materials',{scope:bound,path,name:'source.png'},'POST',201);
     assert.notEqual(refreshed.material.id,material.id,'an explicit new version must not overwrite the old task locator');
   } finally { await second.service.close(); }
+});
+
+test('seven output delivery restores the original batch without another generation',async t=>{
+  let action=call('plan_media_tasks',{goal:'七个独立目标',tasks:Array.from({length:7},(_,i)=>({id:`x${i}`,tool:'generate_image',title:`作品${i}`,prompt:`制作作品${i}`}))});
+  const mock=mockOutbound(t,{decision:()=>action});
+  const f=await serviceFixture(t,{mock,storedChat:true});
+  const {project}=await f.req('/api/canvas/projects',{name:'交付'},'POST',201);
+  const bound={owner:'desktop',account:'',project:project.id,session:'delivery',thread:''};
+  const common={ownerUserId:'desktop',agentImageScope:bound,workflowProjectId:project.id};
+  const messages=[];
+  async function send(id,c){
+    messages.push({...common,id,c,role:'user',agentImageTask:{id,keys:[]}});
+    await f.req(`/api/desktop/projects/${project.id}/chat`,{sessionId:bound.session,messages},'PUT');
+    return f.chat(200,{sessionId:bound.session,messages:[{role:'user',content:c}],turnContext:{projectId:project.id,taskAttachments:{projectId:project.id,messageId:id}}});
+  }
+  const created=await send('first','生成七张图');
+  assert.equal(created.delivery.expected,7);assert.equal(created.delivery.executionState,'pending');
+  const {batchProposalId,scope:batchScope}=created.batch;
+  messages.push({...common,id:'reply',parentMessageId:'first',role:'assistant',status:'completed',agentBatch:{batchProposalId,scope:batchScope}});
+  const path=`/api/desktop/image-batches/${batchProposalId}`;
+  await f.req(path+'/confirm',{scope:batchScope});
+  for(let i=0;i<100;i++){
+    const {batch}=await f.req(path+'?'+new URLSearchParams(batchScope));
+    if(batch.status==='completed')break;
+    await postpone(15);
+  }
+  action=call('show_delivery',{resultRef:batchProposalId});
+  const restored=await send('second','刚才只有文字，我要看图片');
+  assert.equal(restored.delivery.requestRef,created.delivery.requestRef);
+  assert.equal(restored.delivery.verifiedOutputs.length,7);assert.equal(restored.delivery.executionState,'completed');
+  assert.equal(restored.delivery.displayState,'not_fully_displayed');assert.equal(mock.wires.length,7);
+});
+
+test('canvas model choice is bound to this request snapshot and the supplied workflow revision',async t=>{
+  let step=0;
+  const mock=mockOutbound(t,{decision:chat=>{
+    if(++step===1)return call('list_media_models',{feature:'image-to-image'});
+    if(step===2){const candidate=JSON.parse(chat.messages.at(-1).content).groups[0].candidates[0];return call('apply_canvas_model',{mode:'update',candidateRef:candidate.ref,revision:9,workflowRef:'wf'})}
+    return '结束';
+  }});
+  const f=await serviceFixture(t,{mock});
+  const result=await f.chat(200,{assistantContext:{canvasWorkflow:true},turnContext:{projectId:scope.project,canvasRevision:9,workflows:[{workflowRef:'wf',title:'工作流',prompts:[{id:'a',inputs:1}]}]}});
+  assert.equal(result.canvasModelChange?.targetModel.id,'desktop:fixture-image',JSON.stringify(mock.chats.at(-1).messages.at(-1)).slice(0,500));
+  assert.equal(result.canvasModelChange.workflowRef,'wf');assert.equal(step,2);assert.equal(mock.wires.length,0);
 });
 
 test('three edits restore the right originals, share one catalogue with visual reads and audits, and keep overrides local',async t=>{

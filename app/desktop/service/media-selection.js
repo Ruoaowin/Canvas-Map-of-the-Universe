@@ -321,16 +321,17 @@ export function createMediaSelectionService({ store, models }) {
     return Boolean(plan && (batch ? !plan.confirmed : plan.status === 'confirmation_required') &&
       plan.revision === revision && plan.modelSnapshotId === snapshotId);
   }
-  async function resolveCandidate(candidateRef, account = '') {
-    const snapshots=store.list('mediaModelSnapshot').filter(row=>!account||row.scope===account||String(row.scope).startsWith(`["${account}"`)).sort((a,b)=>(b.createdAt||0)-(a.createdAt||0));
-    for(const snapshot of snapshots){
+  async function resolveCandidate(candidateRef, snapshotId) {
+    const snapshot=snapshotId && store.read('mediaModelSnapshot',snapshotId);
+    if(snapshot && !snapshot.planId){
       const candidate=snapshot.candidates?.find(row=>row.ref===candidateRef);
-      if(!candidate)continue;
+      if(!candidate)throw fail('候选不属于本轮模型快照','DESKTOP_MODEL_SNAPSHOT_STALE');
       const optionIdValue=String(candidate.value||candidate.optionId||'');
-      const live=(await models.generationOptions(candidate.feature||'image-to-image')).find(row=>optionId(row)===optionIdValue) || await models.configuredGenerationOption?.(optionIdValue,candidate.feature||'image-to-image');
+      const feature=snapshot.groups.find(g=>g.options.includes(candidateRef))?.features?.[0] || 'image-to-image';
+      const live=(await models.generationOptions(feature)).find(row=>optionId(row)===optionIdValue);
       if(!live)throw fail('候选模型已失效，请重新查询可用模型', 'DESKTOP_MODEL_CANDIDATE_UNAVAILABLE');
-      const id=optionIdValue.replace(/^desktop:/,'');
-      return {...live,id,ref:candidate.ref,snapshotId:snapshot.id,label:candidate.label||candidate.modelName||id,modelName:candidate.modelName||id,provider:candidate.provider||live.provider||'',limits:candidate.limits||live.limits||{}};
+      const id=optionIdValue;
+      return {...live,id,ref:candidate.ref,snapshotId:snapshot.id,label:live.label||id,modelName:live.modelName||id,limits:{features:[feature],...live.limits,maxReferenceImages:live.capabilities?.inputs?.referenceImages?.max ?? live.limits?.maxReferenceImages}};
     }
     throw fail('候选编号不存在或已失效，请先调用 list_media_models', 'DESKTOP_MODEL_SNAPSHOT_STALE');
   }

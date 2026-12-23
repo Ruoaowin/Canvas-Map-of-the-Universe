@@ -22,12 +22,12 @@ export function computeCanvasModelChange({nodes=[],links=[],groups=[],workflowRe
   if(!groupRef)throw fail('缺少工作流引用','CANVAS_WORKFLOW_REF_REQUIRED',400)
   if(!changeId)throw fail('缺少幂等变更编号','CANVAS_CHANGE_ID_REQUIRED',400)
   if(expectedRevision!==undefined&&revision!==undefined&&Number(expectedRevision)!==Number(revision))throw fail('画布版本已变化，请回读后再修改','CANVAS_REVISION_CONFLICT',409)
-  const modelId=String(targetModel?.id||modelRef||candidateRef||'').replace(/^desktop:/,'')
+  const modelId=String(targetModel?.id||modelRef||'')
   if(!modelId)throw fail('缺少已核对的目标模型','CANVAS_MODEL_REQUIRED',400)
   if(targetModel?.capabilities&&!targetModel.capabilities.includes('image-to-image')&&!targetModel.capabilities.includes('text-to-image'))throw fail('目标模型不支持图片生成','CANVAS_MODEL_INCOMPATIBLE',422)
-  const groupNodes=nodes.filter(node=>node&&(node.groupId===groupRef||String(node.id||'').startsWith(groupRef+'_')))
+  const groupNodes=nodes.filter(node=>node?.groupId===groupRef)
   if(!groupNodes.length)throw fail('找不到指定工作流','CANVAS_WORKFLOW_MISSING',404)
-  if(groupNodes.some(node=>ACTIVE.has(node.status)||ACTIVE.has(node.workflowTaskStatus)||node._running===true))throw fail('该工作流正在运行，整组未修改','CANVAS_WORKFLOW_RUNNING',409)
+  if(groupNodes.some(node=>ACTIVE.has(node.status)||ACTIVE.has(node.workflowTaskStatus)||node._running||node.loading||node._uploading))throw fail('该工作流正在运行，整组未修改','CANVAS_WORKFLOW_RUNNING',409)
   const prompts=groupNodes.filter(node=>node.workflowKind==='image_prompt'||node.kind==='image_prompt')
   if(!prompts.length)throw fail('工作流没有可换模的图片提示词','CANVAS_PROMPTS_MISSING',422)
   let targets=prompts
@@ -37,7 +37,12 @@ export function computeCanvasModelChange({nodes=[],links=[],groups=[],workflowRe
     if(selected.length!==wanted.size)throw fail('部分目标不存在或不是图片提示词','CANVAS_NODE_REFS_INVALID',422)
     targets=selected
   }
-  const incompatible=targets.filter(node=>!compatible(node,targetModel))
+  const selectedPrompts=new Set(targets.map(n=>n.id))
+  const incompatible=targets.filter(node=>{
+    const refs=Math.max(Number(node.requiredImages)||0,links.filter(l=>l.to===node.id&&(l.kind==='ref'||l.role==='reference_image')).length)
+    const features=targetModel?.limits?.features || targetModel?.capabilities
+    return !compatible(node,targetModel) || (features && !features.includes(refs?'image-to-image':'text-to-image')) || refs>Number(targetModel?.limits?.maxReferenceImages??Infinity)
+  })
   if(incompatible.length)throw fail(`目标模型与节点参数不兼容：${incompatible.map(node=>node.title||node.id).join('、')}`,'CANVAS_MODEL_INCOMPATIBLE',422)
   if(mode==='update'){
     const selected=new Set(targets.map(node=>node.id)),updatedNodes=nodes.map(node=>selected.has(node.id)?{...copy(node),modelId,modelName:targetModel?.label||targetModel?.modelName||copy(node).modelName}:node)
@@ -45,13 +50,14 @@ export function computeCanvasModelChange({nodes=[],links=[],groups=[],workflowRe
   }
   const selected=new Set(groupNodes.map(node=>node.id)),newGroupId=`${groupRef}_copy_${String(changeId).replace(/[^A-Za-z0-9_-]/g,'')}`
   if(nodes.some(node=>node.groupId===newGroupId))return {changeId,workflowRef:groupRef,mode,changed:false,duplicate:true,updatedNodes:copy(nodes),updatedLinks:copy(links),removedNodeIds:[],addedNodes:[],newGroup:null,updatedNodeIds:[]}
-  const idMap=new Map([...selected].map(id=>[id,`${newGroupId}_${id.slice(groupRef.length+1)}`]))
+  const idMap=new Map([...selected].map(id=>[id,`${newGroupId}_${id.startsWith(groupRef+'_')?id.slice(groupRef.length+1):id}`]))
+  if(new Set(idMap.values()).size!==selected.size)throw fail('副本节点编号冲突','CANVAS_NODE_REFS_INVALID')
   const originalGroup=groups.find(group=>group.id===groupRef)||{id:groupRef,title:'',createdAt:Date.now()}
   const addedNodes=[]
   for(const node of groupNodes){
     const next={...copy(node),id:idMap.get(node.id),groupId:newGroupId,cx:Number(node.cx||0)+dx,cy:Number(node.cy||0)+dy}
     for(const field of ['_taskId','workflowTaskId','workflowTaskStatus','generation','generationId','generationError','error','pollError','status','progress','submittedAt','completedAt','resultNotice','_running','_uploading','_blankUpload'])delete next[field]
-    if(next.workflowKind==='image_prompt'||next.kind==='image_prompt'){next.modelId=modelId;next.modelName=targetModel?.label||targetModel?.modelName||next.modelName}
+    if(selectedPrompts.has(node.id)){next.modelId=modelId;next.modelName=targetModel?.label||targetModel?.modelName||next.modelName}
     if(next.workflowKind==='image_output'||next.kind==='image_output')for(const field of OUTPUT_FIELDS)delete next[field]
     addedNodes.push(next)
   }
@@ -60,7 +66,7 @@ export function computeCanvasModelChange({nodes=[],links=[],groups=[],workflowRe
     if(!idMap.has(link.from)||!idMap.has(link.to))continue
     addedLinks.push({...copy(link),id:`${link.id||`${link.from}→${link.to}`}@${newGroupId}`.replace(groupRef,newGroupId),from:idMap.get(link.from),to:idMap.get(link.to)})
   }
-  return {changeId,workflowRef:groupRef,mode,changed:true,duplicate:false,updatedNodes:[...copy(nodes),...addedNodes],updatedLinks:[...copy(links),...addedLinks],removedNodeIds:[],addedNodes,newGroup:{...copy(originalGroup),id:newGroupId,title:`${originalGroup.title||'工作流'} · 副本`,sourceWorkflowRef:groupRef,createdAt:Date.now()},updatedNodeIds:[...idMap.values()],idMap:Object.fromEntries(idMap)}
+  return {changeId,workflowRef:groupRef,mode,changed:true,duplicate:false,updatedNodes:[...copy(nodes),...addedNodes],updatedLinks:[...copy(links),...addedLinks],removedNodeIds:[],addedNodes,newGroup:{...copy(originalGroup),id:newGroupId,title:`${originalGroup.title||'工作流'} · 副本`,sourceWorkflowRef:groupRef,createdAt:Date.now()},updatedNodeIds:targets.map(n=>idMap.get(n.id)),idMap:Object.fromEntries(idMap)}
 }
 
 export const applyCanvasModelChange = computeCanvasModelChange

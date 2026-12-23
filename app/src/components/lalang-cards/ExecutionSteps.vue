@@ -6,11 +6,16 @@ import { replyToolsDefaultCollapsed, setReplyToolsDefaultCollapsed, shouldShowRe
 const props = defineProps({ message: { type: Object, required: true }, streaming: Boolean, canLocate: Boolean })
 defineEmits(['locate'])
 const steps = computed(() => taskExecutionRows(props.message, props.streaming).map(step => {
-  if (step.id !== 'thinking') return step
+  if (step.id !== 'thinking') return step.status==='failed' && step.detail===props.message.c ? {...step,detail:''} : step
   const detail = normalizeExecutionSummary(step.detail), folded = isEnglishOnlySummary(detail)
   return { ...step, detail, folded, ...(folded ? { title: '模型英文摘要（原文）', sourceLabel: '' } : {}) }
 }))
 const toolCount = computed(() => steps.value.filter(step => step.id !== 'thinking').length)
+const progress = computed(()=>{
+  if(!props.streaming || !steps.value.some(s=>s.folded))return ''
+  const running=steps.value.findLast(s=>s.id!=='thinking' && s.status==='running')
+  return running ? `正在${running.title}…` : '正在等待模型响应…'
+})
 const active = computed(() => props.streaming || steps.value.some(step => ['running', 'queued', 'confirmation_required'].includes(step.status)))
 const manualOpen = ref(null)
 const manualSummaryOpen = ref(null)
@@ -45,6 +50,7 @@ function statusText(step) {
 
 <template>
   <section v-if="steps.length" class="execution-steps" aria-label="任务编排">
+    <div v-if="progress" role="status" class="step-detail">{{ progress }}</div>
     <div v-show="!active && toolCount" class="tools-header">
       <button :id="`${groupId}-trigger`" ref="trigger" class="tools-trigger" type="button" :aria-expanded="open" :aria-controls="groupId" @click="manualOpen = !open">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a4.5 4.5 0 0 0-5.8 5.8L4 17a2.1 2.1 0 0 0 3 3l4.9-4.9a4.5 4.5 0 0 0 5.8-5.8L15 12l-3-3 2.7-2.7Z"/></svg>

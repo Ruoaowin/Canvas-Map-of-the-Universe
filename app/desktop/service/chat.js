@@ -6,7 +6,7 @@ import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.j
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verifyTurnOriginal } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
 import { createTurnAssetResolver } from './turn-asset-resolver.js';
-import { buildDeliveryReceipt, renderDeliveryReceipt } from './delivery-receipt.js';
+import { reconcileDelivery, renderDeliveryReceipt } from './delivery-receipt.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
 
 // Only display text and cost metadata are forwarded. The platform cannot supply local execution receipts.
@@ -126,19 +126,11 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       if (result.imageClarification || result.imageTerminal || result.workflow) emit({_agentImageState:result.imageClarification ? 'clarification' : 'terminal'});
       if (result.needsHumanAction) emit({_agentNeedsHumanAction:true});
       if (result.clarification) emit({_agentClarification:result.clarification});
+      if(result.delivery)emit({_delivery:result.delivery});
       if (result.batch) emit({_agentBatch:result.batch});
       if (result.workflow) emit({_workflow:result.workflow,_workflowSources:result.sources});
       if (result.canvasModelChange) emit({_canvasModelChange:result.canvasModelChange});
       for (const card of result.tasks) emit({_customApiTask:card});
-      if(result.tasks?.length&&body.deliveryContext){
-        const receipt=buildDeliveryReceipt({requestRef:body.deliveryContext.requestRef,revision:body.deliveryContext.revision,tasks:result.tasks,targets:result.tasks.filter(task=>task.delivery?.requestRef===body.deliveryContext.requestRef).map(task=>({id:task.delivery.targetRef,expected:Number(task.parameters?.count)||1})),available:output=>{const id=output.assetId||output.id;return Boolean(assets.get(id));}});
-        emit({_delivery:receipt});
-      }
-      if(result.batch?.items?.length&&body.deliveryContext){
-        const linkedTasks=result.batch.items.map(item=>tasks.get(item.taskId)).filter(Boolean);
-        const receipt=buildDeliveryReceipt({requestRef:body.deliveryContext.requestRef,revision:body.deliveryContext.revision,tasks:linkedTasks,targets:linkedTasks.filter(task=>task.delivery?.requestRef===body.deliveryContext.requestRef).map(task=>({id:task.delivery.targetRef,expected:Number(task.parameters?.count)||1})),available:output=>Boolean(assets.get(output.assetId||output.id))});
-        emit({_delivery:receipt});
-      }
       const finalText=result.content || '';
       // runAgent joins each successful reading round's prose with one newline.
       // Failed proposals have no such prefix in the result.
@@ -263,9 +255,10 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           // text protocol has a shared scanner for safe incremental display.
           const scanner=body.stream!==false && !native && !review && !factualReview ? createTextToolScanner() : null;
           preview={shown:''};
-          let leading='', deltaText='';
+          let leading='', deltaText='',firstEventMs=null;
           const onEvent=event=>{
             attachmentAccount?.assertCurrent();
+            firstEventMs??=Date.now()-requestStartedAt;
             started=true;
             if (event._cost) emit({_cost:event._cost});
             if (review || signal.aborted) return;
@@ -280,7 +273,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           };
           const completed=result=>{
             emit({_usage:{...result.usage,requestId:`${requestId}:model:${++modelRequestSequence}`,model:String(label()),startedAt:requestStartedAt,elapsedMs:Math.max(0,Date.now()-requestStartedAt),
-              contextRole:review?'review':'conversation',contextInputTokens:result.usage?.contextInputTokens??result.usage?.inputTokens}});
+              firstEventMs,contextRole:review?'review':'conversation',contextInputTokens:result.usage?.contextInputTokens??result.usage?.inputTokens}});
             const content=String(result.content || '');
             if (preview.shown && content!==deltaText) {
               throw desktopError('上游结束快照与已显示的回复冲突，未执行工具。','CUSTOM_API_STREAM_INVALID',502);
@@ -392,6 +385,36 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       body.deliveryContext={requestRef:requestId,revision:Math.max(1,Number(body.goalRevision)||1)};
       const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
+      const replay=result.restoreRef;
+      if(replay){
+        if(result.restoreType==='plan'){
+          if(!scopedImages?.window?.batches.has(replay))throw desktopError('批次不属于当前对话');
+          const record=store.read('imageBatch',replay);
+          if(!record || record.items.some(item=>item.bindings?.some(b=>!book.canAccess(b.assetId))))throw desktopError('批次含本轮排除的素材');
+          result.batch=await imageBatches.status(replay,scopedImages.scope);
+        }else{
+          const original=tasks.get(replay);
+          if(!scopedImages?.window?.tasks.has(replay) || !original?.delivery || original.attachmentAccount!==attachmentAccount.account)throw desktopError('缺少可核实的原任务关联');
+          result.tasks=[...scopedImages.window.tasks].map(id=>tasks.get(id)).filter(t=>t?.delivery?.requestRef===original.delivery.requestRef && t.delivery.revision===original.delivery.revision && t.attachmentAccount===attachmentAccount.account && t.chatSession===body.sessionId);
+          if(result.tasks.some(t=>t.references?.some(r=>r.assetId&&!book.canAccess(r.assetId))))throw desktopError('原任务包含已排除素材');
+          result.tasks=result.tasks.map(t=>tasks.view(t));
+        }
+      }
+      if(result.tasks?.length || result.batch || result.unverifiedDelivery){
+        const rows=result.batch ? result.batch.items.flatMap(item=>{
+          const task=tasks.get(item.taskId);
+          return task ? [{...task,status:item.status}] : [];
+        }) : result.tasks;
+        const link=rows[0]?.delivery;
+        const context=link ? {requestRef:link.requestRef,revision:link.revision} : body.deliveryContext;
+        result.delivery=await reconcileDelivery(context,rows,{assets,upstream,signal});
+        if(replay || result.unverifiedDelivery)result.content=renderDeliveryReceipt(result.delivery);
+        if(replay && !result.batch){
+          const verified=new Set(result.delivery.verifiedOutputs.map(o=>o.assetId));
+          result.tasks=result.tasks.map(t=>({...t,outputs:t.outputs.filter(o=>verified.has(o.assetId||o.id))}));
+        }
+        attachmentAccount?.assertCurrent();
+      }
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
       if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
       if (!result.error && !signal.aborted && memoryTurn && !cloud && !selection.callScript) {

@@ -351,9 +351,9 @@
                 <template v-if="(isLalangReplyActive(message) && message.id === activeChatMessageId) || isChatImageActionCard(message.action) || message.customApiTasks?.length || message.agentBatch" #cards>
                 <button v-if="isLalangReplyActive(message) && message.id === activeChatMessageId" type="button" class="studio-thread-stop" @click="stopChatGeneration">停止回复</button>
                 <LalangTaskCard v-if="isChatImageActionCard(message.action)" :title="message.action.title || '参考图生成任务'" :status="message.action.status" :mode="message.action.mode || 'edit'" :instruction="message.action.instruction || ''" :error="message.action.error || ''" :inputs="message.action.inputs || []" :busy="chatBusy || updatingChatImageActions.has(message.action.id)" :meta="chatImageActionMeta(message.action)" :billing="chatActionBillingText(message.action)" @preview-error="markChatAttachmentPreviewFailed" @cancel="doChat('取消', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" @confirm="doChat('确认', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" />
-                  <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" />
+                  <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" @displayed="markDeliveryOutputDisplayed($event,message)" />
                   <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
-                    <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" />
+                    <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" @displayed="markDeliveryOutputDisplayed($event,message)" />
                     <UserCustomApiTaskCard v-else :task="group.task" :api="api" :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
                   </template>
                 </template>
@@ -370,9 +370,9 @@
                   <button type="button" @click="stopChatGeneration">停止回复</button>
                 </div>
                 <p v-if="message.error" role="alert">{{ message.error }}<code v-if="message.errorCode" class="studio-creation-error-code">{{ message.errorCode }}</code></p>
-                <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" />
+                <BatchGenerationCard v-if="message.agentBatch" :locator="message.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(message)" @open="openChatGenResult" @displayed="markDeliveryOutputDisplayed($event,message)" />
                 <template v-for="group in groupReplyTasks(message.customApiTasks)" :key="group.key">
-                  <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" />
+                  <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" @displayed="markDeliveryOutputDisplayed($event,message)" />
                   <UserCustomApiTaskCard v-else :task="group.task" :api="api"
                     :fixed-parameters="message.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(message)" @update="updateCustomApiTask(message, $event)" />
                 </template>
@@ -1775,9 +1775,9 @@
                   </template>
                   <template #cards>
                     <UserCustomApiCard v-if="m.customApi" :card="m.customApi" :api="api" :is-current="() => customApiMessageIsCurrent(m)" @update="m.customApi=$event;persistChatMessages()" @recharge="doChat('开通自定义 API')" />
-                    <BatchGenerationCard v-if="m.agentBatch" :locator="m.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(m)" @open="openChatGenResult" />
+                    <BatchGenerationCard v-if="m.agentBatch" :locator="m.agentBatch" :api="api" :disabled="chatBusy" :account-version="Number(desktopPlatformConnected)" :is-current="() => batchMessageIsCurrent(m)" @open="openChatGenResult" @displayed="markDeliveryOutputDisplayed($event,m)" />
                     <template v-for="group in groupReplyTasks(m.customApiTasks)" :key="group.key">
-                      <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" />
+                      <ReplyImageResults v-if="group.images" :items="group.images" :desktop="isDesktopStudio" :adopted-outputs="adoptedCreativeVersions" @open="openChatGenResult" @adopt="adoptImageVersion" @displayed="markDeliveryOutputDisplayed($event,m)" />
                       <UserCustomApiTaskCard v-else :ref="el=>el ? pendingChatCards.set(group.task.id,el) : pendingChatCards.delete(group.task.id)" :task="group.task" :api="api" :auto-poll="!m.studioCreationMode" :fixed-parameters="!!m.studioCreationMode && m.studioCreationMode !== 'agent'" :is-current="() => customApiMessageIsCurrent(m)" @update="updateCustomApiTask(m,$event)" />
                     </template>
                     <AccountActionCard v-if="m.accountCard && visibleChatAccountMessage(m)" :card="m.accountCard" :api="api" :is-current="() => accountCardIsCurrent(m)" @update="updateAccountCard(m, $event)" @changed="refreshAccountCardBalances" />
@@ -2777,7 +2777,7 @@
     </div>
 
     <!-- ═══ 图片查看器 ═══ -->
-    <div ref="viewerOverlayRef" class="viewer-overlay" v-if="showViewer" role="dialog" aria-modal="true" aria-label="图片查看器" tabindex="-1" @keydown.stop @keydown.left.prevent="navigateChatMessageImage(-1)" @keydown.right.prevent="navigateChatMessageImage(1)" @keyup.stop @wheel.prevent="viewerWheel" @mousedown="startDrag" @mousemove="doDrag" @mouseup="stopDrag" @mouseleave="stopDrag" @click.self="closeViewer">
+    <div ref="viewerOverlayRef" class="viewer-overlay" :class="{ 'is-panning': isDragging }" v-if="showViewer" role="dialog" aria-modal="true" aria-label="图片查看器" tabindex="-1" @keydown.stop @keydown.left.prevent="navigateChatMessageImage(-1)" @keydown.right.prevent="navigateChatMessageImage(1)" @keyup.stop @wheel.prevent="viewerWheel" @pointerdown="startDrag" @pointermove="doDrag" @pointerup="stopDrag" @pointercancel="stopDrag" @lostpointercapture="stopDrag" @click.self="closeViewer">
       <button type="button" class="viewer-return" :aria-label="viewerLibraryOrigin ? '返回资产库' : '关闭查看器'" :title="viewerLibraryOrigin ? '返回资产库' : '关闭查看器'" @pointerdown.stop @mousedown.stop @click.stop="closeViewer({ force: true })">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
         <span>{{ viewerLibraryOrigin ? '返回资产库' : '关闭' }}</span>
@@ -4417,15 +4417,16 @@ async function applyCanvasModelChangeEvent(message, change) {
   if (!isDesktopStudio || !change?.changeId || change.projectId && change.projectId !== activeProjectId.value || !activeProjectId.value) return
   if (!['update','copy'].includes(change.mode) || !change.targetModel?.id) return
   const key=`walangx:canvas-model-change:${activeProjectId.value}`, seen=JSON.parse(localStorage.getItem(key)||'[]')
-  if (seen.includes(change.changeId) || message.canvasModelChanges?.includes(change.changeId)) return
+  if (seen.includes(change.changeId) || message.canvasModelChanges?.includes(change.changeId)) return '此变更已处理，未重复执行。'
   if (Number(change.revision)!==Number(activeProjectRevision.value)) {
-    window.$toast?.('画布版本已变化，未修改模型。请重新读取画布后再试。','info',4200);return
+    throw Error('画布版本已变化，未修改模型。请重新读取画布后再试。')
   }
   const before=captureCanvasHistoryState()
   let result
   try { result=computeCanvasModelChange({nodes:cards.value,links:canvasLinks.value,groups:canvasGroups.value,...change}) }
-  catch(error){window.$toast?.(error.message||'画布模型修改未写入','error',4200);return}
-  if (!result.changed) { if(result.duplicate) markSeen(); return }
+  catch(error){throw Error(error.message||'画布模型修改未写入')}
+  if (!result.changed) { if(result.duplicate) markSeen(); return '已有相同副本，未重复创建。' }
+  const projectId=activeProjectId.value
   cards.value=result.updatedNodes
   canvasLinks.value=result.updatedLinks
   if(result.newGroup)canvasGroups.value=[...canvasGroups.value,result.newGroup]
@@ -4434,14 +4435,15 @@ async function applyCanvasModelChangeEvent(message, change) {
   recordCanvasHistory(change.mode==='copy'?'复制工作流并切换模型':'切换工作流模型',before,after,{changeId:change.changeId})
   scheduleCanvasProjectSave()
   const saved=await flushCanvasProjectSave()
-  if(!saved){undoCanvasHistory();window.$toast?.('模型修改未保存，已恢复原工作流。','error',4200);return}
+  if(activeProjectId.value!==projectId || !saved)throw Error('未确认模型修改已保存，请先回读原项目，避免重复操作。')
   try {
     const latest=await api('GET',`/api/canvas/projects/${encodeURIComponent(activeProjectId.value)}`)
     const savedNodes=new Map((latest?.project?.document?.nodes||[]).map(node=>[node.id,node]))
     const expected=change.mode==='copy'?result.addedNodes:result.updatedNodes.filter(node=>result.updatedNodeIds.includes(node.id))
-    if(!expected.every(node=>savedNodes.get(node.id)?.modelId===node.modelId))throw Error('保存回读的模型与请求不一致')
-  } catch(error) { window.$toast?.(`模型修改保存结果未核实：${error.message||'请重新读取画布'}。未重复创建。`,'error',4800);return }
+    if(activeProjectId.value!==projectId || !expected.every(node=>savedNodes.has(node.id) && savedNodes.get(node.id).modelId===node.modelId))throw Error('保存回读的模型与请求不一致')
+  } catch(error) { throw Error(`模型修改保存结果未核实：${error.message||'请重新读取画布'}。未重复创建。`) }
   markSeen();window.$toast?.(change.mode==='copy'?'已复制工作流并切换模型，原工作流保留。':'已修改工作流模型，参考图、提示词与连线保持不变。','success',3200)
+  return `${change.mode==='copy'?'已复制工作流，':''}已核对 ${result.updatedNodeIds.length} 个提示词节点，模型为 ${change.targetModel.label || change.targetModel.id}。未提交生成。`
   function markSeen(){message.canvasModelChanges=[...new Set([...(message.canvasModelChanges||[]),change.changeId])].slice(-100);try{localStorage.setItem(key,JSON.stringify([...new Set([...seen,change.changeId])].slice(-100)))}catch{};persistChatMessages()}
 }
 
@@ -18320,8 +18322,12 @@ function agentCanvasSnapshot() {
     text:String(card.promptText || card.infoText || '').slice(0,600),
     state:card.loading ? '处理中' : card.error ? '失败' : card.url ? '有素材' : '',
   }))
-  const workflows=[...new Set(picked.map(card=>card.groupId).filter(id=>id&&cards.value.some(card=>card.groupId===id&&card.workflowKind==='image_prompt')))]
-    .map(id=>({workflowRef:id,title:canvasGroups.value.find(group=>group.id===id)?.title||'',prompts:picked.filter(card=>card.groupId===id&&card.workflowKind==='image_prompt').length}))
+  const selected=new Set(picked.map(c=>c.groupId).filter(Boolean))
+  const recent=chatMsgs.value.filter(m=>m.role==='assistant' && m.workflowProjectId===scope.projectId && m.agentImageScope?.session===customApiChatSessionId && m.agentImageScope?.account===desktopAttachmentAccount.value).map(messageWorkflowId).reverse()
+  const workflows=[...new Set([...selected,...recent])].filter(Boolean).flatMap(id=>{
+    const prompts=cards.value.filter(c=>c.groupId===id && c.workflowKind==='image_prompt').map(c=>({id:c.id,title:c.promptLabel,model:c.modelId,inputs:c.requiredImages}))
+    return prompts.length?[{workflowRef:id,selected:selected.has(id),title:canvasGroups.value.find(group=>group.id===id)?.title||'',prompts}]:[]
+  }).slice(0,12)
   return {projectId:scope.projectId,revision:Number(activeProjectRevision.value)||0,workflows,images,nodes}
 }
 
@@ -18504,8 +18510,9 @@ function installMessageWorkflow(message, input, { groupId = messageWorkflowId(me
     if (node.kind === 'image_prompt') {
       const requiredImages = node.dependsOn.filter(id => ['image_input','image_output'].includes(byId.get(id).kind)).length
       const availableModels = workflowModels(requiredImages > 0)
-      const requestedModel = node.modelRef ? String(node.modelRef).replace(/^desktop:/, '') : ''
-      const model = availableModels.find(row => row.id === requestedModel) || availableModels[0]
+      const requestedModel = node.modelRef ? String(node.modelRef) : ''
+      const model = requestedModel ? availableModels.find(row => row.id === requestedModel) : availableModels[0]
+      if(requestedModel && !model) throw Error('所选模型已失效或不兼容，未改用默认模型。')
       return { ...buildPromptCard(null, null, {
         id: base.id, absolutePos: true, cx, cy, cw: 360, ch: 300, promptLabel: node.title, promptText: node.action,
         modelId: model?.id, deferModelSelection: !model, ratio: 'auto', cnt: '1',
@@ -18639,7 +18646,6 @@ function applyLalangStreamEvent(p, message) {
     if (!Array.isArray(message.modelUsage)) message.modelUsage = []
     if (!message.modelUsage.some(row => row.requestId === p._usage.requestId)) message.modelUsage.push({ ...p._usage, receivedAt: Date.now() })
   }
-  if(p._canvasModelChange)void applyCanvasModelChangeEvent(message,p._canvasModelChange)
   if(p._delivery?.requestRef){
     const rows=Array.isArray(message.deliveryReceipts)?message.deliveryReceipts:[]
     const index=rows.findIndex(row=>row.requestRef===p._delivery.requestRef&&Number(row.revision)===Number(p._delivery.revision))
@@ -18750,7 +18756,7 @@ async function doChat(msg, options = {}) {
   }
   const desktopTurn = isDesktopStudio && !requestedActionId && !currentVideoFile && !resumedVideoAnalysis
   const scope = desktopTurn && onCanvas ? submission?.workflowSelection || agentCanvasSnapshot() : null
-  let proposal = null
+  let proposal = null, modelChange = null
   if (currentFiles.length) setExecutionStep(assistantChatMessage, 'input', 'running', `${currentFiles.length} 个附件`)
   else if (!onCanvas) setExecutionStep(assistantChatMessage, 'input', 'completed', '文字消息')
   const creation = submission?.creation || (replacedUserSource?.studioCreationMode === 'agent' ? {
@@ -18798,8 +18804,12 @@ async function doChat(msg, options = {}) {
     getUserId: () => String(user.value?.id || user.value?.userId || ''),
     isCurrent: () => !chatDisposed && activeChatRun === run && chatMsgs.value.includes(assistantChatMessage),
     onEvent(event,message) {
+      if (desktopTurn && event._canvasModelChange) {
+        if(!onCanvas || proposal || modelChange || workflowProjectId!==activeProjectId.value)throw Error('画布目标已变化，未执行换模。')
+        modelChange=event._canvasModelChange
+      }
       if (desktopTurn && event._workflow) {
-        if (!onCanvas || proposal || workflowProjectId!==activeProjectId.value) throw Error('项目或计划已变化，未创建节点。')
+        if (!onCanvas || proposal || modelChange || workflowProjectId!==activeProjectId.value) throw Error('项目或计划已变化，未创建节点。')
         // A truncated stream must not leave a half-applied graph on the canvas.
         proposal = {workflow:event._workflow, sources:event._workflowSources || []}
         setExecutionStep(message,'plan','running','正在核对节点和来源')
@@ -18952,6 +18962,7 @@ async function doChat(msg, options = {}) {
       earlier:history.slice(0,-7).filter(m=>visibleChatAccountMessage(m) && !m.accountCard && !m.balance && !m.recharge && !m.customApi)
         .slice(-16).map(m=>({role:m.role,text:displayChatContent(m.c).slice(0,500)})),
       selection:(scope?.images || []).map(image=>image.assetId), nodes:scope?.nodes || [],
+      workflows:scope?.workflows || [],canvasRevision:scope?.revision,
     } : undefined
     // 首页可选上下文窗口与自动压缩：超出预算时先丢最早的对话，再补一条说明。
     if (creation?.mode === 'agent') {
@@ -19028,6 +19039,12 @@ async function doChat(msg, options = {}) {
     if (pendingEditSelection && assistantEditSelection.value === submittedSelection) assistantEditSelection.value = null
     await run.readResponse(res, {
       validate: async message => {
+        if(modelChange){
+          run.assertActive()
+          message.c=''
+          message.c=await applyCanvasModelChangeEvent(message,modelChange) || '未执行换模，请核对当前项目。'
+          return
+        }
         if (proposal) {
           const {workflow,sources} = proposal
           message.c=''
@@ -19050,7 +19067,7 @@ async function doChat(msg, options = {}) {
           message.c=workflow.nodes.some(n=>n.pendingInput)
             ? `「${workflow.title}」已保存为待绑定草案：${receipt}。请先绑定原图，尚未提交生成。`
             : `「${workflow.title}」已保存并核对：${receipt}。尚未提交生成，请核对后决定下一步。`
-        } else if (message.agentTasks) {
+        } else if (message.agentTasks && !message.deliveryReceipts?.length) {
           message.c=auditMedia(message.customApiTasks).report
         }
         if (videoAnalysisReference && !assistantChatMessage.videoScriptResult) throw new Error('脚本生成未返回结构化结果，请重试')
@@ -20646,6 +20663,7 @@ function openChatAttachmentViewer(file) {
   viewerImg.value = url; viewerZoom.value = 100; viewerX.value = 0; viewerY.value = 0; showViewer.value = true
 }
 function resetViewerState() {
+  stopDrag()
   messageViewer.value = null
   viewerOriginal.value = ''
   viewerSvg.value = null
@@ -21034,17 +21052,36 @@ async function packDownload() {
   }
 }
 function viewerWheel(e) {
-  viewerZoom.value = Math.max(10, Math.min(200, viewerZoom.value + (e.deltaY > 0 ? -10 : 10)))
+  setViewerZoom(viewerZoom.value + (e.deltaY > 0 ? -10 : 10))
+}
+let viewerPanPointer = null
+function clampViewerPan(x, y) {
+  const rect=viewerStageRef.value?.getBoundingClientRect?.()
+  if(!rect)return{x,y}
+  const maxX=Math.max(0,(rect.width-window.innerWidth)/2),maxY=Math.max(0,(rect.height-window.innerHeight)/2)
+  return{x:Math.max(-maxX,Math.min(maxX,x)),y:Math.max(-maxY,Math.min(maxY,y))}
 }
 function startDrag(e) {
-  if (viewerZoom.value <= 100) return; isDragging.value = true
-  window._vd = {sx:e.clientX, sy:e.clientY, ox:viewerX.value, oy:viewerY.value}
+  if(viewerZoom.value<=100||viewerSelectMode.value||e.isPrimary===false||(e.pointerType==='mouse'&&e.button!==0))return
+  if(e.target?.closest?.('button,a,input,select,textarea,[role="button"],.viewer-zoom-bar,.viewer-return,.message-viewer-nav'))return
+  stopDrag()
+  viewerPanPointer=e.pointerId
+  isDragging.value=true
+  window._vd={sx:e.clientX,sy:e.clientY,ox:viewerX.value,oy:viewerY.value,pointerId:e.pointerId}
+  try{viewerOverlayRef.value?.setPointerCapture?.(e.pointerId)}catch{}
+  e.preventDefault()
 }
 function doDrag(e) {
-  if (!isDragging.value) return
-  const d = window._vd; viewerX.value = d.ox + e.clientX - d.sx; viewerY.value = d.oy + e.clientY - d.sy
+  if(!isDragging.value||viewerPanPointer!==e.pointerId)return
+  if(e.pointerType==='mouse'&&!(e.buttons&1)){stopDrag();return}
+  const d=window._vd,next=clampViewerPan(d.ox+e.clientX-d.sx,d.oy+e.clientY-d.sy)
+  viewerX.value=next.x;viewerY.value=next.y;e.preventDefault()
 }
-function stopDrag() { isDragging.value = false }
+function stopDrag(e) {
+  if(e&&viewerPanPointer!==undefined&&e.pointerId!==viewerPanPointer)return
+  const id=viewerPanPointer;viewerPanPointer=null;isDragging.value=false;window._vd=null
+  if(id!==undefined&&viewerOverlayRef.value?.hasPointerCapture?.(id)){try{viewerOverlayRef.value.releasePointerCapture(id)}catch{}}
+}
 function upscaleCard(c) {
   if (!isPlatformSignedIn.value) return
   if (!c.url) return; _4kTarget.value = c
@@ -21747,10 +21784,6 @@ function onCanvasCardImageLoad(card, event) {
   const image = event?.currentTarget
   const pixelWidth = Number(image?.naturalWidth) || 0
   const pixelHeight = Number(image?.naturalHeight) || 0
-  if(pixelWidth>0&&pixelHeight>0&&card?.url){
-    const outputId=String(card.assetId||card._assetId||extractStoredImageId(card)||'')
-    if(outputId)markDeliveryOutputDisplayed(outputId)
-  }
   if (isImageNode(card) && pixelWidth > 0 && pixelHeight > 0) {
     const naturalWidth = Math.round(pixelWidth)
     const naturalHeight = Math.round(pixelHeight)
@@ -21784,9 +21817,10 @@ function onCanvasCardImageLoad(card, event) {
     nextTick(bumpLinkGeom)
   }
 }
-function markDeliveryOutputDisplayed(outputId){
+function markDeliveryOutputDisplayed(outputId,owner){
+  if(!outputId || !owner?.deliveryReceipts?.length)return
   let changed=false
-  for(const message of chatMsgs.value){
+  for(const message of [owner]){
     if(!Array.isArray(message.deliveryReceipts))continue
     for(const receipt of message.deliveryReceipts){
       for(const output of receipt.verifiedOutputs||[]){
@@ -21794,6 +21828,7 @@ function markDeliveryOutputDisplayed(outputId){
           output.displayState='displayed';changed=true
           const outputs=receipt.verifiedOutputs||[]
           receipt.displayState=outputs.every(row=>row.displayState==='displayed')&&(receipt.missingTargets||[]).length===0?'displayed':'not_fully_displayed'
+          if(receipt.displayState==='displayed' && receipt.executionState==='completed' && outputs.length===receipt.expected)message.c=`本次已核实并展示 ${outputs.length} 项结果。`
         }
       }
     }
@@ -27230,6 +27265,8 @@ function closeCanvasToolForm() {
 
 /* ─── 图片查看器 ─── */
 .viewer-overlay{position:fixed;inset:0;z-index:10100;background:var(--wb-image-viewer-scrim);display:flex;align-items:center;justify-content:center;touch-action:none;overscroll-behavior:contain}
+.viewer-overlay.is-panning{cursor:grabbing}
+.viewer-overlay.is-panning .viewer-stage .viewer-img{cursor:grabbing}
 .viewer-return{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));left:14px;z-index:5;display:flex;align-items:center;gap:4px;min-height:32px;padding:6px 9px;border:0;border-radius:7px;background:rgba(255,255,255,.08);color:rgba(255,255,255,.85);font:inherit;font-size:12px;cursor:pointer}
 .viewer-return svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .viewer-return:hover{background:rgba(255,255,255,.15);color:#fff}
