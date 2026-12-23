@@ -20,7 +20,7 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
         </button>
         <div v-if="showModels" :id="`${id}-models`" class="image-settings-model-list" role="group" aria-label="图片模型">
-          <button v-for="model in models" :key="model.id" class="image-settings-chip" type="button" :aria-pressed="model.id === modelId" :title="model.label" @click="chooseModel(model.id)">
+          <button v-for="model in models" :key="model.id" class="image-settings-chip" type="button" :aria-pressed="isPressed('modelId',modelId,model.id)" :title="model.label" @click="chooseModel(model.id)">
             <img v-if="model.icon" :src="model.icon" alt=""/><span>{{ model.label }}</span>
           </button>
         </div>
@@ -30,14 +30,14 @@
     <section class="image-settings-group image-settings-quality" role="group" :aria-labelledby="`${id}-quality`">
       <span :id="`${id}-quality`" class="image-settings-label">质量</span>
       <div class="image-settings-choices is-six">
-        <button v-for="value in qualityChoices" :key="value" type="button" class="image-settings-chip" :aria-pressed="settings.quality === value" :disabled="!settings.qualities.includes(value)" :title="settings.qualities.includes(value) ? undefined : '当前模型不支持此质量档位'" @click="emit('change', 'quality', value)">{{ IMAGE_QUALITY_LABELS[value] || value }}</button>
+        <button v-for="value in qualityChoices" :key="value" type="button" class="image-settings-chip" :aria-pressed="isPressed('quality',settings.quality,value)" :disabled="!settings.qualities.includes(value)" :title="settings.qualities.includes(value) ? undefined : '当前模型不支持此质量档位'" @click="emit('change', 'quality', value)">{{ IMAGE_QUALITY_LABELS[value] || value }}</button>
       </div>
     </section>
 
     <section class="image-settings-group image-settings-size" role="group" :aria-labelledby="`${id}-size`">
       <div class="image-settings-line">
         <span :id="`${id}-size`" class="image-settings-label">尺寸</span>
-        <button type="button" class="image-settings-switch canvas-settings-switch" role="switch" :aria-checked="settings.align" title="将显示及输入的尺寸对齐到 16 的倍数" @click="emit('change', 'imageAlign16', !settings.align)">
+        <button type="button" class="image-settings-switch canvas-settings-switch" :class="{ 'is-mixed': mixed.includes('align') }" role="switch" :aria-checked="!mixed.includes('align') && settings.align" title="将显示及输入的尺寸对齐到 16 的倍数" @click="emit('change', 'imageAlign16', !settings.align)">
           <span>16 倍数对齐</span><i aria-hidden="true"/>
         </button>
       </div>
@@ -47,12 +47,13 @@
         <label class="image-settings-dimension"><span>H</span><input v-model="height" type="text" inputmode="numeric" maxlength="5" placeholder="自动" aria-label="高度（像素）" @focus="$event.target.select()" @keydown.enter.prevent="commitSize" /></label>
       </div>
       <p v-if="sizeError" class="image-settings-notice" role="status">{{ sizeError }}</p>
+      <p v-else-if="mixed.includes('size')" class="image-settings-notice" role="status">所选提示词的尺寸设置不同；输入新尺寸后将统一应用。</p>
     </section>
 
     <section class="image-settings-group image-settings-resolution" role="group" :aria-labelledby="`${id}-resolution`">
       <span :id="`${id}-resolution`" class="image-settings-label">分辨率</span>
       <div class="image-settings-choices is-four">
-        <button v-for="value in resolutionChoices" :key="value" type="button" class="image-settings-chip" :aria-pressed="settings.autoResolution ? value === 'auto' : value === settings.resolution" :disabled="value !== 'auto' && !settings.resolutions.includes(value)" :title="value === 'auto' ? '使用当前模型的默认分辨率' : settings.resolutions.includes(value) ? undefined : '当前模型不支持此分辨率'" @click="emit('change', 'resolution', value)">{{ value === 'auto' ? '自动' : value === '1K' ? '1k' : value }}</button>
+        <button v-for="value in resolutionChoices" :key="value" type="button" class="image-settings-chip" :aria-pressed="isPressed('resolution',settings.autoResolution ? 'auto' : settings.resolution,value)" :disabled="value !== 'auto' && !settings.resolutions.includes(value)" :title="value === 'auto' ? '使用当前模型的默认分辨率' : settings.resolutions.includes(value) ? undefined : '当前模型不支持此分辨率'" @click="emit('change', 'resolution', value)">{{ value === 'auto' ? '自动' : value === '1K' ? '1k' : value }}</button>
       </div>
     </section>
 
@@ -62,7 +63,7 @@
         <button v-if="extraRatios.length" class="image-settings-more" type="button" :aria-expanded="showExtraRatios" @click="showExtraRatios = !showExtraRatios">{{ showExtraRatios ? '收起' : '更多比例' }}</button>
       </div>
       <div class="image-settings-choices is-five">
-        <button v-for="value in visibleRatios" :key="value" type="button" class="image-settings-chip image-settings-ratio" :aria-pressed="settings.ratio === value" :disabled="!settings.ratios.includes(value)" :title="settings.ratios.includes(value) ? undefined : '当前模型不支持此宽高比'" @click="emit('change', 'ratio', value)">
+        <button v-for="value in visibleRatios" :key="value" type="button" class="image-settings-chip image-settings-ratio" :aria-pressed="isPressed('ratio',settings.ratio,value)" :disabled="!settings.ratios.includes(value)" :title="settings.ratios.includes(value) ? undefined : '当前模型不支持此宽高比'" @click="emit('change', 'ratio', value)">
           <svg v-if="value !== 'auto'" viewBox="0 0 26 26" aria-hidden="true"><rect v-bind="ratioTileRect(value)" /></svg>
           <span>{{ value === 'auto' ? '自动' : value }}</span>
         </button>
@@ -74,7 +75,7 @@
         <span class="image-settings-label">透明背景</span>
         <span :id="`${id}-transparency`">{{ !settings.canTransparent ? '当前模型未开放透明背景' : settings.nativeSvgLayering && settings.acceptSvg ? '在分层 SVG 提示词中保留透明镂空' : settings.promptTransparency ? '通过提示词请求透明 PNG，效果取决于渠道' : '开启后请求带透明通道的 PNG' }}</span>
       </div>
-      <button type="button" class="image-settings-switch canvas-settings-switch" role="switch" aria-label="透明背景" :aria-describedby="`${id}-transparency`" :aria-checked="settings.transparent" :disabled="!settings.canTransparent" :title="settings.canTransparent ? undefined : '当前模型未开放透明背景'" @click="emit('change', 'imageBackground', settings.transparent ? 'auto' : 'transparent')"><i aria-hidden="true"/></button>
+      <button type="button" class="image-settings-switch canvas-settings-switch" :class="{ 'is-mixed': mixed.includes('transparent') }" role="switch" aria-label="透明背景" :aria-describedby="`${id}-transparency`" :aria-checked="!mixed.includes('transparent') && settings.transparent" :disabled="!settings.canTransparent" :title="settings.canTransparent ? undefined : '当前模型未开放透明背景'" @click="emit('change', 'imageBackground', settings.transparent ? 'auto' : 'transparent')"><i aria-hidden="true"/></button>
     </div>
 
     <div class="image-settings-line image-settings-background">
@@ -82,13 +83,13 @@
         <span class="image-settings-label">接受 SVG</span>
         <span :id="`${id}-svg`">{{ settings.svgAllowed === false ? '偏好设置中未勾选 SVG' : settings.nativeSvgLayering ? '请求 Banana 3 分层 SVG 和合成预览' : settings.svgOnly ? '画布仅接收 SVG' : '优先请求 SVG，实际格式由渠道决定' }}</span>
       </div>
-      <button type="button" class="image-settings-switch canvas-settings-switch" role="switch" aria-label="接受 SVG" :aria-describedby="`${id}-svg`" :aria-checked="settings.acceptSvg" :disabled="settings.svgAllowed === false || settings.svgOnly" @click="emit('change', 'imageAcceptSvg', !settings.acceptSvg)"><i aria-hidden="true"/></button>
+      <button type="button" class="image-settings-switch canvas-settings-switch" :class="{ 'is-mixed': mixed.includes('acceptSvg') }" role="switch" aria-label="接受 SVG" :aria-describedby="`${id}-svg`" :aria-checked="!mixed.includes('acceptSvg') && settings.acceptSvg" :disabled="settings.svgAllowed === false || settings.svgOnly" @click="emit('change', 'imageAcceptSvg', !settings.acceptSvg)"><i aria-hidden="true"/></button>
     </div>
 
     <section class="image-settings-group image-settings-count" role="group" :aria-labelledby="`${id}-count`">
       <span :id="`${id}-count`" class="image-settings-label">生成张数</span>
       <div class="image-settings-choices is-six">
-        <button v-for="value in settings.counts" :key="value" type="button" class="image-settings-chip" :aria-pressed="settings.count === String(value)" @click="emit('change', 'cnt', value)">{{ value }} 张</button>
+        <button v-for="value in settings.counts" :key="value" type="button" class="image-settings-chip" :aria-pressed="isPressed('count',settings.count,String(value))" @click="emit('change', 'cnt', value)">{{ value }} 张</button>
       </div>
     </section>
   </section>
@@ -108,6 +109,7 @@ const props = defineProps({
   settings: { type: Object, required: true },
   models: { type: Array, required: true },
   modelId: { type: String, default: '' },
+  mixed: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['change', 'close', 'size'])
 const panel = ref(null)
@@ -116,7 +118,8 @@ const showModels = ref(false)
 const showExtraRatios = ref(false)
 const sizeError = ref('')
 const width = ref(''), height = ref('')
-const activeModelLabel = computed(() => props.models.find(model => model.id === props.modelId)?.label || '')
+const activeModelLabel = computed(() => props.mixed.includes('modelId') ? '多个模型' : props.models.find(model => model.id === props.modelId)?.label || '')
+const isPressed = (field,value,expected) => !props.mixed.includes(field) && value === expected
 const qualityChoices = computed(() => [...new Set([...QUALITY_KEY_ORDER, ...props.settings.qualities])])
 const resolutionChoices = ['1K', '2K', '4K', 'auto']
 const extraRatios = computed(() => props.settings.ratios.filter(value => /^\d{1,2}:\d{1,2}$/.test(value) && !IMAGE_PANEL_RATIOS.includes(value)))
@@ -265,4 +268,6 @@ useCanvasAnchoredPanel(panel, () => props.anchor, () => props.viewport)
   .image-settings-ratio { height: 60px; border-radius: 16px; }
   .image-settings-dimension { gap: 8px; }
 }
+.image-settings-switch.is-mixed{opacity:.72}
+.image-settings-switch.is-mixed i{background:repeating-linear-gradient(135deg,var(--canvas-settings-label) 0 2px,transparent 2px 4px)}
 </style>

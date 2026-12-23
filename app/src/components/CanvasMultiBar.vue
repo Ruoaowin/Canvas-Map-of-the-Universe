@@ -12,6 +12,7 @@
     <span class="node-bar-caption" :title="summary">{{ summary }}</span>
     <CanvasNodeAction icon="layout" label="整理排版" detail="将所选节点整理为整齐网格" @click.stop="emit('arrange')" />
     <CanvasNodeAction v-if="promptCount > 0" icon="sparkles" label="批量生成" tone="primary" :detail="`${promptCount} 张提示词卡`" @click.stop="emit('generate')" />
+    <CanvasNodeAction v-if="imagePromptCount > 0" icon="sliders" label="参数" :detail="`统一配置 ${imagePromptCount} 张图片提示词`" @click.stop="emit('params', $event.currentTarget)" />
     <CanvasNodeAction v-if="imageCount >= 1" icon="wand" :label="describeBusy ? '描述中…' : `AI 描述 ${imageCount} 张`" :detail="describeBilling" :disabled="describeBusy || !describeReady" @click.stop="emit('describe')" />
     <CanvasNodeAction v-if="imageCount >= 1" icon="sliders" label="批量工具" @click.stop="emit('batch-tools')" />
     <CanvasNodeAction v-if="imageCount >= 2" icon="edit" label="融合编辑" detail="在首张图片中编辑所选参考" @click.stop="emit('fuse')" />
@@ -38,13 +39,14 @@ const props = defineProps({
   pickedCount: { type: Number, default: 0 },
   groupTitle: { type: String, default: '' },
   promptCount: { type: Number, default: 0 },
+  imagePromptCount: { type: Number, default: 0 },
   infoCount: { type: Number, default: 0 },
   imageCount: { type: Number, default: 0 },
   describeBusy: { type: Boolean, default: false },
   describeReady: { type: Boolean, default: false },
   describeBilling: { type: String, default: '' },
 })
-const emit = defineEmits(['arrange', 'generate', 'describe', 'batch-tools', 'fuse', 'merge', 'group', 'run', 'export-workflow', 'ungroup', 'frame', 'download', 'remove'])
+const emit = defineEmits(['arrange', 'generate', 'params', 'describe', 'batch-tools', 'fuse', 'merge', 'group', 'run', 'export-workflow', 'ungroup', 'frame', 'download', 'remove'])
 const summary = computed(() => [
   `已选 ${props.pickedCount}`, props.groupTitle,
   props.promptCount ? `提示词 ${props.promptCount}` : '', props.infoCount ? `信息 ${props.infoCount}` : '',

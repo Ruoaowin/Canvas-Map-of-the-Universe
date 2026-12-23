@@ -1383,6 +1383,7 @@
                 :picked-count="canvasPickIds.length"
                 :group-title="selectedCanvasGroup?.title || ''"
                 :prompt-count="pickedPromptCount"
+                :image-prompt-count="pickedImagePromptCards.length"
                 :info-count="pickedInfoCount"
                 :image-count="pickedImageCount"
                 :describe-busy="mediaDescriptionBusy"
@@ -1390,6 +1391,7 @@
                 :describe-billing="billingCompact(mediaDescriptionBillingPreview)"
                 @arrange="arrangePickedCards"
                 @generate="generateFromPickedPromptCards"
+                @params="openMultiPromptParams"
                 @describe="describePickedImages"
                 @batch-tools="openBatchToolsMenu"
                 @fuse="openCanvasSelectionAiEdit"
@@ -1403,6 +1405,21 @@
                 @remove="removePickedCards"
               />
             </div>
+            <Teleport to="body">
+              <CanvasImageSettings
+                v-if="multiPromptImageSettings && multiParamsAnchor && showCanvasMultiBar"
+                id="multi-prompt-image-params"
+                :anchor="multiParamsAnchor"
+                :viewport="canvasViewport"
+                :settings="multiPromptImageSettings.settings"
+                :models="multiPromptImageSettings.models"
+                :model-id="multiPromptImageSettings.modelId"
+                :mixed="multiPromptImageSettings.mixed"
+                @change="applyMultiPromptImageSetting"
+                @size="applyMultiPromptImageDimensions"
+                @close="closeMultiPromptParams"
+              />
+            </Teleport>
             <div
               v-if="toolsMenuOpen"
               class="canvas-tool-panel"
@@ -6679,6 +6696,7 @@ function pickedPromptCards() {
     .filter((c) => c && isPromptCard(c))
 }
 const pickedPromptCount = computed(() => pickedPromptCards().length)
+const pickedImagePromptCards = computed(() => pickedPromptCards().filter(card => !isVideoPromptCard(card)))
 const pickedInfoCount = computed(() => (canvasPickIds.value || []).filter((id) => isInfoCard(findCardById(id))).length)
 
 function reconcileCanvasHierarchy() {
@@ -10487,6 +10505,7 @@ function promptResolutionOptions(card) {
   return videoResolutionOptionsForModel(promptVideoModel(card)).map((value) => ({ value, label: value }))
 }
 const promptParamsAnchor = shallowRef(null)
+const multiParamsAnchor = shallowRef(null)
 const promptParamsOpen = computed(() => !!(activeCard.value && !showCanvasMultiBar.value
   && promptParamsAnchor.value && promptDdKey.value === ddKey(activeCard.value.id, 'params')))
 function ddKey(cardId, field) {
@@ -10583,6 +10602,45 @@ function applyPromptImageDimensions(c, preset) {
   if (promptImageRatio(c) !== preset.ratio) setPromptImageSetting(c, 'ratio', preset.ratio)
   setPromptImageSetting(c, 'resolution', preset.resolution)
 }
+const multiPromptImageSettings = computed(() => {
+  const rows = pickedImagePromptCards.value.map(card => ({ card, settings: promptImageSettings(card) }))
+  if (!rows.length) return null
+  const first = rows[0].settings, mixed = []
+  const differs = (field, pick) => { if (new Set(rows.map(row => JSON.stringify(pick(row)))).size > 1) mixed.push(field) }
+  const intersect = key => first[key].filter(value => rows.every(row => row.settings[key].includes(value)))
+  differs('modelId', row => promptCardModelId(row.card))
+  differs('quality', row => row.settings.quality)
+  differs('resolution', row => row.settings.autoResolution ? 'auto' : row.settings.resolution)
+  differs('ratio', row => row.settings.ratio)
+  differs('align', row => row.settings.align)
+  differs('size', row => row.settings.size)
+  differs('transparent', row => row.settings.transparent)
+  differs('acceptSvg', row => row.settings.acceptSvg)
+  differs('count', row => row.settings.count)
+  const modelIds = rows.map(row => promptCardModelId(row.card))
+  const modelChoices = [...new Map(rows.flatMap(row => promptCardModels(row.card)).map(model => [model.id, {
+    id:model.id, label:resolveCatalogModelLabel(model.id, models.value), icon:modelIconPath(model.id, model),
+  }])).values()]
+  return {
+    mixed, models:modelChoices, modelId:mixed.includes('modelId') ? '' : (modelIds[0] || ''),
+    settings:{ ...first, ratios:intersect('ratios'), resolutions:intersect('resolutions'), qualities:intersect('qualities'),
+      canTransparent:rows.every(row => row.settings.canTransparent), promptTransparency:rows.every(row => row.settings.promptTransparency),
+      nativeSvgLayering:rows.every(row => row.settings.nativeSvgLayering), fixed:rows.every(row => row.settings.fixed) },
+  }
+})
+function openMultiPromptParams(anchor) {
+  if (!pickedImagePromptCards.value.length) return
+  closePromptDd()
+  multiParamsAnchor.value = anchor
+}
+function closeMultiPromptParams() { multiParamsAnchor.value = null }
+function applyMultiPromptImageSetting(field, value) {
+  for (const card of pickedImagePromptCards.value) setPromptImageSetting(card, field, value)
+}
+function applyMultiPromptImageDimensions(preset) {
+  for (const card of pickedImagePromptCards.value) applyPromptImageDimensions(card, preset)
+}
+watch(() => (canvasPickIds.value || []).join('|'), () => closeMultiPromptParams())
 function promptCardParamsSummary(c) {
   const id = promptCardModelId(c)
   const items = id ? [shortModelLabel(resolveCatalogModelLabel(id, models.value))] : []
