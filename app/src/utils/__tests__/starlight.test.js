@@ -1,6 +1,19 @@
 import {it,expect,vi} from 'vitest'
 import {cues,synthesize,soundGate,taskCue,canvasCue} from '../starlight.js'
-import {installFeedback,feedback,setSound,previewSound,feedbackGain} from '../feedbackSound.js'
+import {installFeedback,feedback,setSound,previewSound,feedbackGain,soundGroups,toggleCues,cueEnabled,cueActive,resetSound} from '../feedbackSound.js'
+
+it('音效管理包含启动音及所有动作，独立开关不随全局模式丢失',()=>{
+  const ids=soundGroups.flatMap(([,items])=>Object.keys(items))
+  expect(ids.sort()).toEqual(['launch',...Object.keys(cues)].sort())
+  toggleCues(['launch','tap','complete'],false)
+  expect(ids.filter(cueActive)).toHaveLength(18)
+  setSound({importantOnly:true})
+  expect(ids.filter(cueActive)).toEqual(['error','reply','success','warning'])
+  setSound({enabled:false});expect(ids.filter(cueActive)).toHaveLength(0)
+  setSound({enabled:true,importantOnly:false});expect(cueEnabled('complete')).toBe(false)
+  toggleCues(ids,false);expect(ids.filter(cueActive)).toHaveLength(0)
+  resetSound();expect(ids.filter(cueActive)).toHaveLength(21)
+})
 
 it('零档静音，首档等效旧版25%，默认及最大增益保持不变',()=>{
   expect(feedbackGain(0)).toBe(0)
