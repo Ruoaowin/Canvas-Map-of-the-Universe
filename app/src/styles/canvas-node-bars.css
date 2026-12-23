@@ -225,6 +225,27 @@
 :where(.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card) :is(.canvas-node-bar--embedded) {
   zoom: max(1, calc(var(--canvas-control-minimum) / var(--canvas-scale, 1)));
 }
+/* Upload-inline belongs to the media card itself, not to the screen-space
+   toolbar layer. It must shrink with its node and stay inside the card. */
+.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card .canvas-node-bar--embedded[data-node-bar="upload-inline"] {
+  zoom: 1 !important;
+  inline-size: auto;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card [data-node-bar="upload-inline"] .canvas-node-action-box {
+  max-inline-size: 100%;
+}
+.infinite-cv[data-control-scale-custom] .canvas-world .canvas-card [data-node-bar="upload-inline"] .canvas-node-action.node-action--label {
+  max-inline-size: 100%;
+  block-size: auto;
+  min-block-size: 30px;
+  padding-inline: 10px;
+  white-space: normal;
+  line-height: 1.25;
+}
 /* Keep the generation strip inside its prompt card. It must never grow past
    the card and cover neighbouring nodes; the model label shrinks first. */
 .infinite-cv[data-control-scale-custom] .prompt-card-body > .workflow-prompt-actions {
