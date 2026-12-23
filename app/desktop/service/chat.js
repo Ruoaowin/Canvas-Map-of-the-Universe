@@ -6,6 +6,7 @@ import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.j
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verifyTurnOriginal } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
 import { createTurnAssetResolver } from './turn-asset-resolver.js';
+import { buildDeliveryReceipt, renderDeliveryReceipt } from './delivery-receipt.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
 
 // Only display text and cost metadata are forwarded. The platform cannot supply local execution receipts.
@@ -127,7 +128,17 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       if (result.clarification) emit({_agentClarification:result.clarification});
       if (result.batch) emit({_agentBatch:result.batch});
       if (result.workflow) emit({_workflow:result.workflow,_workflowSources:result.sources});
+      if (result.canvasModelChange) emit({_canvasModelChange:result.canvasModelChange});
       for (const card of result.tasks) emit({_customApiTask:card});
+      if(result.tasks?.length&&body.deliveryContext){
+        const receipt=buildDeliveryReceipt({requestRef:body.deliveryContext.requestRef,revision:body.deliveryContext.revision,tasks:result.tasks,targets:result.tasks.filter(task=>task.delivery?.requestRef===body.deliveryContext.requestRef).map(task=>({id:task.delivery.targetRef,expected:Number(task.parameters?.count)||1})),available:output=>{const id=output.assetId||output.id;return Boolean(assets.get(id));}});
+        emit({_delivery:receipt});
+      }
+      if(result.batch?.items?.length&&body.deliveryContext){
+        const linkedTasks=result.batch.items.map(item=>tasks.get(item.taskId)).filter(Boolean);
+        const receipt=buildDeliveryReceipt({requestRef:body.deliveryContext.requestRef,revision:body.deliveryContext.revision,tasks:linkedTasks,targets:linkedTasks.filter(task=>task.delivery?.requestRef===body.deliveryContext.requestRef).map(task=>({id:task.delivery.targetRef,expected:Number(task.parameters?.count)||1})),available:output=>Boolean(assets.get(output.assetId||output.id))});
+        emit({_delivery:receipt});
+      }
       const finalText=result.content || '';
       // runAgent joins each successful reading round's prose with one newline.
       // Failed proposals have no such prefix in the result.
@@ -378,6 +389,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         if (pending.items?.some(item=>item.bindings?.some(b=>!book.canAccess(b.assetId)))) return null;
         return pending;
       } : null;
+      body.deliveryContext={requestRef:requestId,revision:Math.max(1,Number(body.goalRevision)||1)};
       const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');

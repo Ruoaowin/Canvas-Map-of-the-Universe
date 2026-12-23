@@ -28,7 +28,9 @@ export function normalizeTaskWorkflow(input) {
     const sourceIndex = entry.sourceIndex
     if (sourceIndex !== undefined && (kind !== 'image_input' || !Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= 8)) return null
     if (entry.pendingInput === true && (kind !== 'image_input' || sourceIndex !== undefined)) return null
+    const modelRef = kind === 'image_prompt' && typeof entry.modelRef === 'string' && entry.modelRef.trim() ? entry.modelRef.trim().slice(0, 160) : undefined
     nodes.push({ id, kind, title, goal, action, output, dependsOn: deps.slice(), level,
+      ...(modelRef ? {modelRef} : {}),
       ...(sourceIndex !== undefined ? {sourceIndex} : {}), ...(entry.pendingInput===true ? {pendingInput:true} : {}) })
   }
   for (const node of nodes) {

@@ -142,6 +142,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
       const resolve = input => input?.dependencyPlanId ? { dependencyTaskId:taskByPlanId.get(input.dependencyPlanId) } : input;
       for (const field of ['referenceImages','imageUrls']) if (Array.isArray(draft.body[field])) draft.body[field] = draft.body[field].map(resolve);
       draft.body.title = row.title;
+      if(plan.deliveryContext?.requestRef)draft.body.delivery={...plan.deliveryContext,targetRef:row.targetKey||row.planId};
       return draft;
     });
     const proofs = items.map(item => ({ batchProposalId, targetId:item.targetId, taskId:item.taskId, account:turn.scope.account }));

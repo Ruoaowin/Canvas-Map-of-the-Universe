@@ -20,7 +20,7 @@ function imageGraph(plan) {
   const used = new Set(), unique = new Set(), tasks = []
   for (const [i, item] of plan.items.entries()) {
     const parents = item?.dependsOn ?? [], refs = item?.sources ?? []
-    const title = str(item?.title), target = str(item?.target), prompt = str(item?.prompt)
+    const title = str(item?.title), target = str(item?.target), prompt = str(item?.prompt), modelRef = str(item?.modelRef)
     check(Array.isArray(parents) && new Set(parents).size === parents.length && parents.every(n => Number.isInteger(n) && n >= 1 && n <= i), '前置结果必须指向此前的任务且不能重复')
     check(Array.isArray(refs) && new Set(refs).size === refs.length && refs.length + parents.length <= 6, '参考图编号重复或输入过多')
     check(title && prompt && target.length + prompt.length < 640, '每个出图项需要标题和完整提示词，目标与提示词合计少于 640 字')
@@ -31,7 +31,7 @@ function imageGraph(plan) {
     refs.forEach(n => used.add(n))
     const id = `task${i+1}`, label = `${i+1} · ${title}`
     if (pending) tasks.push({id:`slot${i+1}`,kind:'image_input',title:'原图待绑定',goal:title,action:'绑定原图后才能生成',output:'待绑定图片',dependsOn:[],pendingInput:true})
-    tasks.push({ id, kind:'image_prompt', title:label, goal:title, action:[target,prompt].filter(Boolean).join('\n'), output:title,
+    tasks.push({ id, kind:'image_prompt', title:label, goal:title, action:[target,prompt].filter(Boolean).join('\n'), output:title, ...(modelRef ? {modelRef} : {}),
       dependsOn:[...refs.map(n=>`ref${n}`), ...parents.map(n=>`result${n}`), ...(pending?[`slot${i+1}`]:[])] },
       { id:`result${i+1}`, kind:'image_output', title:label, goal:title, action:'接收对应结果', output:title, dependsOn:[id] })
   }

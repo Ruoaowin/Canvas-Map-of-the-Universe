@@ -1,10 +1,15 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
 import { taskExecutionRows } from '../../utils/chat-workflow.js'
+import { isEnglishOnlySummary, normalizeExecutionSummary } from '../../utils/execution-summary.js'
 import { replyToolsDefaultCollapsed, setReplyToolsDefaultCollapsed, shouldShowReplyTools } from '../../utils/reply-tool-disclosure.js'
 const props = defineProps({ message: { type: Object, required: true }, streaming: Boolean, canLocate: Boolean })
 defineEmits(['locate'])
-const steps = computed(() => taskExecutionRows(props.message, props.streaming))
+const steps = computed(() => taskExecutionRows(props.message, props.streaming).map(step => {
+  if (step.id !== 'thinking') return step
+  const detail = normalizeExecutionSummary(step.detail), folded = isEnglishOnlySummary(detail)
+  return { ...step, detail, folded, ...(folded ? { title: '模型英文摘要（原文）', sourceLabel: '' } : {}) }
+}))
 const toolCount = computed(() => steps.value.filter(step => step.id !== 'thinking').length)
 const active = computed(() => props.streaming || steps.value.some(step => ['running', 'queued', 'confirmation_required'].includes(step.status)))
 const manualOpen = ref(null)
@@ -19,7 +24,7 @@ watch(open, shown => {
   if (!shown && panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
 }, { flush: 'pre' })
 function summaryOpen(step) {
-  return step.id === 'thinking' ? (manualSummaryOpen.value ?? step.status === 'running') : undefined
+  return step.id === 'thinking' ? (manualSummaryOpen.value ?? (step.folded ? false : step.status === 'running')) : undefined
 }
 function toggleStep(event, step) {
   if (step.id === 'thinking') {

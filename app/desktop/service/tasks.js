@@ -123,7 +123,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return row;
   };
   const update = (task, fields) => store.write('task', task.id, { ...task, ...fields, updatedAt: Date.now() });
-  const view = task => ({ id: task.id, taskId: task.id, ownerUserId: 'desktop', kind: task.kind, feature: task.feature, status: task.status, prompt: task.prompt, parameters: task.parameters, source: task.selection.source, model: task.selection.model?.label || task.selection.modelId, modelId: task.selection.modelId, progress: task.progress || 0, outputs: task.outputs || [], error: task.error, pollError: task.pollError, submission: task.submission || null });
+  const view = task => ({ id: task.id, taskId: task.id, ownerUserId: 'desktop', kind: task.kind, feature: task.feature, status: task.status, prompt: task.prompt, parameters: task.parameters, source: task.selection.source, model: task.selection.model?.label || task.selection.modelId, modelId: task.selection.modelId, progress: task.progress || 0, outputs: task.outputs || [], error: task.error, pollError: task.pollError, submission: task.submission || null, ...(task.delivery ? {delivery:task.delivery} : {}) });
   async function account() {
     const status = await platform?.status?.();
     return status?.connected ? status.account?.id || '' : '';
@@ -160,7 +160,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const platformAccount = route.source === 'platform' ? route.accountId || await account() : '';
     if (route.source === 'platform' && !platformAccount) throw desktopError('请先连接平台账号', 'PLATFORM_LOGIN_REQUIRED', 401);
     const title = typeof body.title==='string' && body.title.trim() ? body.title.trim().slice(0,120) : '';
-    const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), ...(title?{title}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), revision:0, modelSelection:null, parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
+    const task = { ...operation, id, ...(typeof body.chatSession==='string'?{chatSession:body.chatSession}:{}), ...(body.delivery&&typeof body.delivery.requestRef==='string'?{delivery:{requestRef:body.delivery.requestRef.slice(0,160),revision:Math.max(1,Number(body.delivery.revision)||1),targetRef:String(body.delivery.targetRef||id).slice(0,160)}}:{}), ...(title?{title}:{}), kind: kind === 'edit' ? 'image' : kind, entry: kind, prompt: promptText(body.prompt), selection: route, platformAccount, status: 'confirmation_required', createdAt: Date.now(), revision:0, modelSelection:null, parameters: parametersFor({ kind, selection: route }, body), original: route.source === 'platform' ? body : undefined };
     if (canvas && task.kind === 'image') task.canvasResult = true;
     if (useAgentOriginals) task.useAgentOriginals = true;
     return task;

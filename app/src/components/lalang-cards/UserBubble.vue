@@ -15,7 +15,7 @@
       <button v-if="canOrganize" type="button" aria-label="编排到画布" title="编排到画布" @click="$emit('organize')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4m-6 4v-4h12v4"/></svg>
       </button>
-      <button v-if="text" type="button" aria-label="编辑消息" title="编辑" @click="$emit('edit')">
+      <button v-if="text" type="button" aria-label="重新编辑消息" title="重新编辑（发送后替换原消息及其后续回复）" @click="$emit('edit')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z" /></svg>
       </button>
       <button type="button" class="lc-user-delete" aria-label="删除消息" title="删除这条消息及其回复" @click="$emit('delete')">

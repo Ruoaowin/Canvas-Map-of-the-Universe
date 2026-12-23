@@ -2998,6 +2998,7 @@ import LalangAssistantMessage from './lalang-cards/AssistantMessage.vue'
 import ExecutionSteps from './lalang-cards/ExecutionSteps.vue'
 import { setExecutionStep, settleExecutionSteps, auditCanvas, auditMedia } from '../utils/chat-workflow.js'
 import { readyWorkflowStage } from '../../shared/workflow-planner.js'
+import { computeCanvasModelChange } from '../../shared/canvas-model-change.js'
 import { normalizeTaskWorkflow, ecommerceTaskWorkflow, patternTaskWorkflow, workflowLink } from '../../shared/task-workflow.js'
 import LalangComposerActions from './lalang-cards/ComposerActions.vue'
 import LalangViewerChrome from './lalang-cards/ViewerChrome.vue'
@@ -4411,6 +4412,37 @@ function recordCanvasHistory(label, before, after, meta = {}) {
   if (!command || !canvasHistory.push(command)) return false
   syncCanvasHistoryState()
   return true
+}
+async function applyCanvasModelChangeEvent(message, change) {
+  if (!isDesktopStudio || !change?.changeId || change.projectId && change.projectId !== activeProjectId.value || !activeProjectId.value) return
+  if (!['update','copy'].includes(change.mode) || !change.targetModel?.id) return
+  const key=`walangx:canvas-model-change:${activeProjectId.value}`, seen=JSON.parse(localStorage.getItem(key)||'[]')
+  if (seen.includes(change.changeId) || message.canvasModelChanges?.includes(change.changeId)) return
+  if (Number(change.revision)!==Number(activeProjectRevision.value)) {
+    window.$toast?.('画布版本已变化，未修改模型。请重新读取画布后再试。','info',4200);return
+  }
+  const before=captureCanvasHistoryState()
+  let result
+  try { result=computeCanvasModelChange({nodes:cards.value,links:canvasLinks.value,groups:canvasGroups.value,...change}) }
+  catch(error){window.$toast?.(error.message||'画布模型修改未写入','error',4200);return}
+  if (!result.changed) { if(result.duplicate) markSeen(); return }
+  cards.value=result.updatedNodes
+  canvasLinks.value=result.updatedLinks
+  if(result.newGroup)canvasGroups.value=[...canvasGroups.value,result.newGroup]
+  reconcileCanvasHierarchy();ensureAllCardPositions();bumpLinkGeom()
+  const after=captureCanvasHistoryState()
+  recordCanvasHistory(change.mode==='copy'?'复制工作流并切换模型':'切换工作流模型',before,after,{changeId:change.changeId})
+  scheduleCanvasProjectSave()
+  const saved=await flushCanvasProjectSave()
+  if(!saved){undoCanvasHistory();window.$toast?.('模型修改未保存，已恢复原工作流。','error',4200);return}
+  try {
+    const latest=await api('GET',`/api/canvas/projects/${encodeURIComponent(activeProjectId.value)}`)
+    const savedNodes=new Map((latest?.project?.document?.nodes||[]).map(node=>[node.id,node]))
+    const expected=change.mode==='copy'?result.addedNodes:result.updatedNodes.filter(node=>result.updatedNodeIds.includes(node.id))
+    if(!expected.every(node=>savedNodes.get(node.id)?.modelId===node.modelId))throw Error('保存回读的模型与请求不一致')
+  } catch(error) { window.$toast?.(`模型修改保存结果未核实：${error.message||'请重新读取画布'}。未重复创建。`,'error',4800);return }
+  markSeen();window.$toast?.(change.mode==='copy'?'已复制工作流并切换模型，原工作流保留。':'已修改工作流模型，参考图、提示词与连线保持不变。','success',3200)
+  function markSeen(){message.canvasModelChanges=[...new Set([...(message.canvasModelChanges||[]),change.changeId])].slice(-100);try{localStorage.setItem(key,JSON.stringify([...new Set([...seen,change.changeId])].slice(-100)))}catch{};persistChatMessages()}
 }
 
 function undoCanvasHistory() {
@@ -13503,6 +13535,7 @@ const chatBusy = ref(false)
 const activeChatMessageId = ref('')
 const queuedChatSubmissions = ref([])
 const chatCopiedId = ref('')
+const editingUserMessageId = ref('')
 const chatThreadRef = ref(null)
 const chatMsgRef = ref(null)
 let activeChatRun = null
@@ -14440,6 +14473,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
     if (issue) throw new Error(issue)
     const submission = {
       text, accountOperationText: text,
+      replaceUserMessageId: editingUserMessageId.value,
       files: files.map(file => {
         const fromLibrary = Boolean(file?.fromAssetLibrary || (!file?.file && file?.assetId && file?.url))
         if (fromLibrary) {
@@ -14565,6 +14599,7 @@ async function submitAssistantComposer() {
   }
   const submission = {
     id: createChatRequestId(),
+    replaceUserMessageId: editingUserMessageId.value,
     text: assistantComposerText.value.trim() || (attachFiles.value.some(item => isChatVideoAttachment(item) || isVideoFile(item.file)) ? '请分析这段视频并输出逐镜脚本' : '请分析这些附件'),
     accountOperationText: assistantComposerText.value.trim(),
     files: attachFiles.value.slice(),
@@ -14675,6 +14710,7 @@ function deleteLalangUserMessage(message) {
 }
 function editLalangUserMessage(message) {
   if (message?.role !== 'user' || !chatMsgs.value.includes(message)) return
+  editingUserMessageId.value = message.id
   if (chatBusy.value || queuedChatSubmissions.value.length) {
     window.$toast?.('当前对话正在处理，请稍后再编辑。','info',3000)
     return
@@ -14697,6 +14733,7 @@ function editLalangUserMessage(message) {
   if (restored.length!==files.length) window.$toast?.('部分附件已失效，请重新添加后再发送。','info',4000)
   if (cached?.text && cached.files?.some(f=>f.file && !isChatImageAttachment(f) && !isChatVideoAttachment(f))) chatTxt.value=cached.text
   nextTick(() => assistantMentionComposerRef.value?.focus?.())
+  window.$toast?.('正在重新编辑原消息；发送后将替换原文，并移除原回复及其后续上下文。','info',3600)
 }
 const pricingFeatureFallback = [
   { feature: 'txt2img', label: 'GPT-Image2 文生图', unit: '每张', free: 15, silver: 12, gold: 9, diamond: 6 },
@@ -18283,7 +18320,9 @@ function agentCanvasSnapshot() {
     text:String(card.promptText || card.infoText || '').slice(0,600),
     state:card.loading ? '处理中' : card.error ? '失败' : card.url ? '有素材' : '',
   }))
-  return {projectId:scope.projectId,images,nodes}
+  const workflows=[...new Set(picked.map(card=>card.groupId).filter(id=>id&&cards.value.some(card=>card.groupId===id&&card.workflowKind==='image_prompt')))]
+    .map(id=>({workflowRef:id,title:canvasGroups.value.find(group=>group.id===id)?.title||'',prompts:picked.filter(card=>card.groupId===id&&card.workflowKind==='image_prompt').length}))
+  return {projectId:scope.projectId,revision:Number(activeProjectRevision.value)||0,workflows,images,nodes}
 }
 
 function selectedWorkflowImages() {
@@ -18464,7 +18503,9 @@ function installMessageWorkflow(message, input, { groupId = messageWorkflowId(me
     }
     if (node.kind === 'image_prompt') {
       const requiredImages = node.dependsOn.filter(id => ['image_input','image_output'].includes(byId.get(id).kind)).length
-      const model = workflowModels(requiredImages > 0)[0]
+      const availableModels = workflowModels(requiredImages > 0)
+      const requestedModel = node.modelRef ? String(node.modelRef).replace(/^desktop:/, '') : ''
+      const model = availableModels.find(row => row.id === requestedModel) || availableModels[0]
       return { ...buildPromptCard(null, null, {
         id: base.id, absolutePos: true, cx, cy, cw: 360, ch: 300, promptLabel: node.title, promptText: node.action,
         modelId: model?.id, deferModelSelection: !model, ratio: 'auto', cnt: '1',
@@ -18598,6 +18639,13 @@ function applyLalangStreamEvent(p, message) {
     if (!Array.isArray(message.modelUsage)) message.modelUsage = []
     if (!message.modelUsage.some(row => row.requestId === p._usage.requestId)) message.modelUsage.push({ ...p._usage, receivedAt: Date.now() })
   }
+  if(p._canvasModelChange)void applyCanvasModelChangeEvent(message,p._canvasModelChange)
+  if(p._delivery?.requestRef){
+    const rows=Array.isArray(message.deliveryReceipts)?message.deliveryReceipts:[]
+    const index=rows.findIndex(row=>row.requestRef===p._delivery.requestRef&&Number(row.revision)===Number(p._delivery.revision))
+    if(index>=0)rows[index]={...p._delivery};else rows.push({...p._delivery})
+    message.deliveryReceipts=rows.slice(-12);persistChatMessages()
+  }
   if (p._toolTrace?.callId && p._toolTrace.name) {
     if (!Array.isArray(message.toolTrace)) message.toolTrace = []
     if (!message.toolTrace.some(row => row.callId === p._toolTrace.callId)) message.toolTrace.push({ ...p._toolTrace })
@@ -18662,6 +18710,19 @@ async function doChat(msg, options = {}) {
     return showAccountCard(accountKind)
   }
   if (!text || chatBusy.value) return
+  let replacedUserSource = null
+  if (options.replaceUserMessageId) {
+    const source=chatMsgs.value.find(message=>message.id===options.replaceUserMessageId&&message.role==='user')
+    if(source){
+      replacedUserSource=source
+      const removed=new Set([source.id])
+      let grew=true
+      while(grew){grew=false;for(const message of chatMsgs.value)if(!removed.has(message.id)&&removed.has(message.parentMessageId)){removed.add(message.id);grew=true}}
+      chatMsgs.value=chatMsgs.value.filter(message=>!removed.has(message.id))
+      chatSummary.value=''
+    }
+    editingUserMessageId.value=''
+  }
   if (!msg && assistantMissingPresetSlots.value.length) {
     warnMsg.value = `请先补齐：${assistantMissingPresetSlots.value.map(item => `${item.label}${item.role ? `（${item.role}）` : ''}`).join('、')}`
     return
@@ -18692,7 +18753,9 @@ async function doChat(msg, options = {}) {
   let proposal = null
   if (currentFiles.length) setExecutionStep(assistantChatMessage, 'input', 'running', `${currentFiles.length} 个附件`)
   else if (!onCanvas) setExecutionStep(assistantChatMessage, 'input', 'completed', '文字消息')
-  const creation = submission?.creation || (options.retryUserMessage?.studioCreationMode === 'agent' ? {
+  const creation = submission?.creation || (replacedUserSource?.studioCreationMode === 'agent' ? {
+    mode:'agent',modelId:replacedUserSource.studioCreationModelId,useHistory:replacedUserSource.studioCreationUseHistory,contextWindow:replacedUserSource.studioCreationContextWindow,autoCompact:replacedUserSource.studioCreationAutoCompact,compactThreshold:replacedUserSource.studioCreationCompactThreshold,threadId:replacedUserSource.studioCreationThreadId || studioCreationThreadId.value,
+  } : null) || (options.retryUserMessage?.studioCreationMode === 'agent' ? {
     mode: 'agent', modelId: userChatMessage.studioCreationModelId, useHistory: userChatMessage.studioCreationUseHistory,
     contextWindow: userChatMessage.studioCreationContextWindow, autoCompact: userChatMessage.studioCreationAutoCompact,
     compactThreshold: userChatMessage.studioCreationCompactThreshold,
@@ -21684,6 +21747,10 @@ function onCanvasCardImageLoad(card, event) {
   const image = event?.currentTarget
   const pixelWidth = Number(image?.naturalWidth) || 0
   const pixelHeight = Number(image?.naturalHeight) || 0
+  if(pixelWidth>0&&pixelHeight>0&&card?.url){
+    const outputId=String(card.assetId||card._assetId||extractStoredImageId(card)||'')
+    if(outputId)markDeliveryOutputDisplayed(outputId)
+  }
   if (isImageNode(card) && pixelWidth > 0 && pixelHeight > 0) {
     const naturalWidth = Math.round(pixelWidth)
     const naturalHeight = Math.round(pixelHeight)
@@ -21716,6 +21783,22 @@ function onCanvasCardImageLoad(card, event) {
     scheduleToolbarSync()
     nextTick(bumpLinkGeom)
   }
+}
+function markDeliveryOutputDisplayed(outputId){
+  let changed=false
+  for(const message of chatMsgs.value){
+    if(!Array.isArray(message.deliveryReceipts))continue
+    for(const receipt of message.deliveryReceipts){
+      for(const output of receipt.verifiedOutputs||[]){
+        if(output.displayState!=='displayed'&&(output.assetId===outputId||output.id===outputId)){
+          output.displayState='displayed';changed=true
+          const outputs=receipt.verifiedOutputs||[]
+          receipt.displayState=outputs.every(row=>row.displayState==='displayed')&&(receipt.missingTargets||[]).length===0?'displayed':'not_fully_displayed'
+        }
+      }
+    }
+  }
+  if(changed)persistChatMessages()
 }
 
 function canvasCardAssetProxyUrls(card) {

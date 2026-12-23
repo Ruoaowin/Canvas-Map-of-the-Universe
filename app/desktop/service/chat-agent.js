@@ -258,6 +258,7 @@ const resolveAssets = tool('resolve_assets','把历史任务输入或素材库�
 const readImages = tool('read_images','按来源编号 sources 或查询所得的 refId / inputRef 列表 refs（二选一）请求视觉输入。每次最多 8 张；传 refs 时同时绑定并读取。只有图片送入后续视觉请求才算已看过。',{sources:{type:'array',items:{type:'integer',minimum:1},minItems:1,maxItems:8},refs:{type:'array',items:{type:'string'},minItems:1,maxItems:8}},[]);
 const getArtifactLineage = tool('get_artifact_lineage','只读查询当前已核验目录中成图的来源关系：来源任务、批次、父成图、原始参考、创作目标ID、修订号与当前采用版本。可按来源编号查询，或按targetId查看该目标全部版本。只返回ID、状态与必要摘要，不返回本地路径或凭据。',{sources:{...indices,maxItems:8},targetId:{type:'string'}},[]);
 const adoptArtifactVersion = tool('adopt_artifact_version','当用户明确指定要以某个已有版本作为后续修改的当前采用版本时使用。targetId与outputId必须来自get_artifact_lineage或真实产物回执；只改变该创作目标的当前采用指针，不删除旧版、不修改原文件、不创建生成任务、不产生模型费用。',{targetId:{type:'string'},outputId:{type:'string'}},['targetId','outputId']);
+const applyCanvasModel = tool('apply_canvas_model','修改已保存画布工作流中图片提示词使用的模型，不生成图片、不改全局默认。mode=update 仅原地换模；mode=copy 才复制完整工作流并换模。candidateRef 必须来自 list_media_models 的真实图片候选；workflowRef 与 revision 来自画布状态。指定 nodeRefs 时只处理这些提示词；任一组节点运行中或不兼容则整组不写入。',{workflowRef:{type:'string'},revision:{type:'integer',minimum:0},candidateRef:{type:'string'},mode:{type:'string',enum:['update','copy']},nodeRefs:{type:'array',items:{type:'string'},minItems:1}},['workflowRef','revision','candidateRef','mode']);
 const getModelCapabilities = tool('get_model_capabilities','只读查询当前功能路由中某个模型的详细能力、输入输出限制、参数组合检查和来源。modelRef 取自已配置且可用的候选；不会读取密钥或修改路由。未知能力或费用会明确标记。',{modelRef:{type:'string'},feature:{type:'string',enum:['text-to-image','image-to-image','image-compose','masked-edit','text-to-video','image-to-video','reference-to-video']}},['modelRef']);
 const checkTaskCompatibility = tool('check_task_compatibility','只读检查模型声明能否满足指定生成要求。参数可含 ratio、resolution、quality、background、count、duration、generateAudio、referenceImageCount、referenceVideoCount、referenceAudioCount、promptLength。返回兼容、冲突或未知，不创建任务。',{modelRef:{type:'string'},feature:{type:'string',enum:['text-to-image','image-to-image','image-compose','masked-edit','text-to-video','image-to-video','reference-to-video']},parameters:{type:'object'}},['modelRef']);
 const estimateTaskCost = tool('estimate_task_cost','只读估算一组待执行请求。每项提供 modelRef、feature、parameters 和 count；已知单价才计算金额，未知标记价格未知且绝不当成零元。结果不含未提供的分析或重试费用，不提交生成。',{items:{type:'array',maxItems:1000,items:{type:'object',properties:{modelRef:{type:'string'},feature:{type:'string'},parameters:{type:'object'},count:{type:'integer',minimum:1}},required:['modelRef']}}},['items']);
@@ -272,8 +273,8 @@ const listDocuments = tool('list_documents','只读列出当前会话已登记�
 const readDocument = tool('read_document','按需从本地原路径读取当前消息所引用文本文档的一个 UTF-8 字节区间。documentId 来自 list_documents；返回实际偏移、下一偏移、是否到达末尾和该区间文本。大文档应分页读取，不假设一次能看完整本。',{documentId:{type:'string'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:32768}},['documentId']);
 const plan = tool('plan_canvas_workflow','仅当需要在画布编排时使用。按实际交付关系组织可编辑节点，不执行生成。可传 nodes 依赖图，或用 items 紧凑表达一组出图任务。',{
   goal,title,count:{type:'integer',description:'预计出图项数，含中间出图，不含原图。使用 items 时必填'},
-  nodes:{type:'array',items:{type:'object',properties:{id:title,kind:{type:'string',enum:['info','image_input','image_prompt','image_output']},title,goal:title,action:title,output:title,source:{type:'integer',description:'仅 image_input 使用，指向一个来源编号'},requiredSources,pendingInput,dependsOn:{type:'array',items:title}},required:['id','kind','title','goal','action','output','dependsOn']}},
-  items:{type:'array',items:{type:'object',properties:{title,sources:indices,requiredSources,pendingInput,target:title,prompt:title,dependsOn:{type:'array',items:{type:'integer'},description:'要使用的前序成图编号，从 1 起'}},required:['title','sources','prompt']}},
+  nodes:{type:'array',items:{type:'object',properties:{id:title,kind:{type:'string',enum:['info','image_input','image_prompt','image_output']},title,goal:title,action:title,output:title,source:{type:'integer',description:'仅 image_input 使用，指向一个来源编号'},requiredSources,pendingInput,modelRef:{type:'string',description:'仅 image_prompt 使用：可选的已核对图片模型引用，不修改全局默认'},dependsOn:{type:'array',items:title}},required:['id','kind','title','goal','action','output','dependsOn']}},
+  items:{type:'array',items:{type:'object',properties:{title,sources:indices,requiredSources,pendingInput,target:title,prompt:title,modelRef:{type:'string',description:'可选：该出图项指定的已核对图片模型引用'},dependsOn:{type:'array',items:{type:'integer'},description:'要使用的前序成图编号，从 1 起'}},required:['title','sources','prompt']}},
 },['title']);
 const image = tool('generate_image','准备可编辑的图片确认卡，只有用户确认后才会执行。空来源为文生图；带来源可修图；融合需指定 compose。适合单项任务；多个独立目标或有依赖的交付优先用 plan_media_tasks。',{
   ...media, count:{type:'integer',minimum:1,maximum:4}, operation:{type:'string',enum:['edit','compose']},
@@ -294,6 +295,7 @@ export function availableTools({canvas, capabilities, book, vision, organize, ba
   if(book.results.length||book.lineage) tools.push(getArtifactLineage);
   if(book.results.length&&typeof book.adopt==='function') tools.push(adoptArtifactVersion);
   if (canvas) tools.push(plan);
+  if (canvas) tools.push(applyCanvasModel);
   if (!organize && ['text-to-image','image-to-image','image-compose','masked-edit'].some(f=>capabilities[f])) tools.push(image);
   if (!organize && ['text-to-video','image-to-video','reference-to-video'].some(f=>capabilities[f])) tools.push(video);
   if (batchTurn?.taskId && !organize && ['text-to-image','image-to-image','image-compose','masked-edit','text-to-video','image-to-video','reference-to-video'].some(f=>capabilities[f])) tools.push(mediaTasksTool, batchTransformTool);
@@ -403,7 +405,7 @@ function proposal(call,book,body) {
   check(!args.operation || ['edit','compose'].includes(args.operation), '未知编辑操作');
   check(!args.operation || images.length >= (args.operation==='compose'?2:1), '编辑或融合任务缺少参考图');
   if (body.editSelection) check(!video && images.length && images[0]===book.picked([1])[0].input && images[0].assetId===body.editSelection.assetId, '选区未匹配第一张底图');
-  const common = {chatSession:body.sessionId,prompt:args.prompt,ratio:args.ratio ?? previous?.ratio,title:clip(args.goal || args.title || args.prompt,120),
+  const common = {chatSession:body.sessionId,...(body.deliveryContext?{delivery:body.deliveryContext}:{}),prompt:args.prompt,ratio:args.ratio ?? previous?.ratio,title:clip(args.goal || args.title || args.prompt,120),
     ...(book.scoped && source.length ? { useAgentOriginals:true } : {})};
   if (video) return {kind:'video',body:{...common,imageUrls:images,duration:args.duration,resolution:args.resolution}};
   return {kind:images.length?'edit':'image',body:{...common,referenceImages:images,count:args.count,resolution:args.resolution ?? previous?.resolution,
@@ -714,6 +716,19 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         await feedback(reply,calls,[result.response]);
         continue;
       }
+      if(calls.some(c=>c.name===applyCanvasModel.name)){
+        check(calls.length===1&&canvas&&typeof selection?.resolveCandidate==='function','请单独调用画布换模工具，且仅用于已打开的画布');
+        startWrite(calls[0]);
+        const args=calls[0].args||{};
+        check(typeof args.workflowRef==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(args.workflowRef),'workflowRef 无效');check(Number.isInteger(args.revision)&&args.revision>=0,'请提供已回读的画布版本');
+        check(Array.isArray(args.nodeRefs)?args.nodeRefs.length>0&&args.nodeRefs.length<=56:args.nodeRefs===undefined,'nodeRefs 无效');
+        const model=await selection.resolveCandidate(args.candidateRef,tasks?.currentAccount?.()||'');
+        const capabilities=model.limits?.features||model.capabilities||[];check(capabilities.includes('text-to-image')||capabilities.includes('image-to-image'),'目标模型不支持图片提示词换模');
+        const change={changeId:`${body.idempotencyKey||body.sessionId||'turn'}:canvas:${args.workflowRef}:${args.mode}:${args.candidateRef}:${args.revision}`,projectId:body.assistantContext?.projectId||body.turnContext?.taskAttachments?.projectId||'',workflowRef:args.workflowRef,revision:args.revision,mode:args.mode,candidateRef:args.candidateRef,...(args.nodeRefs?{nodeRefs:args.nodeRefs}:{}),targetModel:{id:model.id||String(model.value||'').replace(/^desktop:/,''),label:model.label||model.modelName||model.id,modelName:model.modelName||model.id,capabilities,limits:model.limits||{}}};
+        finishWrite('success',{affectedTasks:args.nodeRefs?.length||0});keepProse();
+        const factual=args.mode==='copy'?'已核对目标模型，正在将工作流复制为新副本并切换模型；尚未生成图片。':'已核对目标模型，正在原地修改提示词模型；尚未生成图片。';
+        return{content:await reviewed(factual,turn),tasks:[],canvasModelChange:change};
+      }
       if (calls.some(c=>c.name===askUser.name)) {
         startWrite(calls[0]);
         const question = calls.length===1 && calls[0].args && clip(calls[0].args.question,1000);
@@ -741,6 +756,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         const audit=reviewJSON(auditReply.content);
         check(audit && audit.verdict==='accept', audit?.reason ? `计划复核未通过：${audit.reason}。请对照原始目标和上下文补全或修正后再提交计划；若确实缺少关键信息，先向用户提出具体问题。` : '暂时无法完成计划完整性复核，请重新检查任务与原始要求。', audit?.verdict==='clarify'?'DESKTOP_PLAN_REVIEW_CLARIFY':'DESKTOP_PLAN_REVIEW_REQUIRED');
         await material?.resolver?.verifyNumbers(plan.rows.flatMap(row=>row.bindings.map(b=>b.number)));
+        plan.deliveryContext=body.deliveryContext;
         const {batch}=await imageBatches.stage(batchTurn,plan,signal);
         receipts.createdPlans.push({batchProposalId:batch.batchProposalId,itemCount:batch.items.length,status:batch.status,submitted:false});
         keepProse();
