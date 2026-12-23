@@ -2,9 +2,25 @@ import {it,expect} from 'vitest'
 import {compilePlan,readyWorkflowStage} from '../../../shared/workflow-planner.js'
 import {auditCanvas, auditMedia} from '../chat-workflow.js'
 import {workflowLink} from '../../../shared/task-workflow.js'
-import {canvasWorkflowRunOrder} from '../canvasHierarchy.js'
+import {canvasWorkflowRunOrder,downstreamBlankMediaCards} from '../canvasHierarchy.js'
 import {sanitizeCanvasProjectDocument} from '../canvasProjectPersistence.js'
 import {normalizeCanvasProjectDocument} from '../../../server/services/canvas-project-service.js'
+import {computeCanvasModelChange} from '../../../shared/canvas-model-change.js'
+
+it('十条普通提示词分支复用各自空媒体卡，复制后保留原图且不携带旧成品',()=>{
+ const {workflow}=compilePlan({title:'提取',count:10,items:Array.from({length:10},(_,i)=>({title:`第${i+1}张`,sources:[1],prompt:`区域${i}`}))},1)
+ const nodes=workflow.nodes.map(n=>({id:'g_'+n.id,groupId:'g',workflowKind:n.kind,workflowStage:n.id,
+   ...(n.kind==='image_prompt'?{kind:'prompt',outputKind:'image',modelId:'old',promptText:n.action}:n.kind==='image_input'?{kind:'image',assetId:'original'}:{kind:'media',mediaType:'image',_blankUpload:true,url:''})}))
+ const links=workflow.nodes.flatMap(n=>n.dependsOn.map(from=>({from:'g_'+from,to:'g_'+n.id,...workflowLink(workflow.nodes.find(a=>a.id===from),n)})))
+ const saved=normalizeCanvasProjectDocument(sanitizeCanvasProjectDocument({nodes,links}))
+ expect(auditCanvas(workflow,'g',[{assetId:'original'}],saved)).toContain('21 个节点、20 条连线')
+ for(let i=1;i<=10;i++)expect(downstreamBlankMediaCards(saved.nodes,saved.links,'g_task'+i,n=>n._blankUpload).map(n=>n.id)).toEqual(['g_result'+i])
+ Object.assign(nodes.find(n=>n.id==='g_result1'),{_imageId:'old',assetId:'old',url:'old',_blankUpload:false})
+ const copied=computeCanvasModelChange({nodes,links,workflowRef:'g',mode:'copy',changeId:'new',targetModel:{id:'new',capabilities:['image-to-image']}})
+ expect(copied.addedNodes.find(n=>n.workflowKind==='image_input').assetId).toBe('original')
+ const outputs=copied.addedNodes.filter(n=>n.workflowKind==='image_output')
+ expect(outputs).toHaveLength(10);expect(outputs.every(n=>n.kind==='media' && n._blankUpload && !n.assetId && !n._imageId && !n.url)).toBe(true)
+})
 const plan=count=>({title:'方案',count,items:Array.from({length:count},(_,i)=>({title:`方案${i}`,target:`对象${i}`,sources:[],prompt:`设计${i}`}))})
 it.each([['服饰工作流，3款各输出2张',6],['教育工作流，输出2张讲义和3张练习图',5],['出版工作流，输出两张封面，再输出一张封底',3],['展览工作流，4件展品每件制作三张',12],['游戏工作流，共生成六张场景',6]])('%s',(text,n)=>{
  const declared={...plan(n),title:text}

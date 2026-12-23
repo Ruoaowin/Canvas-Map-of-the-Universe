@@ -28,7 +28,7 @@ export function computeCanvasModelChange({nodes=[],links=[],groups=[],workflowRe
   const groupNodes=nodes.filter(node=>node?.groupId===groupRef)
   if(!groupNodes.length)throw fail('找不到指定工作流','CANVAS_WORKFLOW_MISSING',404)
   if(groupNodes.some(node=>ACTIVE.has(node.status)||ACTIVE.has(node.workflowTaskStatus)||node._running||node.loading||node._uploading))throw fail('该工作流正在运行，整组未修改','CANVAS_WORKFLOW_RUNNING',409)
-  const prompts=groupNodes.filter(node=>node.workflowKind==='image_prompt'||node.kind==='image_prompt')
+  const prompts=groupNodes.filter(node=>node.outputKind!=='video' && (node.workflowKind==='image_prompt'||node.kind==='image_prompt'))
   if(!prompts.length)throw fail('工作流没有可换模的图片提示词','CANVAS_PROMPTS_MISSING',422)
   let targets=prompts
   if(nodeRefs!==undefined){
@@ -58,7 +58,10 @@ export function computeCanvasModelChange({nodes=[],links=[],groups=[],workflowRe
     const next={...copy(node),id:idMap.get(node.id),groupId:newGroupId,cx:Number(node.cx||0)+dx,cy:Number(node.cy||0)+dy}
     for(const field of ['_taskId','workflowTaskId','workflowTaskStatus','generation','generationId','generationError','error','pollError','status','progress','submittedAt','completedAt','resultNotice','_running','_uploading','_blankUpload'])delete next[field]
     if(selectedPrompts.has(node.id)){next.modelId=modelId;next.modelName=targetModel?.label||targetModel?.modelName||next.modelName}
-    if(next.workflowKind==='image_output'||next.kind==='image_output')for(const field of OUTPUT_FIELDS)delete next[field]
+    if(next.workflowKind==='image_output'||next.kind==='image_output'){
+      for(const field of [...OUTPUT_FIELDS,'_imageId','_assetId','_req','provenance','generationParams','_objectUrl','_userBound'])delete next[field]
+      Object.assign(next,{kind:'media',mediaType:'image',_blankUpload:true,_source:'blank-upload',loading:false,error:''})
+    }
     addedNodes.push(next)
   }
   const addedLinks=[]

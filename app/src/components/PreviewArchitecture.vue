@@ -888,7 +888,7 @@
                       </div>
                     </div>
 
-                    <div class="prompt-card-editor" :tabindex="c.workflowKind === 'image_prompt' && !isPromptCardEditing(c) ? 0 : undefined" :aria-label="c.workflowKind === 'image_prompt' ? '编辑图像提示词' : undefined" @keydown.enter.self.stop.prevent="handlePromptCardEditDoubleClick(c)">
+                    <div class="prompt-card-editor" :tabindex="!isPromptCardEditing(c) ? 0 : undefined" aria-label="编辑提示词" @keydown.enter.self.stop.prevent="handlePromptCardEditDoubleClick(c)">
                       <div v-if="promptRichPreviewVisible(c)" class="prompt-card-rich-preview" aria-hidden="true">
                         <template v-for="(part, partIndex) in promptRichParts(c)" :key="`${c.id}-mention-part-${partIndex}`">
                           <span v-if="part.type === 'mention'" class="prompt-mention-chip">
@@ -942,15 +942,6 @@
                         </template>
                         <div v-else class="prompt-mention-empty">{{ isVideoPromptCard(c) ? '先连接图片或视频到此提示词卡' : '先将图片连接到此提示词卡' }}</div>
                       </div>
-                    </div>
-                    <div v-if="c.workflowKind === 'image_prompt'" class="workflow-prompt-actions" @pointerdown.stop @dblclick.stop>
-                      <button type="button" class="workflow-settings" :title="promptCardParamsSummary(c)" aria-label="图像生成参数" aria-haspopup="dialog" :aria-expanded="activeCardId === c.id && promptParamsOpen" @click.stop="openWorkflowSettings(c, $event.currentTarget)">
-                        <svg aria-hidden="true"><use href="#wc-icon-sliders" /></svg>
-                        <span>{{ promptImageModel(c) ? modelDisplayLabel(promptCardModelId(c)) : '选择图片模型' }}</span>
-                      </button>
-                      <button type="button" class="workflow-primary" :disabled="isGen || workflowGenerating(c)" :title="workflowInputError(c) || promptCardBillingDetail(c)" @click.stop="closePromptDd(); generateFromPromptCard(c)">
-                        <svg aria-hidden="true"><use href="#wc-icon-sparkles" /></svg>{{ workflowGenerating(c) ? '生成中…' : '生成图片' }}
-                      </button>
                     </div>
                     </template>
                   </div>
@@ -1068,38 +1059,17 @@
                     </div>
                   </div>
                 </template>
-                <template v-else-if="c.workflowKind === 'image_input' && c._blankUpload">
-                  <div class="workflow-slot workflow-input" @dblclick.stop="openBlankCanvasUpload(c)" :aria-busy="!!c._uploading">
-                    <strong>{{ c.workflowTitle || '原图' }}</strong>
-                    <span v-if="c._uploading" role="status">正在保存原图…</span>
-                    <template v-else>
-                      <button type="button" class="workflow-primary" title="选择图片或拖入此处" @pointerdown.stop @dblclick.stop @click.stop="openBlankCanvasUpload(c)">
-                        <svg aria-hidden="true"><use href="#wc-icon-upload" /></svg>上传原图
-                      </button>
-                      <div v-if="workflowImageChoices(c).length" class="workflow-choices" @wheel.stop @pointerdown.stop @dblclick.stop>
-                        <button type="button" v-for="choice in workflowImageChoices(c)" :key="choice.key" :title="choice.name" @click.stop="useWorkflowImage(c, choice)">
-                          <img :src="choice.previewUrl" alt="" draggable="false" />{{ choice.label }}
-                        </button>
-                      </div>
-                    </template>
-                  </div>
-                </template>
-                <template v-else-if="c.workflowKind === 'image_output' && !c.url">
-                  <div class="workflow-slot workflow-output" role="status">
-                    <svg aria-hidden="true"><use href="#wc-icon-image" /></svg>
-                    <strong>{{ c.workflowTitle || '生成结果' }}</strong>
-                    <span v-if="c.error" class="workflow-error" @wheel.stop>{{ c.error }}</span>
-                    <span v-else>{{ c.loading ? '正在生成…' : '等待生成' }}</span>
-                  </div>
-                </template>
                 <template v-else-if="c._blankUpload && isMediaCard(c)">
                   <div class="wc-preview canvas-media-placeholder">
                     <div class="canvas-blank-upload">
                       <span class="canvas-blank-upload-icon"><svg aria-hidden="true"><use href="#wc-icon-upload" /></svg></span>
-                      <strong>待上传媒体</strong>
+                      <strong>{{ c.workflowTitle || '待上传媒体' }}</strong>
                       <small v-if="c.error">{{ c.error }}</small>
                       <CanvasNodeBar kind="upload-inline" label="媒体待上传" class="canvas-node-bar--embedded" @pointerdown.stop>
                         <CanvasNodeAction icon="upload" label="上传媒体" size="label" tone="primary" @click.stop="openBlankCanvasUpload(c)">上传媒体</CanvasNodeAction>
+                        <template v-if="c.workflowKind === 'image_input'">
+                          <CanvasNodeAction v-for="choice in workflowImageChoices(c)" :key="choice.key" icon="image" :label="choice.label" :detail="choice.name" @click.stop="useWorkflowImage(c,choice)" />
+                        </template>
                       </CanvasNodeBar>
                     </div>
                   </div>
@@ -1239,9 +1209,8 @@
                  <template v-else-if="isPromptCard(activeCard)">
                    <template v-if="!mediaDescriptionTaskRunning(activeCard) && !mediaDescriptionTaskFailed(activeCard)">
                      <CanvasNodeAction icon="image" label="图片模式" :aria-pressed="!isVideoPromptCard(activeCard)" @click.stop="setPromptCardOutputKind(activeCard, 'image')" />
-                     <CanvasNodeAction v-if="activeCard.workflowKind !== 'image_prompt'" icon="video-prompt" label="视频模式" :aria-pressed="isVideoPromptCard(activeCard)" @click.stop="setPromptCardOutputKind(activeCard, 'video')" />
+                     <CanvasNodeAction icon="video-prompt" label="视频模式" :aria-pressed="isVideoPromptCard(activeCard)" @click.stop="setPromptCardOutputKind(activeCard, 'video')" />
                      <CanvasNodeAction
-                       v-if="activeCard.workflowKind !== 'image_prompt'"
                        icon="sliders"
                        label="生成参数"
                        class="canvas-prompt-settings-trigger"
@@ -1254,12 +1223,11 @@
                      <CanvasNodeAction icon="copy-plus" label="再开提示词卡" detail="使用相同的参考素材" @click.stop="forkMoreFromPromptCard(activeCard)" />
                    </template>
                    <CanvasNodeAction icon="trash" label="删除提示词卡" tone="danger" @click.stop="removeCard(activeCard.id)" />
-                       <span v-if="activeCard.workflowKind !== 'image_prompt'" class="node-bar-separator canvas-generate-sep" aria-hidden="true"></span>
+                     <span class="node-bar-separator canvas-generate-sep" aria-hidden="true"></span>
                     <CanvasNodeAction
                       icon="sparkles"
                       tone="primary"
-                       v-if="activeCard.workflowKind !== 'image_prompt'"
-                       class="canvas-generate-action"
+                        class="canvas-generate-action"
                       :label="isVideoPromptCard(activeCard) ? '生成视频' : '生成图片'"
                       :detail="promptCardBillingDetail(activeCard)"
                       @click.stop="closePromptDd(); generateFromPromptCard(activeCard)"
@@ -1274,7 +1242,7 @@
                    <CanvasNodeAction icon="trash" label="删除产品信息" tone="danger" @click.stop="removeCard(activeCard.id)" />
                  </template>
                  <template v-else-if="activeCard._blankUpload && isMediaCard(activeCard)">
-                   <CanvasNodeAction v-if="!activeCard.workflowKind" icon="upload" label="上传媒体" detail="上传图片或视频" tone="primary" @click.stop="openBlankCanvasUpload(activeCard)" />
+                    <CanvasNodeAction icon="upload" label="上传媒体" :detail="activeCard.workflowKind ? '上传图片' : '上传图片或视频'" tone="primary" @click.stop="openBlankCanvasUpload(activeCard)" />
                    <CanvasNodeAction icon="trash" label="删除媒体卡" tone="danger" @click.stop="removeCard(activeCard.id)" />
                  </template>
                  <template v-else-if="isVideoCard(activeCard)">
@@ -7802,7 +7770,7 @@ async function generateFromPickedPromptCards(groupRun = false) {
     return
   }
   if (list.some(card => !checkWorkflowInput(card))) return
-  if (list.length === 1 && list[0].workflowKind === 'image_prompt') return generateFromPromptCard(list[0])
+  if (list.length === 1) return generateFromPromptCard(list[0])
   if (!list.length) {
     warnMsg.value = '请先框选或 Shift 点选提示词卡'
     modalMode.value = 'warn'
@@ -7839,7 +7807,7 @@ async function generateFromPickedPromptCards(groupRun = false) {
     for (const card of list) {
       try {
         const result = await generateFromPromptCard(card)
-        if (card.workflowKind === 'image_prompt' && !result?.createdCards?.some(item => !item.error && (item.url || item._taskId))) fail++
+        if (!isVideoPromptCard(card) && !result?.createdCards?.some(item => !item.error && (item.url || item._taskId))) fail++
         else ok++
       } catch (e) {
         fail++
@@ -10403,7 +10371,6 @@ const promptDdKey = ref('')
 const promptRatioOptions = ['auto', '1:1', '16:9', '9:16', '4:3', '3:4']
 let promptDurationPointer = null
 function promptCardModels(card) {
-  if (card?.workflowKind === 'image_prompt') return workflowModels(card.requiredImages > 0 || inboundImageCountOf(card.id) > 0)
   return isVideoPromptCard(card) ? videoGenerateModels.value : modelsForPromptCard(card, models.value)
 }
 function promptVideoModel(card) {
@@ -10483,7 +10450,6 @@ function togglePromptDd(cardId, field, anchor = null) {
 }
 function promptCardModelId(c) {
   const pool = promptCardModels(c)
-  if (c?.workflowKind === 'image_prompt') return c.modelId || pool[0]?.id || ''
   return (c && c.modelId) || (isVideoPromptCard(c) ? '' : selectedModel.value) || (pool[0] && pool[0].id) || ''
 }
 function promptImageModel(c) {
@@ -11493,8 +11459,7 @@ async function runSeedreamOperation(card, generationOptions = {}) {
     cards.value = cards.value.slice()
   }
 }
-function createInfoCardAt(wx, wy, seed = {}) {
-  if (!enforceCanvasLimit(1, { kind: 'info' })) return null
+function buildInfoCard(wx, wy, seed = {}) {
   const width = Number(seed.cw) > 0 ? Number(seed.cw) : 340
   const height = Number(seed.ch) > 0 ? Number(seed.ch) : 300
   const seedFields = normalizeProductInfoFields(seed.infoFields).map((field) => ({
@@ -11502,7 +11467,7 @@ function createInfoCardAt(wx, wy, seed = {}) {
     id: field.id || makeInfoFieldId(),
   }))
   const card = {
-    id: 'inf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9),
+    id: seed.id || 'inf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9),
     kind: 'info',
     infoTitle: seed.infoTitle || '',
     infoText: seed.infoText || '',
@@ -11518,6 +11483,11 @@ function createInfoCardAt(wx, wy, seed = {}) {
     cw: width,
     ch: height,
   }
+  return card
+}
+function createInfoCardAt(wx, wy, seed = {}) {
+  if (!enforceCanvasLimit(1, { kind: 'info' })) return null
+  const card = buildInfoCard(wx,wy,seed)
   cards.value = compactCanvasCards([card, ...cards.value], { persist: false })
   setCanvasPick([card.id])
   showCardToolbar(card.id)
@@ -18325,7 +18295,7 @@ function agentCanvasSnapshot() {
   const selected=new Set(picked.map(c=>c.groupId).filter(Boolean))
   const recent=chatMsgs.value.filter(m=>m.role==='assistant' && m.workflowProjectId===scope.projectId && m.agentImageScope?.session===customApiChatSessionId && m.agentImageScope?.account===desktopAttachmentAccount.value).map(messageWorkflowId).reverse()
   const workflows=[...new Set([...selected,...recent])].filter(Boolean).flatMap(id=>{
-    const prompts=cards.value.filter(c=>c.groupId===id && c.workflowKind==='image_prompt').map(c=>({id:c.id,title:c.promptLabel,model:c.modelId,inputs:c.requiredImages}))
+    const prompts=cards.value.filter(c=>c.groupId===id && c.workflowKind==='image_prompt' && !isVideoPromptCard(c)).map(c=>({id:c.id,title:c.promptLabel,model:c.modelId,inputs:inboundImageCountOf(c.id)}))
     return prompts.length?[{workflowRef:id,selected:selected.has(id),title:canvasGroups.value.find(group=>group.id===id)?.title||'',prompts}]:[]
   }).slice(0,12)
   return {projectId:scope.projectId,revision:Number(activeProjectRevision.value)||0,workflows,images,nodes}
@@ -18364,12 +18334,6 @@ function useWorkflowImage(card, image) {
   scheduleCanvasProjectSave()
 }
 
-function openWorkflowSettings(card, anchor) {
-  setCanvasPick([card.id])
-  showCardToolbar(card.id)
-  togglePromptDd(card.id, 'params', anchor)
-}
-
 function workflowGenerating(card) {
   return cards.value.some(c => c.loading && c.provenance?.promptNodeId === card.id)
 }
@@ -18384,7 +18348,8 @@ function workflowInputError(card, modelId) {
     const source = findCardById(link.from)
     return source?.workflowKind === 'image_input' && (!isUsableImageCard(source) || source._imageBroken)
   })
-  if (missing || valid.length < card.requiredImages) return '请先上传原图，或将图片连接到提示词节点。'
+  if (missing) return '请先上传原图，或将图片连接到提示词节点。'
+  if (isVideoPromptCard(card)) return ''
   const selectedId = modelId || promptCardModelId(card)
   const model = promptCardModels(card).find(item => item.id === selectedId)
   if (!model) return `请在生成参数中选择可用的${valid.length ? '图生图' : '文生图'}模型。`
@@ -18489,40 +18454,42 @@ function installMessageWorkflow(message, input, { groupId = messageWorkflowId(me
   const branches = workflow.nodes.filter(n=>n.kind==='image_prompt')
   const grouped = branches.length > 5 && !infoCount && branches.every(n=>n.level===branches[0].level)
   const perColumn = grouped ? Math.ceil(branches.length / Math.ceil(Math.sqrt(branches.length / 4))) : maxRows
+  const blankSize = imageNodeSize('3:4')
+  const columnStep = Math.max(blankSize.w, promptCardSize('auto').w, 340) + 96
+  const rowStep = Math.max(blankSize.h, promptCardSize('auto').h, 300) + 72
   const idFor = key => `${groupId}_${key}`
   const nodes = workflow.nodes.map(node => {
     const row = rows.get(node.level) || 0
     rows.set(node.level, row + 1)
     const branch = grouped ? branches.findIndex(b=>b.id===(node.kind==='image_output'?node.dependsOn[0]:node.id)) : -1
-    const cx = x + node.level * 448 + (branch>=0 ? Math.floor(branch/perColumn)*944 : 0)
-    const cy = y + (branch>=0 ? branch%perColumn : row + (Math.max(perColumn,inputs.length) - levels.get(node.level)) / 2) * 384
+    const cx = x + node.level * columnStep + (branch>=0 ? Math.floor(branch/perColumn)*columnStep*2 : 0)
+    const cy = y + (branch>=0 ? branch%perColumn : row + (Math.max(perColumn,inputs.length) - levels.get(node.level)) / 2) * rowStep
     const base = { id: idFor(node.id), groupId, workflowStage: node.id, workflowKind: node.kind, cx, cy }
     if (node.kind === 'image_input' || node.kind === 'image_output') {
       const isInput = node.kind === 'image_input'
       const source = isInput && !node.pendingInput ? (node.sourceIndex != null ? sources[node.sourceIndex] : sources.length <= inputs.length ? sources[inputs.indexOf(node)] : null) : null
       if (isInput && node.sourceIndex != null && !source) throw new Error('参考图与计划不一致，请重新选择原图。')
-      return {
-        ...base, kind: 'media', mediaType: 'image', workflowTitle: node.pendingInput ? '原图待绑定' : node.title, _blankUpload: true, _fitContain: true,
-        cw: 288, ch: 300, _manualSize: true, o: seq++, r: '1:1', sp: 7, url: '', loading: false, error: '',
-        ...(source ? workflowImageFields(source) : isInput && sources.length > inputs.length ? { workflowChoices: sources } : {}),
+      if (source) {
+        const asset = {id:source.assetId,name:source.name,...canvasStoredAssetFields({id:source.assetId})}
+        return {...galleryItemToCard(asset),...base,workflowTitle:node.title}
       }
+      return {...buildBlankCanvasMediaCard(base.id,{x:cx,y:cy}), ...base,
+        mediaType:'image', workflowTitle:node.pendingInput ? '原图待绑定' : node.title,
+        ...(isInput && sources.length > inputs.length ? {workflowChoices:sources} : {})}
     }
     if (node.kind === 'image_prompt') {
       const requiredImages = node.dependsOn.filter(id => ['image_input','image_output'].includes(byId.get(id).kind)).length
       const availableModels = workflowModels(requiredImages > 0)
       const requestedModel = node.modelRef ? String(node.modelRef) : ''
-      const model = requestedModel ? availableModels.find(row => row.id === requestedModel) : availableModels[0]
+      const model = requestedModel ? availableModels.find(row => row.id === requestedModel) : availableModels.find(row=>row.id===selectedModel.value) || availableModels[0]
       if(requestedModel && !model) throw Error('所选模型已失效或不兼容，未改用默认模型。')
       return { ...buildPromptCard(null, null, {
-        id: base.id, absolutePos: true, cx, cy, cw: 360, ch: 300, promptLabel: node.title, promptText: node.action,
+        id: base.id, absolutePos: true, cx, cy, promptLabel: node.title, promptText: node.action,
         modelId: model?.id, deferModelSelection: !model, ratio: 'auto', cnt: '1',
-      }), ...base, requiredImages, _manualSize: true }
+      }), ...base, requiredImages }
     }
-    return {
-      ...base, kind: 'info', infoTitle: node.title, infoFields: [],
-      infoText: `目的：${node.goal}\n\n过程：${node.action}\n\n产出：${node.output}`,
-      cw: 328, ch: 300, o: seq++, r: '4:3', sp: 7, url: '', loading: false, error: '',
-    }
+    return { ...buildInfoCard(null,null,{id:base.id,infoTitle:node.title,
+      infoText:`目的：${node.goal}\n\n过程：${node.action}\n\n产出：${node.output}`}), ...base }
   })
   let links = canvasLinks.value
   for (const node of workflow.nodes) for (const from of node.dependsOn) {
@@ -19146,7 +19113,7 @@ async function gen(opts = {}) {
   const isOperationControl = isSeedreamOperationCard(controlCard)
   const isPromptControl = isPromptCard(controlCard)
   if (opts.promptCardId && !controlCard) return
-  const workflowPrompt = isPromptControl && controlCard.workflowKind === 'image_prompt'
+  const workflowPrompt = isPromptControl && !isVideoPromptCard(controlCard) && controlCard.workflowKind === 'image_prompt'
   if (workflowPrompt) {
     if (!checkWorkflowInput(controlCard, opts.modelId)) return
     if (!controlCard.modelId) controlCard.modelId = promptCardModelId(controlCard)
@@ -19749,7 +19716,7 @@ async function onCanvasDrop(e) {
   canvasDropActive.value = false
   const fileList = e.dataTransfer?.files
   const target = findCardById(e.target?.closest?.('[data-card-id]')?.dataset.cardId)
-  const slot = target?.workflowKind === 'image_input' && target._blankUpload ? target.id : null
+  const slot = target?._blankUpload && !target.loading && !target._uploading ? target.id : null
   await importCanvasMediaFiles(fileList, e.clientX, e.clientY, slot)
 }
 
@@ -19772,8 +19739,8 @@ async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId =
     ))
     : null
   const targetType = targetCard ? mediaCardType(targetCard) : ''
-  if (targetCardId && (!targetCard || targetCard.workflowKind === 'image_output')) return
-  const workflowTarget = targetCard?.workflowKind === 'image_input'
+  if (targetCardId && !targetCard) return
+  const workflowTarget = ['image_input','image_output'].includes(targetCard?.workflowKind)
   if (workflowTarget && targetCard._blankUpload && targetCard._uploading) return
   const originalSlot = workflowTarget ? cloneCanvasHistoryValue(targetCard) : null
   const targetSupported = targetCard && targetType
@@ -19963,7 +19930,7 @@ async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId =
           before.pendingMedia = before.pendingMedia.filter(entry => String(entry.id) !== String(card.id))
           cards.value[idx] = next
           refreshCanvasGroupWorkflow(next.groupId)
-          recordCanvasHistory('上传工作流原图', before, { ...captureCanvasHistoryState(), pendingMedia: before.pendingMedia })
+          recordCanvasHistory('上传媒体', before, { ...captureCanvasHistoryState(), pendingMedia: before.pendingMedia })
         } else cards.value[idx] = next
         await forgetCanvasPendingMedia(card.id)
         scheduleSaveCardLayout(next)
@@ -24820,14 +24787,10 @@ function pasteTextAtCanvas(text, origin = clipboardOrigin()) {
   return true
 }
 
-function createBlankCanvasMediaCard(worldX, worldY) {
-  if (!enforceCanvasLimit(1, { kind: 'media' })) return null
+function buildBlankCanvasMediaCard(id,pos) {
   const ratio = '3:4'
   const size = imageNodeSize(ratio)
-  const pos = clampNewNodeCenter(worldX, worldY, size.w, size.h)
-  const historyBefore = captureCanvasHistoryState()
-   const id = `blank-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  const card = {
+  return {
     id,
     kind: 'media',
     mediaType: '',
@@ -24847,6 +24810,13 @@ function createBlankCanvasMediaCard(worldX, worldY) {
     cw: size.w,
     ch: size.h,
   }
+}
+function createBlankCanvasMediaCard(worldX, worldY) {
+  if (!enforceCanvasLimit(1, { kind: 'media' })) return null
+  const size = imageNodeSize('3:4')
+  const pos = clampNewNodeCenter(worldX, worldY, size.w, size.h)
+  const historyBefore = captureCanvasHistoryState()
+  const card = buildBlankCanvasMediaCard(`blank-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,pos)
   cards.value = compactCanvasCards([card, ...cards.value], { persist: false })
   recordCanvasHistory('创建空媒体节点', historyBefore, captureCanvasHistoryState(), { kind: 'media-create', cardId: card.id })
    canvasPickIds.value = [card.id]
@@ -24856,10 +24826,10 @@ function createBlankCanvasMediaCard(worldX, worldY) {
 }
 
 function openBlankCanvasUpload(card) {
-  if (!card?._blankUpload || card._uploading || card.workflowKind === 'image_output') return
+  if (!card?._blankUpload || card._uploading || card.loading) return
   pendingCanvasNodeTargetId = card.id
   pendingCanvasNodeImageOrigin = null
-  canvasNodeInputAccept.value = card.workflowKind === 'image_input' ? 'image/*' : 'image/*,video/mp4,video/webm,video/ogg'
+  canvasNodeInputAccept.value = card.workflowKind ? 'image/*' : 'image/*,video/mp4,video/webm,video/ogg'
   const input = canvasNodeImageInput.value
   if (!input) return
   input.accept = canvasNodeInputAccept.value
@@ -24917,7 +24887,7 @@ async function onCanvasPaste(e) {
   e.preventDefault()
   canvasContextMenu.value = null
   const target = findCardById(e.target?.closest?.('[data-card-id]')?.dataset.cardId) || activeCard.value
-  const slot = target?.workflowKind === 'image_input' && target._blankUpload ? target.id : null
+  const slot = target?._blankUpload && !target.loading && !target._uploading ? target.id : null
   if (files.length) await importCanvasMediaFiles(files, origin.clientX, origin.clientY, slot)
   else pasteTextAtCanvas(text, origin)
 }
