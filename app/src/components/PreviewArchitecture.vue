@@ -568,14 +568,13 @@
                 @cycle-role="cycleCanvasLinkRole"
                 @delete-selected="deleteSelectedLink"
               />
+              <CanvasNodeLayer :items="visibleCanvasCards" :picked="pickedIndex" :selected="selectedIndex" :active="activeCardId" :drag="canvasDragCardId" v-slot="{card:c,picked,selected,active,dragging}">
               <div
-                v-for="c in visibleCanvasCards"
-                :key="c.id"
                 class="wc canvas-card"
                 :class="{
-                  selected: isCanvasPicked(c.id) || selectedIds.includes(c.id),
-                  dragging: canvasDragCardId === c.id,
-                  active: activeCardId === c.id,
+                  selected: picked || selected,
+                  dragging,
+                  active,
                   'link-target': linkHoverCardId === c.id,
                   'link-source': linkDragFromId === c.id,
                   stale: !!c._linkStale,
@@ -599,7 +598,7 @@
                 :tabindex="hasCustomCanvasControlScale ? 0 : undefined"
                 :aria-label="hasCustomCanvasControlScale ? canvasCardKeyboardLabel(c) : undefined"
                 @keydown.self="onCanvasNodeControlsKeydown($event, c)"
-                :style="cardCanvasStyle(c)"
+                :style="cardCanvasStyle(c,dragging,active || picked)"
                 @pointerdown.stop="onCardPointerDown($event, c)"
                 @dblclick.stop="handleCanvasCardDoubleClick(c)"
               >
@@ -1190,6 +1189,7 @@
                   @keydown="onCanvasCardResizeKeydown($event, c)"
                 ></button>
               </div>
+              </CanvasNodeLayer>
             </div>
              <div
                v-if="activeCard && activeToolbarStyle && !showCanvasMultiBar && !(isInfoCard(activeCard) && isInfoFieldMenuOpen(activeCard))"
@@ -4577,6 +4577,22 @@ const marqueeElement = ref(null)
 const showCanvasMiniMap = ref(true)
 /** Multi-select on infinite canvas (images + prompt cards). Separate from workbench selectedIds. */
 const canvasPickIds = ref([])
+const pickedIndex = computed(()=>new Set(canvasPickIds.value.map(String)))
+const selectedIndex = computed(()=>new Set(selectedIds.value))
+// Card-local render effects: a sibling selection changes only primitive flags.
+const CanvasNodeBoundary=defineComponent({
+  props:['card','picked','selected','active','dragging','renderNode'],
+  setup(props){return ()=>props.renderNode(props)[0]},
+})
+const CanvasNodeLayer=defineComponent({
+  props:['items','picked','selected','active','drag'],
+  setup(props,{slots}){
+    return ()=>props.items.map(card=>h(CanvasNodeBoundary,{
+      key:card.id,card,renderNode:slots.default,picked:props.picked.has(String(card.id)),
+      selected:props.selected.has(card.id),active:props.active===card.id,dragging:props.drag===card.id,
+    }))
+  },
+})
 const canvasMultiBarStyle = shallowRef(null)
 const canvasMultiBarEl = shallowRef(null)
 const multiBarVisible = ref(false)
@@ -4683,7 +4699,7 @@ function restoreNodeTooltip(event) {
 }
 let toolbarShowTimer = null
 let focusNodeToolbarOnReveal = false
-const activeCard = computed(() => cards.value.find(c => c.id === activeCardId.value) || null)
+const activeCard = computed(() => activeCardId.value==null ? null : findCardById(activeCardId.value))
 const selectedNodeBarKind = computed(() => {
   const card = activeCard.value
   if (!card) return 'node'
@@ -5054,18 +5070,21 @@ const forcedCanvasCardIds = computed(() => [
   ...(selectedIds.value || []),
   ...(cards.value || []).filter(card => card?.loading || card?._uploading).map(card => card.id),
 ].filter(id => id != null))
-const visibleCanvasCardIdSet = computed(() => visibleCanvasNodeIds(
+const canvasCullGeometry = computed(() =>
   cards.value.map(card => {
     const size = renderedCanvasCardSize(card)
     return { id: card.id, cx: card.cx, cy: card.cy, cw: size.w, ch: size.h }
-  }),
+  }))
+const visibleCanvasCardIdSet = computed(() => visibleCanvasNodeIds(
+  canvasCullGeometry.value,
   canvasCullingRect.value,
   forcedCanvasCardIds.value,
 ))
-const visibleCanvasCards = computed(() => cards.value.filter(card => (
-  !isHiddenLegacyVideoReportShotCard(card)
-  && visibleCanvasCardIdSet.value.has(String(card.id))
-)))
+const visibleCanvasCards = computed(previous => {
+  const visible=visibleCanvasCardIdSet.value
+  const next=cards.value.filter(card=>visible.has(String(card.id)) && !isHiddenLegacyVideoReportShotCard(card))
+  return previous?.length===next.length && next.every((c,i)=>previous[i]===c) ? previous : next
+})
 /** 空画布操作提示：仅无卡片且非拖入中 */
 const showCanvasEmptyHint = computed(() => (!cards.value || cards.value.length === 0) && !(canvasFrames.value || []).length && !canvasDropActive.value)
 
@@ -5372,7 +5391,7 @@ function applyResultPixelAspect(card, pw, ph) {
   card._pixelW = Math.round(pw)
   card._pixelH = Math.round(ph)
 }
-function cardCanvasStyle(c) {
+function cardCanvasStyle(c,dragging,raised) {
   const { w, h } = renderedCanvasCardSize(c)
   const base = canvasCardDefaultSize(c)
   // Prompt cards use the extra area for text, not larger controls. Other node
@@ -5384,7 +5403,7 @@ function cardCanvasStyle(c) {
   const normalZ = storedZ || (isPromptCard(c) ? 8 : 5)
   return {
     position: 'absolute',
-    display: visibleCanvasCardIdSet.value.has(String(c.id)) ? '' : 'none',
+    display: '',
     left: x + 'px',
     top: y + 'px',
     width: w + 'px',
@@ -5396,9 +5415,9 @@ function cardCanvasStyle(c) {
     '--node-ui-label-font': (11 * uiScale).toFixed(2) + 'px',
     '--r': String(c.r || '1:1').replace(':', '/'),
     ...(Number(c?._importRotation) ? { rotate: `${Number(c._importRotation)}deg` } : {}),
-    zIndex: canvasDragCardId.value === c.id
+    zIndex: dragging
       ? normalZ + 2000
-      : (activeCardId.value === c.id || canvasPickIds.value.some((id) => String(id) === String(c.id))
+      : (raised
         ? normalZ + 1000
         : normalZ),
   }
@@ -5796,18 +5815,15 @@ function hitsCanvasGroup(x, y) {
   })
 }
 
-function finishCanvasBackgroundClick({ clearSelection = true } = {}) {
-  if (!canvasBackgroundClick) return
-  clearTimeout(canvasBackgroundClick.timer)
+function finishCanvasBackgroundClick() {
   canvasBackgroundClick = null
-  if (clearSelection) clearCanvasBackgroundSelection()
 }
 
 function clearCanvasBackgroundSelection() {
   activeFrameId.value = null
   selectedLinkId.value = null
-  selectedIds.value = []
-  canvasPickIds.value = []
+  if(selectedIds.value.length)selectedIds.value = []
+  if(canvasPickIds.value.length)canvasPickIds.value = []
   closeInfoFieldMenu()
   hideCardToolbar()
 }
@@ -6001,7 +6017,7 @@ function onCanvasPointerDown(e) {
     const first = canvasBackgroundClick
     const second = focusCandidate && first && now - first.time < CANVAS_DOUBLE_CLICK_MS &&
       Math.hypot(e.clientX - first.x, e.clientY - first.y) < 8
-    finishCanvasBackgroundClick({ clearSelection: !second })
+    finishCanvasBackgroundClick()
 
     const vr = e.currentTarget.getBoundingClientRect()
     canvasPanning.value = false
@@ -6456,9 +6472,9 @@ function onCanvasPointerUp(e) {
       canvasPointer = null
       if (ptr.focusSecond) focusCanvasAt(ptr.focusClick.world)
       else {
-        // Wait out the double-click window before applying the normal single-click deselection.
-        canvasBackgroundClick = { ...ptr.focusClick, timer: setTimeout(finishCanvasBackgroundClick, Math.max(0,
-          CANVAS_DOUBLE_CLICK_MS - (performance.now() - ptr.focusClick.time))) }
+        // The timestamp is only for double-click focus, never for delaying selection.
+        canvasBackgroundClick = ptr.focusClick
+        clearCanvasBackgroundSelection()
       }
       return
     }
@@ -6483,13 +6499,13 @@ function onCanvasPointerUp(e) {
       setCanvasPick([ptr.cardId])
       showCardToolbar(ptr.cardId)
     } else {
-      const moved = cards.value.find(c => c.id === ptr.cardId)
+      const moved = findCardById(ptr.cardId)
       if (moved && ptr.nextRect) {
         moved.cx = ptr.nextRect.x
         moved.cy = ptr.nextRect.y
         cards.value = cards.value.slice()
       }
-      try { localStorage.setItem('preview_cards', JSON.stringify(compactCanvasCards(cards.value))) } catch {}
+      // The cards watcher persists this change once after the gesture.
       if (moved) scheduleSaveCardLayout(moved)
       nextTick(bumpLinkGeom)
       updateFrameMembershipForIds([ptr.cardId])
@@ -6655,7 +6671,7 @@ function applyMarqueeSelection(box, opts = {}) {
 }
 
 function isCanvasPicked(id) {
-  return (canvasPickIds.value || []).some((x) => String(x) === String(id))
+  return pickedIndex.value.has(String(id))
 }
 function setCanvasPick(ids) {
   canvasPickIds.value = (ids || []).slice(0, CANVAS_MAX_SELECTION)
