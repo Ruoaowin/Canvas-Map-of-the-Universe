@@ -82,11 +82,16 @@ import CustomSelect from '../CustomSelect.vue'
 import { taskFacts } from './generationPlanPresentation.js'
 import { pageAttachmentEntries } from '../../utils/creationAttachments.js'
 import './generation-plan.css'
+import { feedback } from '../../utils/feedbackSound.js'
+import { taskCue } from '../../utils/starlight.js'
 
 const props = defineProps({ locator: { type: Object, required: true }, api: { type: Function, required: true }, isCurrent: { type: Function, required: true }, disabled: Boolean, accountVersion: Number })
 const emit = defineEmits(['open','displayed'])
 const isCurrentContext = computed(() => props.isCurrent())
 const batch = shallowRef(null), busy = ref(false), error = ref('')
+watch(batch,(next,prev)=>{
+  if(next && prev && next.batchProposalId===prev.batchProposalId && props.isCurrent())feedback(taskCue(prev.status,next.status))
+})
 const editing = ref(null), editDraft = ref(''), editSaving = ref(false), editInput = ref(null)
 const isEditing = (item, field) => editing.value?.taskId === item.taskId && editing.value?.field === field
 function beginEdit(item, field) {

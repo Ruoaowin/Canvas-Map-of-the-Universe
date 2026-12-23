@@ -25,6 +25,8 @@ import AppDialog from './components/AppDialog.vue'
 import { authenticatedFetch, hasStoredSession } from './utils/authSession.js'
 import { applyDraftQueryPreview } from './utils/uiThemeClient.js'
 import { isDesktopStudio } from './utils/desktopStudio.js'
+import { installFeedback, feedback } from './utils/feedbackSound.js'
+let releaseFeedback
 
 function applyPreviewTheme() {
   const value = new URLSearchParams(window.location.search).get('theme')
@@ -71,6 +73,7 @@ async function loadMaintenanceAdmin() {
 watch(() => `${route.query.uiDraft || ''}:${route.query.theme || ''}`, () => { applyDraftQueryPreview(); applyPreviewTheme() })
 
 onMounted(() => {
+  releaseFeedback=installFeedback()
   applyDraftQueryPreview()
   applyPreviewTheme()
   if (isDesktopStudio) return
@@ -80,6 +83,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  releaseFeedback?.()
   if (maintenanceTimer) window.clearInterval(maintenanceTimer)
 })
 
@@ -91,6 +95,7 @@ if (typeof window !== 'undefined') {
 
 if (typeof window !== 'undefined') {
   window.$dialog = (opts) => {
+    feedback('open')
     return dialogRef.value?.showDialog(opts)
   }
   window.$toast = (message, type = 'info', duration = 3000) => {

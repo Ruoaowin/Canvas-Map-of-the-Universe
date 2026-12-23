@@ -200,22 +200,13 @@
           :aria-busy="updateChecking ? 'true' : 'false'"
           :data-update="updateNotice ? updateNotice.latest : undefined"
           @click="manualCheckUpdate">{{ desktopVersionText }}<i v-if="updateNotice" class="topbar-update-dot" aria-hidden="true"></i><i v-else-if="updateChecking" class="topbar-update-spin" aria-hidden="true"></i></button>
-        <div v-if="isDesktopStudio" class="studio-author-wrap" @click.stop @keydown.esc.stop="showAuthorCapsule = false">
-          <button type="button" class="theme-btn studio-github-button" aria-label="作者信息与 QQ 交流群" :title="showAuthorCapsule ? '收起作者信息' : '查看作者信息与 QQ 交流群'" :aria-expanded="showAuthorCapsule" aria-controls="studio-author-capsule" @click="showAuthorCapsule = !showAuthorCapsule">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.043-1.61-4.043-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.731.083-.731 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.81 1.305 3.495.998.108-.776.418-1.305.76-1.605-2.665-.3-5.467-1.334-5.467-5.931 0-1.31.469-2.381 1.236-3.221-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.301 1.23a11.5 11.5 0 0 1 3.003-.404c1.02.005 2.045.138 3.003.404 2.292-1.552 3.297-1.23 3.297-1.23.656 1.653.244 2.874.12 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.628-5.479 5.924.43.372.824 1.102.824 2.222 0 1.606-.015 2.898-.015 3.293 0 .32.216.694.825.576A12.002 12.002 0 0 0 24 12.297c0-6.627-5.373-12-12-12Z"/></svg>
-          </button>
-          <div v-if="showAuthorCapsule" class="studio-author-scrim" aria-hidden="true" @pointerdown="showAuthorCapsule = false"></div>
-          <section v-if="showAuthorCapsule" id="studio-author-capsule" class="studio-author-capsule" role="dialog" aria-label="作者信息与 QQ 交流群">
-            <p class="studio-author-credit">由作者：<strong>Ruoao鞭策Ai完成</strong></p>
-            <a class="studio-qq-link" href="https://qm.qq.com/q/Bl0qr24Ja0" target="_blank" rel="noopener">点击链接加入群聊【浪浪山的小妖】</a>
-            <a class="studio-qq-qr" href="https://qm.qq.com/q/Bl0qr24Ja0" target="_blank" rel="noopener" title="打开 QQ 群邀请链接"><img :src="authorQrUrl" width="200" height="200" alt="QQ 群浪浪山的小妖入群二维码" /></a>
-            <small>QQ 扫码或点击上方链接入群</small>
-            <button type="button" class="studio-author-repo" @click="showAuthorCapsule = false; openDesktopRepository()">打开 GitHub 仓库</button>
-          </section>
-        </div>
+        <StudioAuthorCapsule v-if="isDesktopStudio" :qr-url="authorQrUrl" @repository="openDesktopRepository" />
         <button v-if="isDesktopStudio" class="theme-btn studio-settings-button" type="button" title="桌面设置" aria-label="桌面设置" @click="showStudioSettings = true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
         <button v-if="isAffiliate" type="button" class="theme-btn topbar-affiliate-btn" title="代理中心" aria-label="代理中心" @click="openAffiliateCenter">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M5 21v-1.5a4.5 4.5 0 0 1 4.5-4.5h5a4.5 4.5 0 0 1 4.5 4.5V21M19 7h2M20 6v2M4 7H2M3 6v2"/></svg>
+        </button>
+        <button type="button" class="theme-btn" data-sound-ignore aria-label="操作音效" :aria-pressed="soundSettings.enabled && soundSettings.volume>0" :title="soundSettings.enabled && soundSettings.volume ? '关闭操作音效' : '开启操作音效'" @click="toggleFeedbackSound">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path v-if="soundSettings.enabled && soundSettings.volume" d="M16 9q3 3 0 6m3-9q6 6 0 12"/><path v-else d="M16 9l6 6m0-6-6 6"/></svg>
         </button>
         <button type="button" class="theme-btn" :aria-label="theme === 'dark' ? '切换浅色' : '切换深色'" :title="theme === 'dark' ? '切换浅色' : '切换深色'" @click="toggleTheme">
           <span class="sg-legacy-label" aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span>
@@ -2932,6 +2923,13 @@
 
 <script setup>
 import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, nextTick, watch, defineComponent, defineAsyncComponent, h, useId } from 'vue'
+import { feedback, soundSettings, setSound, beginPortal, revealPortal, stopPortal } from '../utils/feedbackSound.js'
+import { openingTime } from '../utils/portalScore.js'
+import { canvasCue, taskCue } from '../utils/starlight.js'
+function toggleFeedbackSound(){
+  const enabled=!soundSettings.enabled || !soundSettings.volume
+  setSound({enabled,volume:soundSettings.volume || 60},enabled)
+}
 import DirectorCard from '../director/DirectorCard.vue'
 import { createDirectorDocument } from '../director/document.js'
 import { createDirectorBridge } from '../director/bridge.js'
@@ -2998,6 +2996,7 @@ import CanvasMiniMap from './CanvasMiniMap.vue'
 import CanvasMultiBar from './CanvasMultiBar.vue'
 import CanvasLinkLayer from './CanvasLinkLayer.vue'
 import CanvasGroupOutlines from './CanvasGroupOutlines.vue'
+import StudioAuthorCapsule from './StudioAuthorCapsule.vue'
 import WorkspaceChatTree from './WorkspaceChatTree.vue'
 import { nextChatTitle, withoutChatSession } from '../utils/workspaceChatTree.js'
 import CanvasContextMenu from './CanvasContextMenu.vue'
@@ -3491,6 +3490,7 @@ function watchLaunchDpi() {
 }
 function finishVelLaunchImmediately() {
   if (!launchActive.value) return
+  if(launchPhase.value!=='settled')stopPortal()
   releaseLaunchInput()
   launchActive.value = false
   launchReadyResolve?.()
@@ -3505,6 +3505,7 @@ function skipVelLaunch(event) {
   event?.preventDefault?.()
   event?.stopImmediatePropagation?.()
   launchSkipped = true
+  stopPortal()
   if (!launchReady) {
     // Static loading base only; still block input until the real shell is ready.
     launchPhase.value = 'loading'
@@ -3547,7 +3548,9 @@ async function runVelLaunch() {
   document.querySelectorAll('.studio-creation-page :is(.ch-mark-slot, .ch-scroll, .ch-stage)').forEach(el => launchObserver.observe(el))
   launchFrameId = window.requestAnimationFrame(sampleVelLaunchFrames)
   publishLaunchDiagnostics({ startedAt:started })
-  await launchWait(Math.max(0, 1600 - (performance.now() - started)))
+  // Parent App mounts after the workbench on the first frame.
+  queueMicrotask(()=>{if(launchActive.value && !launchSkipped)beginPortal(false,started)})
+  await launchWait(Math.max(0, openingTime*1000 - (performance.now() - started)))
   if (!launchActive.value) return
   if (!launchReady) {
     if (launchPhase.value !== 'loading') launchPhase.value = 'wait'
@@ -3569,6 +3572,7 @@ async function runVelLaunch() {
   }
   mark.addEventListener('animationend', onAnimationEnd)
   launchPhase.value = 'exit'
+  revealPortal()
   publishLaunchDiagnostics({ exitStartedAt:performance.now(), exitFrame: launchFrameTimes.length })
   fallback = window.setTimeout(() => animationDone(), 850)
   await ended
@@ -4388,6 +4392,7 @@ function recordCanvasHistory(label, before, after, meta = {}) {
     apply: applyCanvasHistoryState,
   })
   if (!command || !canvasHistory.push(command)) return false
+  feedback(canvasCue(meta.kind))
   syncCanvasHistoryState()
   return true
 }
@@ -4430,6 +4435,7 @@ function undoCanvasHistory() {
   if (!command) return false
   syncCanvasHistoryState()
   hoverTip.value = `已撤销：${command.label}`
+  feedback('undo')
   return true
 }
 
@@ -4438,6 +4444,7 @@ function redoCanvasHistory() {
   if (!command) return false
   syncCanvasHistoryState()
   hoverTip.value = `已重做：${command.label}`
+  feedback('redo')
   return true
 }
 
@@ -4623,6 +4630,10 @@ function revealMultiBar() {
 const canvasDragCardId = ref(null)
 const nodeResizeCardId = ref(null)
 const activeCardId = ref(null)
+watch(activeCardId,id=>{if(id && !projectHydrating)feedback('select')})
+watch(activePage,()=>feedback('open'))
+watch(showModal,visible=>feedback(visible ? (modalMode.value==='warn'?'warning':'open') : 'close'))
+watch(showStudioSettings,visible=>feedback(visible?'open':'close'))
 const activeFrameId = ref(null)
 const toolbarVisible = ref(false)
 const nodeTipsDismissed = ref(false)
@@ -14089,6 +14100,7 @@ function selectAssistantSkill(skillId) {
   syncAssistantComposerFloating()
 }
 watch(showGlobalAssistant, (open) => {
+  feedback(open?'open':'close')
   if (open) void loadAssistantSkills()
   else {
     closeAssistantMenus()
@@ -14164,6 +14176,7 @@ function updateCustomApiTask(message, task) {
   if (!task || !customApiMessageIsCurrent(message) || task.ownerUserId !== message.ownerUserId) return;
   const index = (message.customApiTasks || []).findIndex(row => row.id === task.id);
   const previous = message.customApiTasks?.[index]
+  feedback(taskCue(previous?.status,task.status))
   if (index >= 0) message.customApiTasks.splice(index, 1, task); else (message.customApiTasks ||= []).push(task);
   if (isDesktopStudio && message.workflowProjectId && message.workflowProjectId === activeProjectId.value) {
     syncCanvasMediaWorkflow(message, task, previous)
@@ -18796,6 +18809,7 @@ async function doChat(msg, options = {}) {
     onChange: () => chatScroll.follow(),
   })
   activeChatRun = run
+  feedback('send')
   chatRetrySubmissions.set(responseId, submission || { text, accountOperationText, files: currentFiles, mentions: currentMentions, skillId: submittedSkillId, context: submittedContext, editSelection: submittedSelection })
   let chatSucceeded = false
   let videoAnalysisMessage = resumedVideoAnalysis?.analysisMessage || null
@@ -19072,7 +19086,9 @@ async function doChat(msg, options = {}) {
       attachFiles.value = attachFiles.value.filter(file => !attachmentIds.has(String(file.attachmentId || '')))
     }
     chatSucceeded = true
+    feedback(assistantChatMessage.executionSteps?.some(s=>s.status==='failed') ? 'error' : proposal || modelChange ? 'success' : 'reply')
   } catch (e) {
+    feedback(run.signal.aborted ? 'cancel' : 'error')
     if (scopedTurn && e?.code) {
       assistantChatMessage.errorCode = e.code
       if (e.code === 'DESKTOP_AGENT_ORIGINAL_UNAVAILABLE' && userChatMessage.agentImageTask?.keys.includes(e.unavailableEntry)
@@ -19178,6 +19194,7 @@ async function gen(opts = {}) {
     return
   }
   isGen.value = true
+  feedback('send')
   try {
   // 从画布选择解析参考图（可为空 = 文生图）
   const linkedOnly = workflowPrompt ? imageSourceIdsForPrompt(controlCard.id).map((id, index) => ({ id, label: cnImgLabel(index) })) : undefined
@@ -19450,6 +19467,7 @@ async function gen(opts = {}) {
       .then(r => {
         if (r.status === 'pending') return
         if (r.data && r.data.length) {
+          feedback('complete')
           r.data.forEach((img, i) => {
             const cardIdx = idx + i
             if (createdCards[cardIdx]) {
@@ -19480,6 +19498,7 @@ async function gen(opts = {}) {
       })
       .catch(e => {
         if (createdCards[idx]) {
+          feedback('error')
           const msg = normalizeGenerationFailureMessage(e)
           createdCards[idx].error = msg.includes('excessive system load')
             ? '线路不稳定\n积分已退回'
@@ -22180,6 +22199,7 @@ async function fullscreenVideoCard(card) {
 }
 
 function createPendingVideoResult(promptCard) {
+  feedback('send')
   if (!enforceCanvasLimit(1, { kind: 'video' })) return null
   const sourceRect = rectOfCardForLink(promptCard)
   const size = videoNodeSizeFromPixels(16, 9)
@@ -22208,6 +22228,7 @@ function liveVideoResultCard(cardOrId) {
 function failVideoGenerationCard(cardOrId, error, { refunded = false } = {}) {
   const card = liveVideoResultCard(cardOrId)
   if (!card) return false
+  feedback('error')
   card.loading = false
   card.error = videoGenerationFailureMessage(error, { refunded })
   card._refunded = Boolean(refunded)
@@ -22250,6 +22271,7 @@ async function pollVideoGeneration(taskId, resultCardOrId) {
       }
       const item = response.item || response.items?.[0]
       if (!item?.url) throw new Error('视频生成完成，但没有返回文件')
+      feedback('complete')
       Object.assign(resultCard, {
         ...canvasStoredAssetFields(item),
         loading: false, error: '', kind: 'video', _imageId: item.id || '', _progress: 100,
@@ -23398,6 +23420,7 @@ function stopPolling() {
 }
 let pollRetries = {}
 function applyGenerationOutputToCard(card, item0) {
+  if(card.loading && item0)feedback('complete')
   const rawUrl = item0.url || item0
   if (card.workflowKind === 'image_output') { card._blankUpload = false; card.error = '' }
   if (typeof item0 === 'object') Object.assign(card, canvasStoredAssetFields(item0, rawUrl))
@@ -23438,6 +23461,7 @@ function applyChatOnlyGenerationOutput(message, item, outputs) {
   generation.completedCount = generation.results.length
   generation.failedCount = Math.max(0, Number(generation.count || 1) - generation.results.length)
   generation.status = generation.failedCount ? (generation.results.length ? 'partial' : 'failed') : 'completed'
+  feedback(taskCue('running',generation.status))
   generation.error = generation.failedCount ? `生成结果不足（已完成 ${generation.results.length}/${generation.count}）` : ''
   message.expr = generation.status === 'failed' ? 'worry' : 'affirm'
 }
@@ -23502,6 +23526,7 @@ async function pollTasks() {
         refreshCredits()
         fetchMembershipStatus()
       } else if (r.status === 'failed') {
+        feedback('error')
         if (item.chatOnly && chatOnlyMessage) {
           chatOnlyMessage.generation.status = 'failed'
           chatOnlyMessage.generation.error = normalizeGenerationFailureMessage(r.error)
@@ -25582,6 +25607,7 @@ onUnmounted(() => {
   window.removeEventListener('message', handleThemeInspectorMessage)
   document.removeEventListener('pointerdown', handleThemeInspectorPointerdown, true)
   document.removeEventListener('click', handleThemeInspectorClick, true)
+  stopPortal()
   finishVelLaunchImmediately()
 })
 
@@ -29733,17 +29759,4 @@ strong .ga-inst-pill.is-debug{color:#fbbf24;background:rgba(251,191,36,.12);bord
 <style src="../styles/prompt-card-controls.css"></style>
 <style src="../styles/canvas-node-bars.css"></style>
 <style src="../styles/desktop-contrast.css">
-.studio-author-wrap{position:relative;display:flex;align-items:center}
-.studio-author-wrap .studio-github-button[aria-expanded="true"]{color:#9ac2ff;background:color-mix(in srgb,var(--ui-action,#2563eb) 16%,transparent)}
-.studio-author-scrim{position:fixed;inset:0;z-index:10080;background:transparent}
-.studio-author-capsule{position:absolute;z-index:10081;top:calc(100% + 12px);right:-8px;width:min(276px,calc(100vw - 24px));box-sizing:border-box;display:grid;justify-items:center;gap:10px;padding:16px;text-align:center;border-radius:20px;border:1px solid var(--wb-border,var(--se,rgba(255,255,255,.14)));background:var(--wb-panel,var(--panel,#202631));color:var(--tx,var(--ui-text,#f4f6fa));box-shadow:0 18px 48px rgba(0,0,0,.42);font-size:13px}
-.studio-author-credit{margin:0;font-size:13px;line-height:1.6;color:var(--muted,var(--td,#b6c2d6))}
-.studio-author-credit strong{color:inherit;font-weight:650;color:var(--tx,var(--ui-text,#f4f6fa))}
-.studio-qq-link{color:var(--ui-action-link,#8ab4ff);font-size:12px;line-height:1.55;text-decoration:none;overflow-wrap:anywhere}
-.studio-qq-link:hover{text-decoration:underline}
-.studio-qq-qr{display:block;width:200px;height:200px;padding:0;line-height:0;border-radius:8px;overflow:hidden;background:#fff;border:1px solid rgba(0,0,0,.08)}
-.studio-qq-qr img{display:block;width:200px;height:200px;object-fit:contain}
-.studio-author-capsule small{font-size:11px;color:var(--muted,var(--td,#9ca9bc))}
-.studio-author-capsule .studio-author-repo{min-height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--se,rgba(255,255,255,.14));background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
-.studio-author-capsule .studio-author-repo:hover{background:color-mix(in srgb,currentColor 9%,transparent)}
 </style>

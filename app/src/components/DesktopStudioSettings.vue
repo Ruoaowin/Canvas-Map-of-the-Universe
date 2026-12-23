@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DesktopRouteSettings from './DesktopRouteSettings.vue'
+import { soundSettings, setSound, previewSound, beginPortal } from '../utils/feedbackSound.js'
 import { defaultResultPreferences, resultPreferenceError, IMAGE_TIMEOUT_DEFAULT, IMAGE_TIMEOUT_MAX, RESULT_FORMATS, RESULT_TRANSPORTS } from '../../shared/canvas-result-preferences.js'
 import { studioRequest } from '../utils/desktopStudio.js'
 import { defaultReferencePreferences, referencePreferenceError, REFERENCE_LINK_MINUTES, REFERENCE_TARGETS } from '../../shared/reference-preferences.js'
@@ -660,6 +661,28 @@ onUnmounted(() => { destroyed = true; clearTimeout(pollId) })
             <p class="studio-theme-note">只影响本机界面，不改画布和对话。</p>
           </template>
           <template v-else-if="section === 'system'">
+            <section class="prefs-card" data-sound-ignore aria-labelledby="studio-sound-title">
+              <header class="prefs-card-head">
+                <h4 id="studio-sound-title">操作音效 · 星雾</h4>
+                <span class="prefs-head-hint">本机即时生效，不混入作品</span>
+              </header>
+              <div class="prefs-close-options" role="group" aria-label="操作音效模式">
+                <button v-for="option in [{id:'all',label:'全部反馈',desc:'轻触、画布操作与任务提示'},{id:'key',label:'仅重要提示',desc:'回复、成功、警告与失败'},{id:'off',label:'静音',desc:'关闭所有操作音效'}]" :key="option.id" type="button" class="prefs-choice" :aria-pressed="option.id===(!soundSettings.enabled?'off':soundSettings.importantOnly?'key':'all')" @click="setSound({enabled:option.id!=='off',importantOnly:option.id==='key'},option.id!=='off')">
+                  <span class="prefs-choice-mark" aria-hidden="true"><DesktopSettingsIcon v-if="option.id===(!soundSettings.enabled?'off':soundSettings.importantOnly?'key':'all')" name="check" /></span>
+                  <span class="prefs-choice-copy"><strong>{{ option.label }}</strong><small>{{ option.desc }}</small></span>
+                </button>
+              </div>
+              <div class="sound-controls">
+                <label><input type="checkbox" :checked="soundSettings.launch" :disabled="!soundSettings.enabled || soundSettings.importantOnly" @change="setSound({launch:$event.target.checked})" /> 启动音效 · 秘境之门</label>
+                <button type="button" class="studio-secondary" :disabled="!soundSettings.enabled || !soundSettings.volume" @click="beginPortal(true)">试听入场</button>
+                <small class="prefs-head-hint">仅在全部反馈且播放开场动画时自动响起</small>
+              </div>
+              <div class="sound-controls">
+                <label for="studio-sound-level">音量 {{ soundSettings.volume }}%</label>
+                <input type="range" min="0" max="100" id="studio-sound-level" :value="soundSettings.volume" :disabled="!soundSettings.enabled" @input="setSound({volume:$event.target.valueAsNumber})" @change="previewSound('reply')" />
+                <button v-for="[cue,label] in [['tap','轻触'],['link','连线'],['complete','完成']]" :key="cue" type="button" class="studio-secondary" :disabled="!soundSettings.enabled || !soundSettings.volume" @click="previewSound(cue)">试听{{ label }}</button>
+              </div>
+            </section>
             <section class="prefs-card prefs-close-card" aria-labelledby="studio-system-title">
               <header class="prefs-card-head">
                 <h4 id="studio-system-title">关闭窗口时</h4>
@@ -1137,6 +1160,9 @@ onUnmounted(() => { destroyed = true; clearTimeout(pollId) })
 .studio-settings-body .creation-slider-note p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
 
 /* ── 偏好设置：窗口行为、结果接收、提示词来源 ─────────────────────── */
+.sound-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums}
+.sound-controls label{min-width:76px}
+.sound-controls input[type=range]{flex:1 1 140px;min-width:90px;accent-color:var(--primary);cursor:pointer}
 .prefs-card { display: grid; gap: 14px; min-width: 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--field); }
 .prefs-card + .prefs-card { margin-top: 16px; }
 .prefs-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; min-width: 0; }
