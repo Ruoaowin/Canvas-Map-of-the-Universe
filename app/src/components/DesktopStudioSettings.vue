@@ -5,6 +5,7 @@ import { soundSettings, setSound } from '../utils/feedbackSound.js'
 import StudioSoundManager from './StudioSoundManager.vue'
 import { defaultResultPreferences, resultPreferenceError, IMAGE_TIMEOUT_DEFAULT, IMAGE_TIMEOUT_MAX, RESULT_FORMATS, RESULT_TRANSPORTS } from '../../shared/canvas-result-preferences.js'
 import { studioRequest } from '../utils/desktopStudio.js'
+import { REASONING_LABELS } from '../../shared/reasoning-levels.js'
 import { defaultReferencePreferences, referencePreferenceError, REFERENCE_LINK_MINUTES, REFERENCE_TARGETS } from '../../shared/reference-preferences.js'
 import {
   APPEARANCE_THEMES,
@@ -90,11 +91,12 @@ const paramCustomGroups = [
   { mode: 'video', modeLabel: '视频创作', key: 'resolution', label: '分辨率', options: ['480p', '720p', '1080p'] },
   { mode: 'video', modeLabel: '视频创作', key: 'duration', label: '时长（滑杆）' },
   { mode: 'agent', modeLabel: 'Agent', key: 'contextWindow', label: '上下文', options: ['200k', '500k', '1M'] },
+  { mode: 'agent', modeLabel: 'Agent', key: 'reasoningLevel', label: '思考等级', options: ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], labelOf: value => value === 'auto' ? '自动' : REASONING_LABELS[value] || value },
 ]
 const paramModes = [
   { id: 'image', label: '图片创作', icon: 'image', desc: '选择首页图片创作中显示的参数，点击选项即可切换显示或隐藏。' },
   { id: 'video', label: '视频创作', icon: 'play', desc: '选择首页视频创作中显示的参数，点击选项即可切换显示或隐藏。' },
-  { id: 'agent', label: 'Agent', icon: 'code', desc: '选择首页 Agent 输入区显示的上下文长度，点击选项即可切换显示或隐藏。' },
+  { id: 'agent', label: 'Agent', icon: 'code', desc: '选择首页 Agent 输入区显示的上下文长度和思考等级，点击选项即可切换显示或隐藏；实际档位仍以所选模型声明为准。' },
 ]
 const appearanceThemes = APPEARANCE_THEMES
 const themeDetails = ref({})

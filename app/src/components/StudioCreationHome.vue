@@ -259,16 +259,20 @@
                     <span>{{ modelLabel(model) }}</span>
                     <svg v-if="model.id === activeParams.modelId" class="ch-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.2 3.2L15 6.8" /></svg>
                   </button>
-                  <div v-if="currentMode === 'agent' && model.id === activeParams.modelId && reasoningLevels(model).length" class="ch-model-levels" role="group" aria-label="思考等级">
-                    <span>思考等级</span>
-                    <button type="button" :aria-pressed="(activeParams.reasoningLevel || 'auto') === 'auto'" @click.stop="setParam('reasoningLevel','auto')">自动</button>
-                    <button v-for="level in reasoningLevels(model)" :key="level" type="button" :aria-pressed="activeParams.reasoningLevel === level" @click.stop="setParam('reasoningLevel',level)">{{ reasoningLevelLabel(level) }}</button>
-                  </div>
                 </li>
                 <li v-if="!menuModels.length" class="ch-model-empty" role="none">没有支持「{{ featureLabel }}」的模型</li>
                 <li v-else-if="menuModels.length < currentModels.length" class="ch-model-note" role="none" data-ch="model-filter-note">已按「{{ featureLabel }}」筛选</li>
               </ul>
             </div>
+            <Teleport to="body">
+              <div v-if="reasoningPopover" ref="reasoningPanel" class="ch-reasoning-pop" :style="reasoningPopoverStyle" role="dialog" aria-label="选择思考等级" @click.stop @keydown.esc.stop.prevent="closeReasoningPopover(true)">
+                <header><span>选择思考等级</span><strong :title="reasoningPopover.label">{{ reasoningPopover.label }}</strong></header>
+                <div role="group" aria-label="思考等级">
+                  <button type="button" :aria-pressed="(activeParams.reasoningLevel || 'auto') === 'auto'" @click="confirmReasoningLevel('auto')">自动</button>
+                  <button v-for="level in reasoningPopover.levels" :key="level" type="button" :aria-pressed="activeParams.reasoningLevel === level" @click="confirmReasoningLevel(level)">{{ reasoningLevelLabel(level) }}</button>
+                </div>
+              </div>
+            </Teleport>
 
             <div v-if="conversationTitle && attachmentsEnabled" class="ch-attach-compact-wrap">
               <button
@@ -421,7 +425,7 @@
                     :value="group.value"
                     :aria-label="group.label"
                     :disabled="busy"
-                    @change="chooseModel($event.target.value)"
+                    @change="chooseModel($event.target.value, true)"
                   >
                     <option v-for="option in group.options" :key="option.value" :value="option.value">{{ option.label }}</option>
                   </select>
@@ -747,6 +751,16 @@ const dragging = ref(false)
 const modelMenuOpen = ref(false)
 const modelTrigger = ref(null)
 const modelList = ref(null)
+const reasoningPopover = ref(null)
+const reasoningPanel = ref(null)
+const reasoningPopoverStyle = computed(() => {
+  const rect=modelTrigger.value?.getBoundingClientRect?.() || { right:innerWidth-16, bottom:80, top:50 }
+  const width=Math.min(236,innerWidth-16), mainWidth=Math.min(280,innerWidth*.76)
+  let left=rect.right-mainWidth-width-10
+  if(left<8)left=Math.max(8,Math.min(innerWidth-width-8,rect.right-width))
+  const estimated=128, top=Math.max(8,Math.min(innerHeight-estimated-8,rect.bottom+8))
+  return {left:`${left}px`,top:`${top}px`,width:`${width}px`}
+})
 const paramsOpen = ref(false)
 const audioUrl = ref('')
 const caseFill = ref(null)
@@ -1123,7 +1137,7 @@ const paramGroups = computed(() => {
     const levels=reasoningLevels(currentModel.value)
     if(levels.length)groups.push({
       key:'reasoningLevel',label:'思考等级',kind:'choice',value:params.reasoningLevel||'auto',
-      options:[{value:'auto',label:'自动'},...levels.map(value=>({value,label:reasoningLevelLabel(value)}))],
+      options:applyOptionPrefs('agent','reasoningLevel',[{value:'auto',label:'自动'},...levels.map(value=>({value,label:reasoningLevelLabel(value)}))]).filter(option=>['auto',...levels].includes(String(option.value))),
     })
     return groups.filter((group) => !isGroupHidden('agent', group.key))
   }
@@ -1693,6 +1707,7 @@ function toggleModelMenu() {
 }
 function closeModelMenu(returnFocus = false) {
   if (!modelMenuOpen.value) return
+  reasoningPopover.value = null
   modelMenuOpen.value = false
   if (returnFocus && !props.conversationTitle) modelTrigger.value?.focus({ preventScroll: true })
 }
@@ -1702,10 +1717,29 @@ function onModelMenuEscape(event) {
   event.stopPropagation()
   closeModelMenu(true)
 }
-function chooseModel(id) {
+function closeReasoningPopover(returnFocus = false) {
+  if(!reasoningPopover.value)return
+  reasoningPopover.value=null
+  if(returnFocus)nextTick(()=>modelTrigger.value?.focus?.({preventScroll:true}))
+}
+function confirmReasoningLevel(level) {
+  setParam('reasoningLevel',level)
+  reasoningPopover.value=null
+  closeModelMenu(true)
+}
+function chooseModel(id, fromParams = false) {
   notice.value = ''
   const model = currentModels.value.find((item) => item.id === id)
-  if (model) normalizeParams(currentMode.value, activeParams.value, model)
+  if (model) {
+    normalizeParams(currentMode.value, activeParams.value, model)
+    const levels=currentMode.value==='agent'?reasoningLevels(model):[]
+    if(!fromParams&&levels.length){
+      reasoningPopover.value={label:modelLabel(model),levels}
+      nextTick(()=>reasoningPanel.value?.querySelector('button[aria-pressed="true"]')?.focus?.({preventScroll:true}))
+      return
+    }
+  }
+  reasoningPopover.value=null
   closeModelMenu(true)
 }
 
@@ -1860,7 +1894,7 @@ function restoreDrafts() {
 let themeObserver = null
 let greetingTimer = null
 function onDocumentPointerDown(event) {
-  if (modelMenuOpen.value && !event.target?.closest?.('.ch-model')) closeModelMenu()
+  if (modelMenuOpen.value && !event.target?.closest?.('.ch-model, .ch-reasoning-pop')) closeModelMenu()
   if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap, .ch-attach-compact-wrap, .ch-file-add')) attachMenuOpen.value = false
   if ((promptHistoryOpen.value || pendingDeleteEntry.value) && !event.target?.closest?.('.ch-editor')) closePromptHistory()
 }
@@ -2513,12 +2547,15 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-model-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-model-option:hover { background: var(--ch-chip-hover); }
 .ch-model-option[aria-selected="true"] { background: var(--ch-selected); }
-.ch-model-levels { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 1px 4px 7px 30px; padding: 7px 0 2px; border-top: 1px solid color-mix(in srgb, var(--ch-text) 10%, transparent); }
-.ch-model-levels > span { flex: none; margin-inline-end: 2px; color: var(--ch-muted); font-size: 11px; white-space: nowrap; }
-.ch-model-levels > button { min-height: 25px; padding: 2px 8px; border: 1px solid var(--ch-card-border); border-radius: 999px; background: transparent; color: var(--ch-muted); font: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; }
-.ch-model-levels > button:hover { color: var(--ch-text); background: var(--ch-chip-hover); }
-.ch-model-levels > button[aria-pressed="true"] { color: var(--ch-text); border-color: color-mix(in srgb, var(--ch-action, #7eabff) 58%, var(--ch-card-border)); background: var(--ch-selected); font-weight: 600; }
-.ch-model-levels > button:focus-visible { outline: 2px solid var(--ch-text); outline-offset: 1px; }
+.ch-reasoning-pop { position:fixed; z-index:10050; box-sizing:border-box; display:grid; gap:10px; padding:12px; border:1px solid var(--ch-card-border,#3a4352); border-radius:15px; background:#202632; color:#f2f5fa; box-shadow:0 16px 42px rgba(0,0,0,.46),inset 0 1px 0 rgba(255,255,255,.05); font:12px/1.4 "Microsoft YaHei UI",system-ui,sans-serif; }
+.ch-reasoning-pop header { display:grid; gap:3px; min-width:0; text-align:left; }
+.ch-reasoning-pop header span { color:#93a0b4; font-size:10.5px; letter-spacing:.08em; }
+.ch-reasoning-pop header strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#f5f7fb; font-size:13px; font-weight:600; }
+.ch-reasoning-pop > div { display:flex; flex-wrap:wrap; gap:6px; }
+.ch-reasoning-pop button { min-width:34px; min-height:28px; padding:3px 10px; border:1px solid rgba(255,255,255,.13); border-radius:999px; background:rgba(255,255,255,.035); color:#b8c3d4; font:inherit; font-size:11.5px; line-height:1.3; cursor:pointer; transition:background .13s,border-color .13s,color .13s; }
+.ch-reasoning-pop button:hover { color:#fff; background:rgba(255,255,255,.09); }
+.ch-reasoning-pop button[aria-pressed="true"] { color:#fff; border-color:#70a2ff; background:rgba(78,129,230,.28); font-weight:600; }
+.ch-reasoning-pop button:focus-visible { outline:2px solid #8ab4ff; outline-offset:2px; }
 .ch-check { width: 15px; height: 15px; margin-inline-start: auto; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-model-empty { padding: 8px; color: var(--ch-muted); font-size: 12px; }
 
