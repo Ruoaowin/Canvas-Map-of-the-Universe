@@ -19,10 +19,20 @@
   <meta name="msapplication-TileColor" content="#002FA7">
   <meta name="msapplication-TileImage" content="/icon-192.png">
 
+  <script>if(window.walangxDesktop)document.documentElement.classList.add('desktop-boot')</script>
+  <style>
+    .desktop-first-frame{display:none}
+    html.desktop-boot #app-loading:not(.is-error){position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;background:radial-gradient(ellipse at bottom,#631439 0%,#290e24 48%,#120d18 100%)}
+    html.desktop-boot #app-loading:not(.is-error) .app-loading__panel{display:none}
+    html.desktop-boot #app-loading:not(.is-error) .desktop-first-frame{display:grid;gap:16px;color:#fff3f6;font:15px/1.6 'Microsoft YaHei UI',sans-serif;letter-spacing:1px;text-align:center}
+    .desktop-first-frame i{width:206px;height:3px;overflow:hidden;border-radius:8px;background:#ffffff29}
+    .desktop-first-frame i::after{content:'';display:block;height:100%;background:linear-gradient(90deg,transparent,#ffdfcf,transparent);animation:boot-glint 1.2s ease-in-out infinite}
+    @keyframes boot-glint{from{transform:translateX(-95%)}to{transform:translateX(95%)}}
+    @media(prefers-reduced-motion:reduce){.desktop-first-frame i::after{animation:none}}
+  </style>
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/app-loading.css">
 
-  <script>if(window.walangxDesktop)document.documentElement.classList.add('desktop-boot')</script>
   <script>(function(){try{var c=JSON.parse(localStorage.getItem('_user_cache')||'null');var k=c&&c.id?'theme_user_'+c.id:'theme';var t=localStorage.getItem(k)||localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)}catch(e){}})()</script>
   <script>
     (function () {
@@ -51,6 +61,7 @@
 <link rel="stylesheet" href="/bg.css?v=20260712-bgfix"></head>
 <body>
   <div id="app-loading" role="status" aria-live="polite" aria-busy="true">
+    <div class="desktop-first-frame">正在载入创意工作台…<i aria-hidden="true"></i></div>
     <section class="app-loading__panel" aria-labelledby="app-loading-title">
       <header class="app-loading__brand">
         <img class="app-loading__logo" src="/favicon.png" alt="" width="44" height="44">
@@ -70,4 +81,3 @@
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
-

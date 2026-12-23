@@ -486,9 +486,9 @@
               @change="onCanvasImportToolFile"
             />
             <div
-              v-if="canvasMarquee"
+              ref="marqueeElement"
+              v-show="canvasMarquee"
               class="canvas-marquee"
-              :style="canvasMarqueeStyle"
             ></div>
             <div ref="canvasWorld" class="canvas-world" :class="{ 'has-prompt-floating': cards.some(isPromptCard) }" :style="canvasWorldStyle">
               <div
@@ -2948,6 +2948,7 @@ import DesktopAssetPage from './DesktopAssetPage.vue'
 import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
 import '../styles/vel-launch.css'
+import { pointerFrames } from '../utils/canvasPointerFrame.js'
 import StudioBootProgress from './StudioBootProgress.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
@@ -4539,7 +4540,9 @@ const gridSnapEnabled = ref(loadGridSnapEnabled())
 const promptInfoPinned = ref(loadPromptInfoPinned())
 const canvasPanning = ref(false)
 const canvasSpaceDown = ref(false)
-const canvasMarquee = ref(null) // {x1,y1,x2,y2} screen coords relative to viewport
+const canvasMarquee = shallowRef(null) // Only entering/leaving selection changes Vue state.
+const canvasCardIndex=computed(()=>new Map(cards.value.map(c=>[String(c.id),c])))
+const marqueeElement = ref(null)
 const showCanvasMiniMap = ref(true)
 /** Multi-select on infinite canvas (images + prompt cards). Separate from workbench selectedIds. */
 const canvasPickIds = ref([])
@@ -5845,6 +5848,7 @@ function resetCanvasTransientDom() {
   transientCanvasRects.clear()
 }
 function cancelCanvasSinglePointerGesture() {
+  pointerPaint.reset()
   clearCanvasMarqueeHold(canvasPointer)
   if (canvasPointer?.mode === 'group') applyTransientGroupOutline(canvasPointer.groupId, 0, 0)
   canvasMarquee.value = null
@@ -5944,7 +5948,7 @@ function onCanvasPointerDown(e) {
   const focusCandidate = onEmpty && isPlainCanvasClick(e) && isCanvasFocusSurface(e.target) &&
     !canvasPointer && !linkDragFromId.value && !hitsCanvasGroup(e.clientX, e.clientY)
   if (onEmpty) canvasViewport.value?.focus({preventScroll:true})
-  // 空格 / 中键：平移画布；左键在空白处长按后进入框选
+  // 空格 / 中键平移；鼠标拖动直接框选，触屏保留长按。
   const wantPan = e.button === 1 || canvasSpaceDown.value
   if (!onEmpty && !wantPan) return
   if (!focusCandidate) {
@@ -5986,20 +5990,19 @@ function onCanvasPointerDown(e) {
       viewTop: vr.top,
       holdTimer: null,
     }
-    ptr.holdTimer = setTimeout(() => {
+    ptr.beginMarquee = () => {
       if (canvasPointer !== ptr || ptr.mode !== 'marquee-pending') return
-      ptr.holdTimer = null
+      clearCanvasMarqueeHold(ptr)
       ptr.mode = 'marquee'
-      const viewportRect = canvasViewport.value?.getBoundingClientRect?.() || vr
-      ptr.viewLeft = viewportRect.left
-      ptr.viewTop = viewportRect.top
       canvasMarquee.value = {
         x1: ptr.x - ptr.viewLeft,
         y1: ptr.y - ptr.viewTop,
         x2: ptr.lastX - ptr.viewLeft,
         y2: ptr.lastY - ptr.viewTop,
       }
-    }, CANVAS_MARQUEE_HOLD_MS)
+      paintMarquee(canvasMarquee.value)
+    }
+    ptr.holdTimer = setTimeout(ptr.beginMarquee, CANVAS_MARQUEE_HOLD_MS)
     canvasPointer = ptr
     try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch {}
     e.preventDefault()
@@ -6137,6 +6140,18 @@ function onCanvasCardResizeKeydown(e, card) {
 }
 
 const transientCanvasRects = new Map()
+// Keep DOM handles only for the duration of the pointer gesture.
+function gestureElement(attr,id){
+  const world=canvasWorld.value
+  if(!world)return null
+  const ptr=canvasPointer
+  const cache=ptr && (ptr.domCache ||= new Map())
+  const key=attr+':'+id, previous=cache?.get(key)
+  if(previous?.isConnected && previous.getAttribute(attr)===String(id))return previous
+  const el=world.querySelector(canvasDomSelector(attr,id))
+  if(el)cache?.set(key,el)
+  return el
+}
 
 function canvasDomSelector(attribute, id) {
   const value = String(id ?? '')
@@ -6149,7 +6164,7 @@ function canvasDomSelector(attribute, id) {
 function applyTransientCardRect(card, rect) {
   if (!card || !rect) return
   transientCanvasRects.set(String(card.id), canvasNodeRect(rect))
-  const element = canvasWorld.value?.querySelector?.(canvasDomSelector('data-card-id', card.id))
+  const element = gestureElement('data-card-id',card.id)
   if (!element) return
   const base = canvasCardDefaultSize(card)
   const uiScale = isPromptCard(card) ? 1 : canvasNodeContentScale(rect.w, rect.h, base.w, base.h)
@@ -6170,7 +6185,7 @@ function applyTransientCardRect(card, rect) {
 function applyTransientCardTranslation(card, rect, origin) {
   if (!card || !rect || !origin) return
   transientCanvasRects.set(String(card.id), canvasNodeRect(rect))
-  const element = canvasWorld.value?.querySelector?.(canvasDomSelector('data-card-id', card.id))
+  const element = gestureElement('data-card-id',card.id)
   if (!element) return
   element.style.display = ''
   element.style.transform = `translate(${rect.x - origin.x}px, ${rect.y - origin.y}px)`
@@ -6179,7 +6194,7 @@ function applyTransientCardTranslation(card, rect, origin) {
 function applyTransientFrameRect(frame, rect) {
   if (!frame || !rect) return
   transientCanvasRects.set(String(frame.id), canvasNodeRect(rect))
-  const element = canvasWorld.value?.querySelector?.(canvasDomSelector('data-frame-id', frame.id))
+  const element = gestureElement('data-frame-id',frame.id)
   if (!element) return
   Object.assign(element.style, {
     display: '',
@@ -6193,7 +6208,7 @@ function applyTransientFrameRect(frame, rect) {
 function applyTransientFrameTranslation(frame, rect, origin) {
   if (!frame || !rect || !origin) return
   transientCanvasRects.set(String(frame.id), canvasNodeRect(rect))
-  const element = canvasWorld.value?.querySelector?.(canvasDomSelector('data-frame-id', frame.id))
+  const element = gestureElement('data-frame-id',frame.id)
   if (!element) return
   element.style.display = ''
   element.style.transform = `translate(${rect.x - origin.x}px, ${rect.y - origin.y}px)`
@@ -6201,9 +6216,7 @@ function applyTransientFrameTranslation(frame, rect, origin) {
 
 function commitTransientCanvasDom() {
   for (const [id, rect] of transientCanvasRects.entries()) {
-    const element = canvasWorld.value?.querySelector?.(
-      `${canvasDomSelector('data-card-id', id)},${canvasDomSelector('data-frame-id', id)}`,
-    )
+    const element = gestureElement(findCardById(id)?'data-card-id':'data-frame-id',id)
     if (!element) continue
     Object.assign(element.style, {
       transform: '',
@@ -6217,7 +6230,7 @@ function commitTransientCanvasDom() {
 
 function applyTransientGroupOutline(groupId, dx, dy) {
   if (!groupId) return
-  const element = canvasWorld.value?.querySelector?.(canvasDomSelector('data-group-id', groupId))
+  const element = gestureElement('data-group-id',groupId)
   if (element) element.style.transform = dx || dy ? `translate3d(${dx}px, ${dy}px, 0)` : ''
 }
 
@@ -6226,16 +6239,24 @@ function updateIncidentLinkDom(nodeIds) {
   for (const link of links) {
     const geometry = canvasLinkGeometry(canvasLinkEndpoint(link.from), canvasLinkEndpoint(link.to))
     if (!geometry) continue
-    const group = canvasWorld.value?.querySelector?.(canvasDomSelector('data-link-id', link.id))
+    const group = gestureElement('data-link-id',link.id)
     if (!group) continue
-    for (const path of group.querySelectorAll('path.canvas-link-hit, path.canvas-link-shadow, path.canvas-link-path, path.canvas-link-comet')) {
+    const cache=canvasPointer && (canvasPointer.linkParts ||= new Map())
+    let parts=cache?.get(group)
+    if(!parts){
+      parts={paths:group.querySelectorAll('path.canvas-link-hit, path.canvas-link-shadow, path.canvas-link-path, path.canvas-link-comet'),midpoint:group.querySelector('.canvas-link-mid')}
+      cache?.set(group,parts)
+    }
+    for (const path of parts.paths) {
       path.setAttribute('d', geometry.d)
     }
-    const midpoint = group.querySelector('.canvas-link-mid')
+    const midpoint = parts.midpoint
     if (midpoint) midpoint.setAttribute('transform', `translate(${geometry.mx} ${geometry.my})`)
   }
 }
 
+const pointerPaint=pointerFrames(()=>canvasPointer,paintCanvasPointer)
+onUnmounted(pointerPaint.reset)
 function onCanvasPointerMove(e) {
   if (canvasPinch) {
     if (canvasTouchPointers.has(e.pointerId)) {
@@ -6246,6 +6267,19 @@ function onCanvasPointerMove(e) {
     return
   }
   if (!canvasPointer || canvasPointer.id !== e.pointerId) return
+  if(canvasPointer.mode==='marquee-pending'){
+    const ptr=canvasPointer
+    ptr.lastX=e.clientX;ptr.lastY=e.clientY
+    if(Math.hypot(e.clientX-ptr.x,e.clientY-ptr.y)>=CANVAS_CLICK_SLOP){
+      ptr.focusClick=null
+      if(e.pointerType!=='touch')ptr.beginMarquee()
+    }
+    return
+  }
+  pointerPaint.move(e)
+}
+function paintCanvasPointer(e){
+  if(!canvasPointer || canvasPointer.id!==e.pointerId)return
   if (['pan', 'card', 'group', 'frame', 'card-resize', 'frame-resize'].includes(canvasPointer.mode)) holdCanvasMotion()
   const scale = currentCanvasCamera().scale || 1
   const dx = e.clientX - canvasPointer.x
@@ -6254,27 +6288,16 @@ function onCanvasPointerMove(e) {
     setCanvasRuntimeCamera({ ...currentCanvasCamera(), x: canvasPointer.ox + dx, y: canvasPointer.oy + dy }, { commitDelay: 240 })
     return
   }
-  if (canvasPointer.mode === 'marquee-pending') {
-    if (Math.hypot(dx, dy) >= CANVAS_CLICK_SLOP) canvasPointer.focusClick = null
-    canvasPointer.lastX = e.clientX
-    canvasPointer.lastY = e.clientY
-    return
-  }
   if (canvasPointer.mode === 'marquee') {
-    const viewport = canvasViewport.value
-    const vr = viewport?.getBoundingClientRect?.()
-    if (vr) {
-      canvasPointer.viewLeft = vr.left
-      canvasPointer.viewTop = vr.top
-    }
-    const lx = e.clientX - (canvasPointer.viewLeft || 0)
-    const ly = e.clientY - (canvasPointer.viewTop || 0)
-    const cur = canvasMarquee.value || { x1: lx, y1: ly, x2: lx, y2: ly }
-    canvasMarquee.value = { ...cur, x2: lx, y2: ly }
+    const cur=canvasMarquee.value
+    if(!cur)return
+    cur.x2=e.clientX-canvasPointer.viewLeft
+    cur.y2=e.clientY-canvasPointer.viewTop
+    paintMarquee(cur)
     return
   }
   if (canvasPointer.mode === 'card-resize') {
-    const card = cards.value.find(item => item.id === canvasPointer.cardId)
+    const card = findCardById(canvasPointer.cardId)
     if (!card) return
     ensureCanvasPointerHistory(canvasPointer)
     const next = resizeCanvasNodeSize({
@@ -6293,7 +6316,7 @@ function onCanvasPointerMove(e) {
     return
   }
   if (canvasPointer.mode === 'card') {
-    const card = cards.value.find(item => item.id === canvasPointer.cardId)
+    const card = findCardById(canvasPointer.cardId)
     if (!card) return
     canvasPointer.moved = Math.max(canvasPointer.moved || 0, Math.hypot(dx, dy))
     if ((canvasPointer.moved || 0) < 6) return
@@ -6301,6 +6324,7 @@ function onCanvasPointerMove(e) {
     ensureCanvasPointerHistory(canvasPointer)
     const x = snapCanvasCoordinate(canvasPointer.ox + dx / scale, gridSnapEnabled.value)
     const y = snapCanvasCoordinate(canvasPointer.oy + dy / scale, gridSnapEnabled.value)
+    if(canvasPointer.nextRect?.x===x && canvasPointer.nextRect.y===y)return
     const rect = rectOfCard(card)
     canvasPointer.nextRect = { ...rect, x, y, left: x, top: y, right: x + rect.w, bottom: y + rect.h, midX: x + rect.w / 2, midY: y + rect.h / 2 }
     applyTransientCardTranslation(card, canvasPointer.nextRect, { x: canvasPointer.ox, y: canvasPointer.oy })
@@ -6315,6 +6339,7 @@ function onCanvasPointerMove(e) {
     const sharedDelta = sharedSnappedDelta(canvasPointer.anchor, dx / scale, dy / scale, (value) => (
       snapCanvasCoordinate(value, gridSnapEnabled.value)
     ))
+    if(canvasPointer.sharedDelta?.dx===sharedDelta.dx && canvasPointer.sharedDelta.dy===sharedDelta.dy)return
     for (const origin of canvasPointer.origins || []) {
       const card = findCardById(origin.id)
       if (!card) continue
@@ -6367,10 +6392,11 @@ function onCanvasPointerMove(e) {
   }
 }
 function onCanvasLostPointerCapture(e) {
-  if (canvasPointer?.id === e.pointerId && canvasPointer.mode === 'marquee-pending') clearCanvasMarqueePointer()
+  if(canvasPointer?.id===e.pointerId){cancelCanvasSinglePointerGesture();releaseCanvasMotion()}
 }
 
 function clearCanvasMarqueePointer() {
+  pointerPaint.reset()
   clearCanvasMarqueeHold(canvasPointer)
   canvasMarquee.value = null
   canvasPointer = null
@@ -6384,6 +6410,7 @@ function onCanvasPointerUp(e) {
   }
   const ptr = canvasPointer
   if (!ptr || ptr.id !== e.pointerId) return
+  pointerPaint.finish(e)
   if (e.type === 'pointercancel' && (ptr.mode === 'marquee-pending' || ptr.mode === 'marquee')) {
     clearCanvasMarqueePointer()
     return
@@ -6524,7 +6551,9 @@ function applyMarqueeSelection(box, opts = {}) {
   const scale = camera.scale || 1
   const camX = camera.x || 0
   const camY = camera.y || 0
-  // box is viewport-local; convert to client rect for DOM hit-test (zoom-safe)
+  // One DOM pass for all rendered cards, including dynamically sized nodes.
+  const rendered=new Map()
+  for(const el of viewport?.querySelectorAll('.canvas-card[data-card-id]') || [])rendered.set(el.dataset.cardId,el)
   const left = Math.min(box.x1, box.x2) + (vr ? vr.left : 0)
   const top = Math.min(box.y1, box.y2) + (vr ? vr.top : 0)
   const right = Math.max(box.x1, box.x2) + (vr ? vr.left : 0)
@@ -6533,10 +6562,7 @@ function applyMarqueeSelection(box, opts = {}) {
   for (const c of cards.value) {
     let rLeft, rTop, rRight, rBottom
     if (viewport) {
-      const safeId = (typeof CSS !== 'undefined' && CSS.escape)
-        ? CSS.escape(String(c.id))
-        : String(c.id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-      const el = viewport.querySelector('[data-card-id="' + safeId + '"]')
+      const el = rendered.get(String(c.id))
       if (el) {
         const cr = el.getBoundingClientRect()
         if (cr.width > 1 && cr.height > 1) {
@@ -9661,7 +9687,7 @@ function rectOfCard(card) {
 }
 
 function findCardById(id) {
-  return cards.value.find(c => String(c.id) === String(id)) || null
+  return canvasCardIndex.value.get(String(id)) || null
 }
 
 // tick so DOM rect is fresh after Vue commits layout
@@ -19678,20 +19704,15 @@ function enforceCanvasLimit(extra = 0, opts = {}) {
   showModal.value = true
   return false
 }
-const canvasMarqueeStyle = computed(() => {
-  const m = canvasMarquee.value
-  if (!m) return { display: 'none' }
+function paintMarquee(m) {
+  const el=marqueeElement.value
+  if(!el)return
   const left = Math.min(m.x1, m.x2)
   const top = Math.min(m.y1, m.y2)
   const width = Math.abs(m.x2 - m.x1)
   const height = Math.abs(m.y2 - m.y1)
-  return {
-    left: left + 'px',
-    top: top + 'px',
-    width: width + 'px',
-    height: height + 'px',
-  }
-})
+  Object.assign(el.style,{left:'0',top:'0',transform:`translate3d(${left}px,${top}px,0)`,width:width+'px',height:height+'px'})
+}
 function clientToWorld(clientX, clientY) {
   const viewport = canvasViewport.value
   if (!viewport) return { x: 40, y: 40 }

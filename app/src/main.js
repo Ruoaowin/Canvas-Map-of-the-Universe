@@ -32,7 +32,18 @@ app.use(router)
 function finishBoot() {
   const loader = document.getElementById('app-loading')
   if (!loader) return
-  if (isDesktopStudio) { loader.remove(); return }
+  if (isDesktopStudio) {
+    // Keep the first frame through async route resolution; never reveal an empty root.
+    const root=document.getElementById('app')
+    if(!root || root.querySelector('.desktop-canvas-shell')){loader.remove();return}
+    const observer=new MutationObserver(()=>{
+      if(!root.querySelector('.desktop-canvas-shell'))return
+      observer.disconnect();clearTimeout(timeout);requestAnimationFrame(()=>loader.remove())
+    })
+    const timeout=setTimeout(()=>{observer.disconnect();showBootError(new Error('工作台界面未就绪'))},15000)
+    observer.observe(root,{childList:true,subtree:true})
+    return
+  }
   loader.setAttribute('aria-busy', 'false')
   loader.classList.add('is-leaving')
   window.setTimeout(() => loader.remove(), 240)

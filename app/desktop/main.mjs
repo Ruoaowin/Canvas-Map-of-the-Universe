@@ -750,6 +750,7 @@ async function boot() {
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
+    backgroundColor: '#120d18',
     autoHideMenuBar: true,
     title: '浪浪创意工作台',
     ...(app.isPackaged ? {} : { icon: join(root, 'build', 'icon.png') }),
@@ -762,11 +763,27 @@ async function boot() {
       webviewTag: false,
     },
   })
-  window.once('ready-to-show', () => {
-    if (!window || window.isDestroyed()) return
-    if (savedWindow.maximized) window.maximize()   // 默认全屏
-    window.show()
+  // The compositor may signal ready while only the background has painted.
+  // Keep the launcher visible until the document also has a first frame.
+  const initialWindow=window
+  let shown=false,paintReady=false,documentReady=false,showFallback
+  function showInitial(force=false){
+    if(shown || initialWindow.isDestroyed() || quitInProgress || (!force && !(paintReady && documentReady)))return
+    shown=true
+    clearTimeout(showFallback)
+    if(savedWindow.maximized)initialWindow.maximize()
+    initialWindow.show()
+  }
+  initialWindow.once('ready-to-show',()=>{
+    paintReady=true
+    showFallback=setTimeout(()=>showInitial(true),2500)
+    showInitial()
   })
+  initialWindow.webContents.once('dom-ready',()=>{
+    initialWindow.webContents.executeJavaScript('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+      .then(()=>{documentReady=true;showInitial()}).catch(()=>{})
+  })
+  initialWindow.once('closed',()=>clearTimeout(showFallback))
   for (const eventName of ['resize', 'move', 'maximize', 'unmaximize', 'close']) {
     window.on(eventName, scheduleWindowStateSave)
   }

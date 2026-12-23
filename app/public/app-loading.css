@@ -24,13 +24,7 @@
   transition: opacity .22s ease, visibility 0s linear .22s;
 }
 
-/* Desktop paints this static dark base until the Vue launch layer is ready.
-   Onboarding and startup errors keep their own real interfaces. */
-html.desktop-boot #app-loading:not(.is-error) {
-  background: #080001;
-  transition: none;
-}
-html.desktop-boot #app-loading:not(.is-error) .app-loading__panel { display: none; }
+/* The desktop first frame is inline in index.html, independent of Vue. */
 
 html[data-theme="light"] #app-loading {
   --boot-page: var(--ui-background, #f2f3f5);
