@@ -86,6 +86,11 @@ export function synthesize(name, rate=24000){
     const mean=ch.reduce((a,b)=>a+b,0)/length
     for(let i=0;i<length;i++)ch[i]=(ch[i]-mean*(1-Math.cos(tau*i/(length-1))))*gain
   }
+  // Fade after normalization so the gain stage cannot undo the soft attack.
+  if(name==='complete'){
+    const rise=Math.round(rate*.145)
+    for(const ch of channels)for(let i=0;i<rise;i++)ch[i]*=smooth(i/rise)
+  }
   return channels
 }
 
