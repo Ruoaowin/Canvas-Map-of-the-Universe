@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { updateBytes, updatePhaseLabel, updateRemaining } from '../utils/updateNotice.js'
+import { groupBulletins } from '../utils/updateBulletins.js'
 import DesktopSettingsIcon from './DesktopSettingsIcon.vue'
 
 const props = defineProps({ notice: Object, state: Object, version: String, theme: String, pending: Boolean, draftSource: String })
@@ -21,13 +22,7 @@ const resources = [
   { id: 'checksum', label: '校验值', url: 'https://walangx.cn/downloads/studio/SHA256SUMS.txt', title: '查看官网最新版 SHA-256 校验值' },
 ]
 const links = computed(() => props.notice.liveId || !props.notice.mirrorAvailable ? [] : resources.filter(item => props.notice.notes.includes(item.url)))
-const notes = computed(() => props.notice.notes.split(/\r?\n/).map(line => {
-  for (const item of resources) {
-    line = line.replace(/\[([^\]]+)\]\((https:\/\/[^)]+)\)/g, (full, label, url) => url === item.url ? '' : full)
-    if (line.trim() === item.url) line = ''
-  }
-  return line.trim().replace(/^#{1,6}\s+/, '').replace(/^[-*]\s+/, '').replace(/^[·|•\s]+|[·|•\s]+$/g,'')
-}).filter(line => line && line !== '本次更新'))
+const bulletins = computed(() => groupBulletins(props.notice.notes, { current:props.version, latest:props.notice.latest }))
 const label = computed(() => props.state.rollback ? `回滚包 v${props.state.rollback} · ${updatePhaseLabel(props.state)}` : updatePhaseLabel(props.state))
 const routeLabel = computed(() => {
   const { source, route } = props.state
@@ -61,8 +56,24 @@ onBeforeUnmount(() => modal.value?.close())
         <h2 id="update-notice-title">{{ phase === 'ready' ? '新版已就绪，立即更新吗？' : phase === 'idle' ? '发现新版本' : '工作台更新' }}</h2>
         <p id="update-notice-desc">v{{ version }} → v{{ notice.latest }}<template v-if="total"> · Windows x64<template v-if="!showProgress"> · {{ updateBytes(total) }}</template></template></p>
       </header>
-      <ul v-if="notes.length" class="update-notice-notes" tabindex="0" aria-label="更新内容">
-        <li v-for="(line, i) in notes" :key="i">{{ line }}</li>
+      <div v-if="bulletins.structured" class="update-bulletins">
+        <section v-if="bulletins.relevant.length" class="update-current-range" aria-label="本次跨版本更新内容">
+          <article v-for="section in bulletins.relevant" :key="section.version" class="update-version-card">
+            <h3>{{ section.title }}<span>v{{ section.version }}</span></h3>
+            <p v-for="(line,i) in section.summary" :key="i">{{ line }}</p>
+          </article>
+        </section>
+        <div v-if="bulletins.recent.length" class="update-older">
+          <strong class="update-older-title">更早版本 · 近期 {{ bulletins.recent.length }} 条</strong>
+          <details v-for="section in bulletins.recent" :key="section.version" class="update-older-entry">
+            <summary>{{ section.title }}<span>v{{ section.version }}</span></summary>
+            <p v-for="(line,i) in section.summary" :key="i">{{ line }}</p>
+          </details>
+        </div>
+        <button type="button" class="update-history-link" @click="$emit('manual','release')">在 GitHub 查看完整版本历史 ↗</button>
+      </div>
+      <ul v-else-if="bulletins.flat.length" class="update-notice-notes" tabindex="0" aria-label="更新内容">
+        <li v-for="(line, i) in bulletins.flat" :key="i">{{ line }}</li>
       </ul>
       <div v-if="phase !== 'idle' || state.error || !notice.size" class="status-block">
         <div class="status-line">
@@ -128,6 +139,21 @@ h2 { font-size: 20px; line-height: 1.4; font-weight: 650; }
 p, .metrics { font-size: 13px; color: var(--sub); }
 ul { list-style: none; padding: 0; max-height: none; overflow: visible; }
 li + li { margin-top: 8px; }
+.update-bulletins { display: grid; gap: 12px; min-width: 0; }
+.update-current-range { display: grid; gap: 16px; }
+.update-version-card h3 { margin: 0 0 6px; font-size: 15px; line-height: 1.5; font-weight: 650; }
+.update-version-card h3 span,.update-older-entry h4 span { margin-inline-start: 8px; font-size: 11px; font-weight: 500; color: var(--sub); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.update-version-card p { font-size: 13px; line-height: 1.65; color: var(--sub); }
+.update-version-card p + p { margin-top: 6px; }
+.update-older { border-top: 1px solid var(--wash); padding-top: 10px; font-size: 11.5px; color: var(--sub); }
+.update-older-title { display: block; margin-bottom: 3px; font-size: 11.5px; font-weight: 550; }
+.update-older-entry { padding: 2px 0; }
+.update-older-entry > summary { cursor: pointer; font-size: 11.5px; line-height: 1.5; font-weight: 450; list-style-position: inside; }
+.update-older-entry > summary span,.update-older-entry > summary + p { margin-inline-start: 0; }
+.update-older-entry > summary span { margin-inline-start: 6px; opacity: .65; font-weight: 400; }
+.update-older-entry p { font-size: 11.5px; line-height: 1.55; color: color-mix(in srgb,var(--sub) 82%,transparent); }
+.update-notice-panel > .update-bulletins + .status-block { margin-top: 0; }
+.update-notice button.update-history-link { justify-self: start; min-height: 30px; padding: 0 10px; border: 1px solid var(--wash); border-radius: 8px; background: transparent; font-size: 11.5px; color: var(--sub); }
 .status-line, .metrics, .update-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .status-line, .metrics { font-variant-numeric: tabular-nums; justify-content: space-between; }
 .problem { color: var(--danger); }
