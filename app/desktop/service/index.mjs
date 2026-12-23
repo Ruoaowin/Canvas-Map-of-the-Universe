@@ -27,7 +27,7 @@ import { downloadRemoteMedia } from './media-proxy.js';
 import { saveVisibleOriginal } from './image-original-file.js';
 import { exportAssetOriginals } from './asset-export.mjs';
 import { desktopError, openAssets, openStore } from './store.js';
-import { createTaskService, taskRuntimeConfig, TASK_CONCURRENCY_MAX } from './tasks.js';
+import { createTaskService, taskRuntimeConfig, upgradeTaskRuntimeConfig, TASK_CONCURRENCY_MAX } from './tasks.js';
 import { createUpstream } from './upstream.js';
 import { createReferenceHost } from './reference-host.js';
 import { prepareReferences } from './reference-images.js';
@@ -153,6 +153,9 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     const saved = store.read('preferences', 'canvasResults');
     return resultPreferenceError(saved) ? defaultResultPreferences() : { transport: 'auto', autoExpandSvgLayers: false, ...saved };
   };
+  const savedRuntime = store.read('preferences', 'runtime');
+  const upgradedRuntime = upgradeTaskRuntimeConfig(savedRuntime);
+  if (upgradedRuntime) store.write('preferences', 'runtime', upgradedRuntime);
   const runtimePreferences = () => taskRuntimeConfig(store.read('preferences', 'runtime'));
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
   const mediaSelection = createMediaSelectionService({ store, models });

@@ -15,8 +15,23 @@ const active = new Set(['submitting', 'processing']);
 const keyPattern = /^[A-Za-z0-9_-]{1,160}$/;
 export const taskRequestId = task => task.batchAttempt > 1 ? `${task.id}-attempt-${task.batchAttempt}` : task.id;
 const array = value => Array.isArray(value) ? value.filter(Boolean) : [];
-export const TASK_CONCURRENCY_DEFAULT = 4;
-export const TASK_CONCURRENCY_MAX = 16;
+export const TASK_CONCURRENCY_DEFAULT = 20;
+export const TASK_CONCURRENCY_MAX = 64;
+const TASK_CONCURRENCY_LEGACY_MAX = 16;
+/** Old runtime preferences capped concurrency at 16; raise them once when loading. */
+export function upgradeTaskRuntimeConfig(input) {
+  if (!input || typeof input !== 'object') return null;
+  let changed = false;
+  const next = { ...input };
+  for (const key of ['maxConcurrentTasks', 'maxConcurrentPerChannel', 'maxConcurrentPerModel']) {
+    const value = Number(next[key]);
+    if (Number.isInteger(value) && value >= 1 && value <= TASK_CONCURRENCY_LEGACY_MAX) {
+      next[key] = TASK_CONCURRENCY_DEFAULT;
+      changed = true;
+    }
+  }
+  return changed ? next : null;
+}
 export function taskRuntimeConfig(input = {}) {
   const requested = Number(input?.maxConcurrentTasks);
   const positive = (value, max = 10000, fallback = null) => Number.isInteger(value) && value >= 1 && value <= max ? value : fallback;
