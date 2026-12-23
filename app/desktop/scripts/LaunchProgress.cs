@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -39,15 +41,76 @@ internal sealed class LaunchProgress : IDisposable
 
     private sealed class PanelWindow : Form
     {
+        private const int W=470, H=206;
+        private readonly byte[] mask, pixels=new byte[W*H*4];
+        private readonly long[] offsets=new long[90];
+        private readonly int[] sizes=new int[90];
+        private readonly BinaryReader frames;
+        private int last=-1;
+        [StructLayout(LayoutKind.Sequential, Pack=1)]
+        private struct Blend { public byte Op, Flags, Alpha, Format; }
+        [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dest, ref Point pos, ref Size size, IntPtr src, ref Point origin, int key, ref Blend blend, int flags);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
+        protected override CreateParams CreateParams {
+            get { var cp=base.CreateParams; cp.ExStyle |= 0x80000 | 0x08000000 | 0x80; return cp; }
+        }
         protected override bool ShowWithoutActivation { get { return true; } }
         public PanelWindow() {
-            DoubleBuffered = true;
+            frames=new BinaryReader(typeof(LaunchProgress).Assembly.GetManifestResourceStream("VelGlass.frames"));
+            mask=frames.ReadBytes(W*H);
+            for (int i=0;i<offsets.Length;i++) {
+                sizes[i]=frames.ReadInt32(); offsets[i]=frames.BaseStream.Position;
+                if(sizes[i]<=0 || sizes[i]>1048576 || sizes[i]+offsets[i]>frames.BaseStream.Length)throw new InvalidDataException();
+                frames.BaseStream.Seek(sizes[i],SeekOrigin.Current);
+            }
             ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterScreen;
+            StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.None;
-            BackColor = Color.FromArgb(27, 18, 34);
-            ClientSize = new Size(410, 126);
+            AutoScaleMode=AutoScaleMode.None;
+            ClientSize = new Size(W,H);
+            Rectangle area=Screen.FromPoint(Cursor.Position).WorkingArea;
+            Location=new Point(area.Left+(area.Width-W)/2,area.Top+(area.Height-H)/2);
             Text = "浪浪创意工作台";
+        }
+        protected override void Dispose(bool disposing) {
+            if(disposing && frames!=null)frames.Dispose();
+            base.Dispose(disposing);
+        }
+        public void Render(int index,string status) {
+            if(AccessibleDescription!=status)AccessibleDescription=status;
+            if(index==last)return;
+            frames.BaseStream.Position=offsets[index];
+            using(var stream=new MemoryStream(frames.ReadBytes(sizes[index])))
+            using(var image=new Bitmap(stream))
+            using(var surface=new Bitmap(W,H,PixelFormat.Format32bppPArgb)) {
+                using(var g=Graphics.FromImage(surface))g.DrawImageUnscaled(image,0,0);
+                var data=surface.LockBits(new Rectangle(0,0,W,H),ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+                try {
+                    Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+                    for(int i=0;i<mask.Length;i++) {
+                        int a=mask[i],j=i*4;
+                        if(a==255)continue;
+                        for(int k=0;k<3;k++)pixels[j+k]=(byte)((pixels[j+k]*a+127)/255);
+                        pixels[j+3]=(byte)a;
+                    }
+                    Marshal.Copy(pixels,0,data.Scan0,pixels.Length);
+                } finally {surface.UnlockBits(data);}
+                IntPtr dc=CreateCompatibleDC(IntPtr.Zero), bitmap=IntPtr.Zero, old=IntPtr.Zero;
+                try {
+                    bitmap=surface.GetHbitmap(Color.FromArgb(0));old=SelectObject(dc,bitmap);
+                    Point pos=Location, origin=Point.Empty;Size size=new Size(W,H);
+                    var blend=new Blend{Alpha=255,Format=1};
+                    if(!UpdateLayeredWindow(Handle,IntPtr.Zero,ref pos,ref size,dc,ref origin,0,ref blend,2))throw new InvalidOperationException();
+                    last=index;
+                } finally {
+                    if(old!=IntPtr.Zero)SelectObject(dc,old);
+                    if(bitmap!=IntPtr.Zero)DeleteObject(bitmap);
+                    DeleteDC(dc);
+                }
+            }
         }
     }
 
@@ -55,31 +118,11 @@ internal sealed class LaunchProgress : IDisposable
     {
         try {
             using (var form = new PanelWindow())
-            using (var timer = new System.Windows.Forms.Timer())
-            using (var title = new Font("Microsoft YaHei UI", 11, FontStyle.Bold))
-            using (var label = new Font("Microsoft YaHei UI", 9))
-            using (var muted = new SolidBrush(Color.FromArgb(215, 199, 222)))
-            using (var accent = new SolidBrush(Color.FromArgb(255, 183, 195)))
-            using (var track = new SolidBrush(Color.FromArgb(71, 52, 79))) {
+            using (var timer = new System.Windows.Forms.Timer()) {
                 bool motion = SystemInformation.UIEffectsEnabled;
                 timer.Interval = motion ? 40 : 180;
                 long nextCheck = 0;
-                form.Paint += delegate(object sender, PaintEventArgs e) {
-                    Graphics g = e.Graphics;
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    double t = clock.Elapsed.TotalSeconds;
-                    g.FillEllipse(accent, 24, 30, 8, 8);
-                    g.DrawString("浪浪创意工作台", title, Brushes.White, 42, 21);
-                    string elapsed = ((int)t).ToString() + " 秒";
-                    g.DrawString(elapsed, label, muted, 385-g.MeasureString(elapsed,label).Width, 24);
-                    g.DrawString(stage, label, muted, 22, 57);
-                    g.FillRectangle(track,24,96,362,4);
-                    float x = motion ? (float)(24+143*(1-Math.Cos(t*3.2))) : 167;
-                    using (var light = new LinearGradientBrush(new RectangleF(x,96,76,4),track.Color,accent.Color,0f)) {
-                        light.SetBlendTriangularShape(.5f);
-                        g.FillRectangle(light,x,96,76,4);
-                    }
-                };
+                long firstFrame=-1;
                 timer.Tick += delegate {
                     if (stopped) { Application.ExitThread(); return; }
                     long ms = clock.ElapsedMilliseconds;
@@ -91,8 +134,12 @@ internal sealed class LaunchProgress : IDisposable
                             if (app.HasExited || app.MainWindowHandle != IntPtr.Zero) { Application.ExitThread(); return; }
                         } catch { Application.ExitThread(); return; }
                     }
-                    if (!form.Visible && ms >= 250) form.Show();
-                    if (form.Visible) form.Invalidate();
+                    if(ms<250)return;
+                    if(firstFrame<0)firstFrame=ms;
+                    try {
+                        form.Render(motion?(int)(((ms-firstFrame)/40)%90):0,stage);
+                        if(!form.Visible)form.Show();
+                    } catch { Application.ExitThread(); }
                 };
                 form.FormClosed += delegate { stopped = true; Application.ExitThread(); };
                 timer.Start();
