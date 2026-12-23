@@ -87,7 +87,7 @@ export function createImageBatchService({ store, tasks, resolveAccount, reviewCo
       const receipt = task ? tasks.view(task) : {};
       const progress = Math.max(0, Math.min(100, Number(receipt.progress) || 0));
       const expected = Math.max(1, Number(target.count) || 1);
-      return { targetId, taskId, ...target, ...(partitionByTarget.has(targetId) ? { childId:partitionByTarget.get(targetId) } : {}), status, progress: status === 'completed' ? 100 : progress,
+      return { targetId, taskId, ...target, ...(task?.title ? {title:task.title} : {}), ...(task?.prompt ? {prompt:task.prompt} : {}), ...(partitionByTarget.has(targetId) ? { childId:partitionByTarget.get(targetId) } : {}), status, progress: status === 'completed' ? 100 : progress,
         attempt: task?.batchAttempt || 1, requestId: task ? taskRequestId(task) : taskId,
         expectedOutputs: expected, returnedOutputs: receipt.outputs?.length || 0, outputs: receipt.outputs || [], error: receipt.error, pollError: receipt.pollError, submission: receipt.submission || null, model: receipt.model, modelId: receipt.modelId };
     });

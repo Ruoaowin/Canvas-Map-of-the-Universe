@@ -261,7 +261,10 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   }
   async function edit(id, body) {
     const row = requireTask(id);
-    lockBatchMutation(row);
+    if(row.batchProposalId){
+      if(body.batchProposalId!==row.batchProposalId)throw desktopError('请在当前批量任务总卡上操作','DESKTOP_BATCH_REQUIRED',409);
+      if(Object.keys(body).some(key=>!['title','prompt','batchProposalId'].includes(key)))throw desktopError('批量任务卡仅支持修改标题和提示词，模型或参数请使用计划控件','DESKTOP_BATCH_EDIT_FIELD',400);
+    } else lockBatchMutation(row);
     if (row.status !== 'confirmation_required') throw desktopError('任务已确认，无法修改', 'DESKTOP_TASK_ALREADY_STARTED', 409);
     const assertAttachmentAccount = await verifyAttachmentAccount(row);
     let selection=row.selection, platformAccount=row.platformAccount;
@@ -276,7 +279,12 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     if (platformAccount && row.attachmentAccount !== undefined && platformAccount !== row.attachmentAccount) throw agentAccountChanged();
     const current=requireTask(id);
     if(current.status!=='confirmation_required'||current.updatedAt!==row.updatedAt) throw desktopError('任务状态已变化，请刷新后重试','TASK_CHANGED',409);
-    return update(row, { selection,platformAccount, prompt: promptText(body.prompt ?? row.prompt), parameters: parametersFor({...row,selection}, body.parameters || body) });
+    let title=row.title;
+    if(body.title!==undefined){
+      if(typeof body.title!=='string'||!body.title.trim())throw desktopError('任务标题不能为空','DESKTOP_TASK_TITLE_INVALID',422);
+      title=body.title.trim().slice(0,120);
+    }
+    return update(row, { selection,platformAccount, title, prompt: promptText(body.prompt ?? row.prompt), parameters: parametersFor({...row,selection}, body.parameters || body) });
   }
 
   async function platformRequest(task, path, body, signal) {

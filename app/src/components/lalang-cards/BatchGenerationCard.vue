@@ -35,13 +35,15 @@
         <details class="batch-prompt">
           <summary>
             <span class="batch-row">
-              <strong>{{ item.title }}</strong>
+              <input v-if="isEditing(item,'title')" ref="editInput" v-model="editDraft" class="batch-title-input" maxlength="120" aria-label="编辑任务标题" @click.stop @dblclick.stop @keydown.enter.prevent="saveEdit(item)" @keydown.esc.prevent="cancelEdit" @blur="saveEdit(item,true)" />
+              <strong v-else title="双击编辑标题" @dblclick.prevent.stop="beginEdit(item,'title')">{{ item.title }}</strong>
               <span v-if="item.status !== 'confirmation_required' && item.status !== 'expired'" class="batch-state">{{ item.status === 'completed' && item.returnedOutputs < item.expectedOutputs ? `结果不足 ${item.returnedOutputs}/${item.expectedOutputs}` : stateLabel[item.status] }}<template v-if="item.progress && item.status !== 'completed'"> {{ item.progress }}%</template></span>
             </span>
             <span class="batch-meta">{{ taskFacts(item, !sharedModel) }}<span class="batch-prompt-label">提示词 <span class="batch-chevron" aria-hidden="true"></span></span></span>
           </summary>
           <p v-if="sharedModel" class="batch-bound">模型：{{ sharedModel }}</p>
-          <p>{{ item.prompt }}</p>
+          <textarea v-if="isEditing(item,'prompt')" ref="editInput" v-model="editDraft" class="batch-prompt-input" rows="5" maxlength="32000" aria-label="编辑任务提示词" @click.stop @keydown.ctrl.enter.prevent="saveEdit(item)" @keydown.meta.enter.prevent="saveEdit(item)" @keydown.esc.prevent="cancelEdit" @blur="saveEdit(item,true)"></textarea>
+          <p v-else title="双击编辑提示词" @dblclick.prevent.stop="beginEdit(item,'prompt')">{{ item.prompt }}</p>
         </details>
         <div v-if="waiting && modelGroupFor(item)" class="batch-task-model" @click.stop>
           <span>此任务模型</span>
@@ -74,7 +76,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import MediaModelPicker from './MediaModelPicker.vue'
 import CustomSelect from '../CustomSelect.vue'
 import { taskFacts } from './generationPlanPresentation.js'
@@ -85,6 +87,35 @@ const props = defineProps({ locator: { type: Object, required: true }, api: { ty
 const emit = defineEmits(['open'])
 const isCurrentContext = computed(() => props.isCurrent())
 const batch = shallowRef(null), busy = ref(false), error = ref('')
+const editing = ref(null), editDraft = ref(''), editSaving = ref(false), editInput = ref(null)
+const isEditing = (item, field) => editing.value?.taskId === item.taskId && editing.value?.field === field
+function beginEdit(item, field) {
+  if (!waiting.value || busy.value || switching.value || refreshing.value || taskModelBusy.value || props.disabled) return
+  editing.value = { taskId:item.taskId, field }
+  editDraft.value = field === 'title' ? item.title : item.prompt
+  nextTick(() => { editInput.value?.focus?.(); if(field==='title')editInput.value?.select?.() })
+}
+function cancelEdit() { editDraft.value = ''; editing.value = null }
+async function saveEdit(item, fromBlur = false) {
+  const current = editing.value
+  if (!current || current.taskId !== item.taskId || editSaving.value) return
+  const value = editDraft.value.trim(), original = current.field === 'title' ? item.title : item.prompt
+  if (value === original) { cancelEdit(); return }
+  if (!value) {
+    cancelEdit()
+    error.value = current.field === 'title' ? '任务标题不能为空。' : '任务提示词不能为空。'
+    if (!fromBlur) nextTick(() => { void poll() })
+    return
+  }
+  editing.value = null; editSaving.value = true; error.value = ''
+  try {
+    await props.api('PUT', `/api/desktop/tasks/${encodeURIComponent(item.taskId)}`, { [current.field]: value, batchProposalId: batch.value.batchProposalId })
+    await poll()
+  } catch (reason) {
+    error.value = reason.message || '任务内容保存失败，请稍后重试。'
+    void poll()
+  } finally { editSaving.value = false; editDraft.value = '' }
+}
 const taskModels = shallowRef(null), taskModelBusy = ref(false)
 const deliveryBusy = ref(false), deliveryNotice = ref('')
 const goalId = useId(), goalOpen = ref(false), switching = ref(false), refreshing = ref(false)
@@ -299,6 +330,11 @@ onBeforeUnmount(() => { disposed = true; epoch++; clearTimeout(timer) })
 .batch-item::before { content: counter(batch-item, decimal-leading-zero); position: absolute; left: 0; top: 11px; font-size: 12px; color: var(--plan-muted); font-variant-numeric: tabular-nums; }
 .batch-row { gap: 2px 8px; align-items: baseline; }
 .batch-row strong { min-width: 0; font-weight: 600; }
+.batch-title-input,.batch-prompt-input { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--plan-line); border-radius: 7px; background: var(--plan-surface); color: var(--plan-ink); font: inherit; outline: none; }
+.batch-title-input { height: 28px; padding: 2px 7px; font-weight: 600; }
+.batch-prompt-input { display: block; margin-top: 6px; padding: 6px 8px; resize: vertical; line-height: 1.55; white-space: pre-wrap; }
+.batch-title-input:focus,.batch-prompt-input:focus { border-color: var(--plan-action); box-shadow: 0 0 0 2px color-mix(in srgb, var(--plan-action) 22%, transparent); }
+.batch-row strong[title^="双击"],.batch-prompt p[title^="双击"] { cursor: text; }
 .batch-state,.batch-meta,.batch-prompt .batch-bound { color: var(--plan-muted); font-size: 12px; }
 .batch-item.is-completed .batch-state { color: var(--desk-success, var(--ui-success, var(--plan-ink))); }
 .batch-meta { margin-top: 2px; gap: 2px 12px; }

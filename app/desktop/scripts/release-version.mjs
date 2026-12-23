@@ -253,7 +253,11 @@ if (!options['skip-build'] && !options['dry-run']) {
       const { desktopUpdateHistory } = await import(pathToFileURL(join(workspace,'app','src','data','desktopUpdateHistory.js')).href+'?release='+Date.now())
       const currentNotes = desktopUpdateHistory.find(row => row.version === nextVersion)
       if (!currentNotes?.title || !currentNotes?.summary) fail(`缺少 v${nextVersion} 的真实更新记录，不能使用默认占位公告发布`)
-      notesArgs = ['--notes', `# 浪浪创意工作台 v${nextVersion}\n\n## ${currentNotes.title}\n\n${currentNotes.summary}\n`]
+      // Installer updates can skip versions. Include every recent recorded
+      // release through this one so skipping 188→191 never drops 189/190.
+      const cumulativeIndex = desktopUpdateHistory.findIndex(row => row.version === nextVersion)
+      const cumulative = desktopUpdateHistory.slice(0, cumulativeIndex + 12)
+      notesArgs = ['--notes', `# 浪浪创意工作台 v${nextVersion} 更新内容\n\n${cumulative.map(row => `## ${row.title}${row.version === nextVersion ? '' : `（v${row.version}）`}\n\n${row.summary}`).join('\n\n')}\n`]
     }
     git(['tag', '-a', tag, '-m', `Walangx Studio ${nextVersion}`], mirror)
     push(`refs/tags/${tag}`)
