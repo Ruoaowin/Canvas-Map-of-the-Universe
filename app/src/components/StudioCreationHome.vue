@@ -414,6 +414,18 @@
                     @input="setParam(group.key, $event.target.value)"
                   />
                 </template>
+                <template v-else-if="group.kind === 'model'">
+                  <select
+                    class="ch-text ch-param-model-select"
+                    :data-ch="`param-${group.key}`"
+                    :value="group.value"
+                    :aria-label="group.label"
+                    :disabled="busy"
+                    @change="chooseModel($event.target.value)"
+                  >
+                    <option v-for="option in group.options" :key="option.value" :value="option.value">{{ option.label }}</option>
+                  </select>
+                </template>
                 <template v-else>
                   <button
                     v-if="group.autoOption"
@@ -1087,8 +1099,9 @@ const paramGroups = computed(() => {
   const mode = currentMode.value
   const params = activeParams.value
   const model = currentModel.value || {}
+  const modelGroup = { key:'modelId', label:'模型', kind:'model', value:params.modelId, options:currentModels.value.map(item=>({value:item.id,label:modelLabel(item)})) }
   if (mode === 'agent') {
-    const groups = [{
+    const groups = [{ ...modelGroup }, {
       key: 'useHistory', label: '连续对话', kind: 'switch',
       value: params.useHistory, onLabel: params.useHistory ? '记住对话' : '单次提问',
     }, {
@@ -1116,7 +1129,7 @@ const paramGroups = computed(() => {
   }
   if (mode === 'image') {
     const ratioValues = applyOptionPrefs('image', 'ratio', imageRatioChoices(model)).map((option) => option.value)
-    const groups = [{
+    const groups = [{ ...modelGroup }, {
       key: 'ratio', label: '比例', kind: 'choice',
       autoOption: ratioValues.includes('auto') ? { value: 'auto', label: '自动' } : null,
       gridOptions: ratioValues.filter((value) => value !== 'auto').map((value) => ({ value, label: value })),
@@ -1152,7 +1165,7 @@ const paramGroups = computed(() => {
     return groups.filter((group) => !isGroupHidden('image', group.key))
   }
   if (mode === 'video') {
-    const groups = [{
+    const groups = [{ ...modelGroup }, {
       key: 'ratio', label: '比例', kind: 'choice', value: params.ratio,
       options: applyOptionPrefs('video', 'ratio', videoRatioChoices(model)),
     }]
@@ -1187,7 +1200,7 @@ const paramGroups = computed(() => {
     }
     return groups.filter((group) => !isGroupHidden('video', group.key))
   }
-  return [{
+  return [modelGroup, {
     key: 'voice', label: '音色', kind: 'text', value: params.voice,
     datalist: 'ch-voice-options', maxlength: 100,
   }]
@@ -1698,7 +1711,7 @@ function chooseModel(id) {
 
 function requestParams(mode) {
   const params = drafts[mode].params
-  if (mode === 'agent') return { useHistory: params.useHistory === true, contextWindow: params.contextWindow, autoCompact: params.autoCompact === true, compactThreshold: Number(params.compactThreshold) || COMPACT_THRESHOLD_DEFAULT }
+  if (mode === 'agent') return { reasoningLevel: params.reasoningLevel || 'auto', useHistory: params.useHistory === true, contextWindow: params.contextWindow, autoCompact: params.autoCompact === true, compactThreshold: Number(params.compactThreshold) || COMPACT_THRESHOLD_DEFAULT }
   if (mode === 'image') {
     const model = currentModel.value || {}
     return {
@@ -2644,6 +2657,8 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-switch i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--ch-muted); transition: left .14s ease, background-color .14s ease; }
 .ch-switch[aria-checked="true"] i { background: var(--ch-accent); }
 .ch-switch[aria-checked="true"] i::after { left: 14px; background: #fff; }
+.ch-param-model-select { appearance:auto; width:min(260px,100%); cursor:pointer; text-overflow:ellipsis; }
+.ch-param-model-select option { color:#f4f6fa; background:#242a36; }
 .ch-text {
   width: min(220px, 100%);
   min-height: 28px;
