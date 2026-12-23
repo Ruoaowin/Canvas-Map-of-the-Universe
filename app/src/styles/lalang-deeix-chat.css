@@ -254,8 +254,8 @@
   position-area: block-start span-inline-end;
   position-try-fallbacks: flip-block;
   justify-self: start;
-  width: min(208px, calc(100vw - 24px));
-  max-height: min(260px, calc(100dvh - 24px));
+  width: min(248px, calc(100vw - 24px));
+  max-height: min(380px, calc(100dvh - 24px));
   overflow: auto;
   overscroll-behavior: contain;
   margin: 8px 0;
@@ -274,6 +274,16 @@
 .agent-context-options {
   display: grid;
 }
+.agent-context-select { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:10px; padding:4px 8px 8px; border-bottom:1px solid color-mix(in srgb,var(--context-ink) 12%,transparent); font-weight:600; }
+.agent-context-select select { min-width:0; width:100%; height:30px; padding:0 8px; border:1px solid color-mix(in srgb,var(--context-ink) 18%,transparent); border-radius:8px; outline:none; background:color-mix(in srgb,var(--context-surface) 88%,var(--context-ink)); color:inherit; font:inherit; font-size:12px; font-weight:650; text-overflow:ellipsis; cursor:pointer; }
+.agent-context-select select:focus-visible,.agent-context-reasoning button:focus-visible { outline:2px solid color-mix(in srgb,var(--context-ink) 55%,transparent); outline-offset:1px; }
+.agent-context-select option { background:#202632; color:#f3f6fb; }
+.agent-context-reasoning { display:grid; gap:6px; padding:2px 8px 8px; }
+.agent-context-reasoning > span { font-size:11px; font-weight:600; color:var(--context-label); }
+.agent-context-reasoning > div { display:flex; flex-wrap:wrap; gap:5px; }
+.agent-context-reasoning button { min-width:32px; min-height:26px; padding:2px 9px; border:1px solid color-mix(in srgb,var(--context-ink) 17%,transparent); border-radius:999px; background:transparent; color:var(--context-label); font:inherit; font-size:11px; line-height:1.3; cursor:pointer; }
+.agent-context-reasoning button:hover { background:color-mix(in srgb,var(--context-ink) 9%,transparent); color:var(--context-ink); }
+.agent-context-reasoning button[aria-pressed="true"] { border-color:color-mix(in srgb,var(--context-ink) 62%,transparent); background:color-mix(in srgb,var(--context-ink) 13%,transparent); color:var(--context-ink); font-weight:650; }
 .agent-context-option,
 .agent-context-switch,
 .agent-context-threshold {

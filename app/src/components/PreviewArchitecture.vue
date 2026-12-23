@@ -2151,7 +2151,20 @@
                         <span>上下文</span><strong>{{ contextWindowLabel }}</strong>
                         <span class="cselect-chevron" aria-hidden="true"></span>
                       </button>
-                      <div :id="contextPopoverId" class="agent-context-menu" popover="auto" role="group" aria-label="上下文设置">
+                      <div :id="contextPopoverId" class="agent-context-menu" popover="auto" role="group" aria-label="对话参数设置">
+                        <label class="agent-context-select">
+                          <span>模型</span>
+                          <select v-model="assistantModelId" :disabled="!assistantModelChoices.length" aria-label="对话模型">
+                            <option v-for="item in assistantModelChoices" :key="item.id" :value="item.id">{{ item.label }}</option>
+                          </select>
+                        </label>
+                        <div v-if="assistantReasoningLevels.length" class="agent-context-reasoning">
+                          <span>思考等级</span>
+                          <div role="group" aria-label="思考等级">
+                            <button type="button" :aria-pressed="assistantReasoningLevel === 'auto'" @click="assistantReasoningLevel = 'auto'">自动</button>
+                            <button v-for="level in assistantReasoningLevels" :key="level" type="button" :aria-pressed="assistantReasoningLevel === level" @click="assistantReasoningLevel = level">{{ reasoningLevelLabel(level) }}</button>
+                          </div>
+                        </div>
                         <div class="agent-context-options" role="radiogroup" aria-label="上下文长度">
                           <label v-for="option in CONTEXT_WINDOW_OPTIONS" :key="option.value" class="agent-context-option">
                             <input v-model="contextWindow" type="radio" :name="contextPopoverId" :value="option.value" :autofocus="option.value === contextWindow" />
@@ -2942,6 +2955,7 @@
 
 <script setup>
 import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, nextTick, watch, defineComponent, defineAsyncComponent, h, useId } from 'vue'
+import { normalizeReasoningLevels, reasoningLevelLabel } from '../../shared/reasoning-levels.js'
 import { feedback, soundSettings, setSound, beginPortal, revealPortal, stopPortal } from '../utils/feedbackSound.js'
 import { openingTime } from '../utils/portalScore.js'
 import { canvasCue, taskCue } from '../utils/starlight.js'
@@ -13636,7 +13650,7 @@ const CONTEXT_WINDOW_OPTIONS = Object.freeze([
   { value: 1000000, label: '1M' },
 ])
 function readContextPref() {
-  const fallback = { window: 200000, autoCompact: true, threshold: 80 }
+  const fallback = { window: 200000, autoCompact: true, threshold: 80, modelId: '', reasoningLevel: 'auto' }
   try {
     const raw = JSON.parse(localStorage.getItem(CONTEXT_PREF_KEY) || '{}')
     const size = Number(raw.window)
@@ -13645,11 +13659,25 @@ function readContextPref() {
       window: CONTEXT_WINDOW_OPTIONS.some(option => option.value === size) ? size : fallback.window,
       autoCompact: raw.autoCompact !== false,
       threshold: Number.isFinite(threshold) ? Math.min(95, Math.max(50, Math.round(threshold))) : fallback.threshold,
+      modelId: typeof raw.modelId === 'string' ? raw.modelId : '',
+      reasoningLevel: typeof raw.reasoningLevel === 'string' ? raw.reasoningLevel : 'auto',
     }
   } catch { return fallback }
 }
 const initialContextPref = readContextPref()
 const contextWindow = ref(initialContextPref.window)
+const assistantModelId = ref(initialContextPref.modelId)
+const assistantReasoningLevel = ref(initialContextPref.reasoningLevel)
+const assistantModelChoices = computed(() => studioCreationModels.value.agent || [])
+const assistantModel = computed(() => assistantModelChoices.value.find(item => item.id === assistantModelId.value) || assistantModelChoices.value[0] || null)
+const assistantReasoningLevels = computed(() => normalizeReasoningLevels(assistantModel.value?.reasoningLevels, assistantModel.value?.adapterId || assistantModel.value?.adapter || ''))
+watch(assistantModelChoices, choices => {
+  if (!choices.some(item => item.id === assistantModelId.value)) assistantModelId.value = choices[0]?.id || ''
+}, { immediate: true })
+watch(assistantReasoningLevels, levels => {
+  if (assistantReasoningLevel.value !== 'auto' && !levels.includes(assistantReasoningLevel.value)) assistantReasoningLevel.value = 'auto'
+}, { immediate: true })
+watch(assistantModelId, () => { if (assistantReasoningLevel.value !== 'auto' && !assistantReasoningLevels.value.includes(assistantReasoningLevel.value)) assistantReasoningLevel.value = 'auto' })
 const contextPopoverId = `assistant-context-${useId()}`
 function closeContextPopoverOnEscape(event) {
   const panel = event.currentTarget.querySelector(':popover-open')
@@ -13669,12 +13697,14 @@ const showContextControls = computed(() => (
   || (isDesktopStudio && !desktopPlatformConnected.value)
   || !assistantSkills.value.length
 ))
-watch([contextWindow, autoCompact, compactThreshold], () => {
+watch([contextWindow, autoCompact, compactThreshold, assistantModelId, assistantReasoningLevel], () => {
   try {
     localStorage.setItem(CONTEXT_PREF_KEY, JSON.stringify({
       window: contextWindow.value,
       autoCompact: autoCompact.value,
       threshold: compactThreshold.value,
+      modelId: assistantModelId.value,
+      reasoningLevel: assistantReasoningLevel.value,
     }))
   } catch { /* 仅本机偏好 */ }
 })
@@ -14687,6 +14717,11 @@ async function submitAssistantComposer() {
   }
   const submission = {
     id: createChatRequestId(),
+    creation: assistantComposerMode.value === 'agent' ? {
+      mode:'agent', modelId:assistantModelId.value, reasoningLevel:assistantReasoningLevel.value,
+      useHistory:true, contextWindow:contextWindow.value, autoCompact:autoCompact.value,
+      compactThreshold:compactThreshold.value, threadId:studioCreationThreadId.value,
+    } : null,
     replaceUserMessageId: editingUserMessageId.value,
     text: assistantComposerText.value.trim() || (attachFiles.value.some(item => isChatVideoAttachment(item) || isVideoFile(item.file)) ? '请分析这段视频并输出逐镜脚本' : '请分析这些附件'),
     accountOperationText: assistantComposerText.value.trim(),
