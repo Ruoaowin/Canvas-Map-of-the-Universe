@@ -3,15 +3,31 @@ import { cues, synthesize, priority, soundGate } from './starlight.js'
 import { openingTime, portalRate } from './portalScore.js'
 
 const key='walangx:feedback-sound:v1'
-const defaults={enabled:true,volume:60,importantOnly:false,launch:true}
+const defaults={enabled:true,volume:60,importantOnly:false,launch:true,muted:[]}
+export const soundGroups=[
+  ['启动与界面',{launch:'秘境之门 · 启动',tap:'轻触',select:'选中',on:'开启',off:'关闭',open:'展开',close:'收起'}],
+  ['画布编辑',{move:'落位',create:'新建',link:'连线',remove:'删除',undo:'撤销',redo:'重做'}],
+  ['消息与任务',{send:'发送',reply:'回复',info:'提示',success:'成功',warning:'注意',error:'失败',cancel:'取消',complete:'完成'}],
+]
+const important=new Set(['complete','error','warning','reply','success'])
 function read(){
   try {
     const saved=JSON.parse(localStorage.getItem(key))
     return {enabled:saved?.enabled!==false,importantOnly:saved?.importantOnly===true,launch:saved?.launch!==false,
+      muted:Array.isArray(saved?.muted)?saved.muted.filter(id=>Object.hasOwn(cues,id)):[],
       volume:Number.isFinite(saved?.volume)?Math.min(100,Math.max(0,saved.volume)):defaults.volume}
   }catch{return {...defaults}}
 }
 export const soundSettings=reactive(read())
+export const cueEnabled=id=>id==='launch'?soundSettings.launch:!soundSettings.muted.includes(id)
+export const cueActive=id=>soundSettings.enabled && soundSettings.volume>0 && cueEnabled(id) && (!soundSettings.importantOnly || important.has(id))
+export function toggleCues(ids,enabled){
+  const muted=new Set(soundSettings.muted)
+  for(const id of ids)if(Object.hasOwn(cues,id))enabled?muted.delete(id):muted.add(id)
+  setSound({muted:[...muted],...(ids.includes('launch')?{launch:enabled}:{})})
+}
+export function resetSound(){silence();setSound({...defaults,muted:[]})}
+export function stopSoundPreview(){silence()}
 let ctx,master,installed=false,timer,pending='',allow=soundGate()
 const cache=new Map(),voices=new Set()
 // Keep zero silent; lift the first audible step without changing 60–100%.
@@ -45,7 +61,7 @@ function unlock(){
   }catch{/* Audio is optional, including on devices with no output. */}
 }
 function play(name,preview=false){
-  if(!ctx || !master || !volume() || document.hidden || (!preview && !allow(name,performance.now())))return
+  if(!ctx || !master || !volume() || document.hidden || (!preview && (!cueActive(name)||!allow(name,performance.now()))))return
   try{
     if(!cache.has(name)){
       const data=synthesize(name),buffer=ctx.createBuffer(2,data[0].length,24000)
@@ -62,9 +78,9 @@ export function setSound(patch,preview=false){
   soundSettings.volume=Math.max(0,Math.min(100,Number(soundSettings.volume)||0))
   try{localStorage.setItem(key,JSON.stringify(soundSettings))}catch{}
   if(!volume())silence()
-  if(!soundSettings.launch)stopPortal()
+  if(!soundSettings.launch || soundSettings.importantOnly)stopPortal()
   if(master)master.gain.setTargetAtTime(volume(),ctx.currentTime,.015)
-  if(preview)previewSound('on')
+  if(preview && cueActive('on'))previewSound('on')
 }
 export function previewSound(name='complete'){
   silence();unlock();if(Object.hasOwn(cues,name))play(name,true)
@@ -132,7 +148,7 @@ export function revealPortal(){
 // of whether the listener runs in the capture or bubble phase.
 export function feedback(name){
   if(!installed || !ctx || !volume() || document.hidden || !Object.hasOwn(cues,name))return
-  if(soundSettings.importantOnly && !['complete','error','warning','reply','success'].includes(name))return
+  if(!cueActive(name))return
   if(pending){if(priority(name)>=priority(pending))pending=name;return}
   pending=name
   timer=setTimeout(()=>{const cue=pending;pending='';play(cue)},32)

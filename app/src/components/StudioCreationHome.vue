@@ -740,7 +740,9 @@ const promptHistoryActive = ref(-1)
 const pendingDeleteEntry = ref('')
 let promptHistoryInitialized = false
 const deleteTriggers = new Map()
-const filteredPromptHistory = computed(() => filterPromptHistory(rememberedPrompts.value, activeDraft.value.text))
+// The composer reminder is deliberately compact: stored history may contain
+// more entries, but only the three latest matching suggestions are shown.
+const filteredPromptHistory = computed(() => filterPromptHistory(rememberedPrompts.value, activeDraft.value.text).slice(0, 3))
 const promptHistoryVisible = computed(() => promptHistoryOpen.value && filteredPromptHistory.value.length > 0)
 const fileInput = ref(null)
 const folderInput = ref(null)
@@ -2678,7 +2680,8 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-prompt-history {
   position: absolute;
   z-index: 70;
-  top: calc(100% + 7px);
+  top: auto;
+  bottom: calc(100% + 7px);
   left: 0;
   width: min(380px, max(240px, calc(100vw - 48px)));
   max-width: 100%;
