@@ -27,7 +27,7 @@ function geminiParts(content) {
   });
 }
 
-export function buildCustomAgentRequest(config, apiKey, messages, { stream = true, tools = toolDefinitions, messagesMaxTokens = 8192, requestSummary = false } = {}) {
+export function buildCustomAgentRequest(config, apiKey, messages, { stream = true, tools = toolDefinitions, messagesMaxTokens = 8192, requestSummary = false, reasoningLevel = '' } = {}) {
   const model = config.agent.model;
   const url = joinCustomApiUrl(config.baseUrl, customApiEndpointPath(config, 'agent'), { model });
   const headers = { 'Content-Type': 'application/json' };
@@ -69,6 +69,28 @@ export function buildCustomAgentRequest(config, apiKey, messages, { stream = tru
     body.reasoning = { summary: 'auto' };
   } else if (requestSummary && config.protocol === 'gemini' && config.agent.endpointMode === 'generate_content') {
     body.generationConfig.thinkingConfig = { includeThoughts: true };
+  }
+  // Apply an explicitly selected level only to the matching provider protocol.
+  // "auto" is omitted by the caller and keeps provider defaults untouched.
+  if (reasoningLevel && reasoningLevel !== 'auto') {
+    if (config.protocol === 'openai' && config.agent.endpointMode === 'responses') {
+      body.reasoning = { ...(body.reasoning || {}), effort: reasoningLevel === 'off' ? 'none' : reasoningLevel === 'minimal' ? 'minimal' : reasoningLevel === 'max' ? 'high' : reasoningLevel };
+    } else if (config.protocol === 'openai') {
+      body.reasoning_effort = reasoningLevel === 'off' ? 'none' : reasoningLevel === 'max' || reasoningLevel === 'minimal' ? (reasoningLevel === 'max' ? 'high' : 'low') : reasoningLevel;
+    } else if (config.protocol === 'gemini' && config.agent.endpointMode === 'generate_content') {
+      const thinkingConfig = { ...(body.generationConfig.thinkingConfig || {}) };
+      if (reasoningLevel === 'off') { delete thinkingConfig.thinkingLevel; thinkingConfig.thinkingBudget = 0; }
+      else { delete thinkingConfig.thinkingBudget; thinkingConfig.thinkingLevel = ['minimal','low','medium','high','xhigh','max'].includes(reasoningLevel) ? reasoningLevel.toUpperCase() : 'HIGH'; }
+      body.generationConfig.thinkingConfig = thinkingConfig;
+    } else if (config.protocol === 'anthropic') {
+      if (reasoningLevel === 'off') delete body.thinking;
+      else {
+        const budgets = { minimal:1024, low:1024, medium:4096, high:8192, xhigh:12288, max:16000 };
+        const budget_tokens = Math.min(budgets[reasoningLevel] || 4096, Math.max(1024, messagesMaxTokens - 1024));
+        body.max_tokens = Math.max(Number(body.max_tokens) || messagesMaxTokens, budget_tokens + 1024);
+        body.thinking = { type:'enabled', budget_tokens };
+      }
+    }
   }
   return { url: config.protocol === 'gemini' && stream ? url.replace(':generateContent', ':streamGenerateContent') + '?alt=sse' : url, headers, body };
 }

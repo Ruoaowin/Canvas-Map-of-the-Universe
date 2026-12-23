@@ -7,6 +7,7 @@ import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verif
 import { openMemoryTurn } from './memory-chat.js';
 import { createTurnAssetResolver } from './turn-asset-resolver.js';
 import { reconcileDelivery, renderDeliveryReceipt } from './delivery-receipt.js';
+import { normalizeReasoningLevels } from '../../shared/reasoning-levels.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
 
 // Only display text and cost metadata are forwarded. The platform cannot supply local execution receipts.
@@ -178,6 +179,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       }
       const feature=messages.some(row=>row.images?.length)?'vision':'agent';
       let selection=await models.select(feature,body.modelId);
+      const selectedReasoning=typeof body.reasoningLevel==='string'?body.reasoningLevel.trim().toLowerCase():''
+      const reasoningLevel=selectedReasoning&&selectedReasoning!=='auto'?selectedReasoning:''
+      if(reasoningLevel&&(selection.source!=='custom'||!normalizeReasoningLevels(selection.model?.reasoningLevels,selection.model?.adapter).includes(reasoningLevel)))throw desktopError('当前模型不支持所选思考等级','DESKTOP_REASONING_LEVEL_UNAVAILABLE',400)
       const memoryTurn=await openMemoryTurn({memory,resolveMemoryAccount,body,last,arrival:memoryArrival,session:memorySession});
       const cloud=selection.source==='platform';
       const accountId=cloud && (selection.accountId || (await platform.status()).account?.id);
@@ -320,7 +324,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             }
             const system={role:'system',content:systemText};
             attachmentAccount?.assertCurrent();
-            const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent,requestSummary:true,assertAttachmentAccount:attachmentAccount?.assertCurrent});
+            const result=await upstream.agent(selection,[system,...remembered.messages],{signal,tools:native?tools:[],onEvent,requestSummary:true,assertAttachmentAccount:attachmentAccount?.assertCurrent,reasoningLevel});
             attachmentAccount?.assertCurrent();
             const reply=completed(result);
             stage('textModel','completed',trace());

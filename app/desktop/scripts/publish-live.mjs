@@ -111,7 +111,8 @@ async function ensureLauncher(root, scratch, env) {
   const icon = join(desktop, 'build', 'icon.ico')
   const stamp = join(root, 'launcher.json')
   const launcher = join(root, 'Launcher.exe')
-  const fingerprint = `${await sha256(source)}:${await sha256(icon)}`
+  const progress = join(desktop, 'scripts', 'LaunchProgress.cs')
+  const fingerprint = `${await sha256(source)}:${await sha256(icon)}:${await sha256(progress)}`
   if (await exists(launcher)) await plain(launcher)
   if (await exists(stamp)) {
     await plain(stamp)
@@ -120,7 +121,7 @@ async function ensureLauncher(root, scratch, env) {
   }
   const compiler = join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
   const output = join(scratch, 'Launcher.exe')
-  run(compiler, ['/nologo', '/target:winexe', '/platform:anycpu', '/codepage:65001', '/reference:System.Windows.Forms.dll', `/win32icon:${icon}`, `/out:${output}`, source], env)
+  run(compiler, ['/nologo', '/target:winexe', '/platform:anycpu', '/codepage:65001', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', `/win32icon:${icon}`, `/out:${output}`, source, progress], env)
   const payload = await readFile(output)
   if (payload.subarray(0, 2).toString() !== 'MZ') throw new Error('无法验证启动器')
   await writeAtomic(launcher, payload)

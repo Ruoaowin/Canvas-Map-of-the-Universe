@@ -9,6 +9,7 @@ import {
 } from '../../shared/desktop-model-config.js';
 import { createCallScriptLibrary } from './call-scripts.js';
 import { desktopVideoProfile } from './video-profiles.js';
+import { normalizeReasoningLevels } from '../../shared/reasoning-levels.js';
 
 export const FEATURES = Object.keys(desktopFeatureLabels);
 export { ADAPTERS };
@@ -79,7 +80,7 @@ function normalizedConnection(value, previous, id, channel = null, callScriptFor
     const modelId = text(row.id || randomUUID(), 128);
     if (!safeId(modelId) || ids.has(modelId)) throw invalid('模型标识重复或无效');
     ids.add(modelId);
-    return { id: modelId, model, label: text(row.label || model, 120), adapter, capabilities, ...(adapter==='gemini-image'?{maskCapabilityVersion:1}:{}), tools: capabilities.includes('agent') && row.tools === true, ...(callScriptId === undefined ? {} : { callScriptId }) };
+    return { id: modelId, model, label: text(row.label || model, 120), adapter, capabilities, ...(row.reasoningLevels===undefined?{}:{reasoningLevels:normalizeReasoningLevels(row.reasoningLevels,adapter)}), ...(text(row.defaultReasoning,20)?{defaultReasoning:text(row.defaultReasoning,20)}:{}), ...(adapter==='gemini-image'?{maskCapabilityVersion:1}:{}), tools: capabilities.includes('agent') && row.tools === true, ...(callScriptId === undefined ? {} : { callScriptId }) };
   });
   return { id, name: text(value.name || previous?.name || new URL(baseUrl).hostname, 100), protocol, baseUrl, ...(channel ? { channelId: channel.id } : {}), models, ...providerMeta(value, previous) };
 }
@@ -128,7 +129,7 @@ function customCatalog(connection, model) {
     ...(imageQuality ? { quality: { enabled: true, type: 'enum', values: supportedQualities, default: 'auto' } } : {}),
     ...(backgroundMode ? { background: { enabled: true, type: 'enum', values: ['auto', 'transparent', 'opaque'], default: 'auto' } } : {}),
   } });
-  return { id: desktop, modelId: desktop, role: video ? 'video-generate' : image ? 'generate' : family, label: model.label, name: model.label, source: 'custom', active: true, available: true, visible: true, allowed: true, tierAllowed: true, adapterId: model.adapter, protocol: connection.protocol, desktopFeatures: enabled, supportsRefs: allowsReference, supportsMask: enabled.includes('masked-edit'), maxReferenceImages: capabilitySpec.inputs.referenceImages.max, capabilities: capabilitySpec, capabilitySpec,
+  return { id: desktop, modelId: desktop, role: video ? 'video-generate' : image ? 'generate' : family, label: model.label, name: model.label, source: 'custom', active: true, available: true, visible: true, allowed: true, tierAllowed: true, adapterId: model.adapter, protocol: connection.protocol, desktopFeatures: enabled, reasoningLevels:normalizeReasoningLevels(model.reasoningLevels,model.adapter), ...(model.defaultReasoning?{defaultReasoning:model.defaultReasoning}:{}), supportsRefs: allowsReference, supportsMask: enabled.includes('masked-edit'), maxReferenceImages: capabilitySpec.inputs.referenceImages.max, capabilities: capabilitySpec, capabilitySpec,
     ...(backgroundMode ? { backgroundMode } : {}),
     ...(image && model.adapter === 'gemini-image' && geminiSvgLayering(model.model, true) ? { nativeSvgLayering: true } : {}),
     ...(videoProfile?.bindings ? { desktopVideoBindings: true, publicVideoReferences: videoProfile.publicReferences } : {}),

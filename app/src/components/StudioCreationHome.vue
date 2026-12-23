@@ -259,6 +259,11 @@
                     <span>{{ modelLabel(model) }}</span>
                     <svg v-if="model.id === activeParams.modelId" class="ch-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.2 3.2L15 6.8" /></svg>
                   </button>
+                  <div v-if="currentMode === 'agent' && model.id === activeParams.modelId && reasoningLevels(model).length" class="ch-model-levels" role="group" aria-label="思考等级">
+                    <span>思考等级</span>
+                    <button type="button" :aria-pressed="(activeParams.reasoningLevel || 'auto') === 'auto'" @click.stop="setParam('reasoningLevel','auto')">自动</button>
+                    <button v-for="level in reasoningLevels(model)" :key="level" type="button" :aria-pressed="activeParams.reasoningLevel === level" @click.stop="setParam('reasoningLevel',level)">{{ reasoningLevelLabel(level) }}</button>
+                  </div>
                 </li>
                 <li v-if="!menuModels.length" class="ch-model-empty" role="none">没有支持「{{ featureLabel }}」的模型</li>
                 <li v-else-if="menuModels.length < currentModels.length" class="ch-model-note" role="none" data-ch="model-filter-note">已按「{{ featureLabel }}」筛选</li>
@@ -593,6 +598,7 @@ import {
 import { modelIconPath } from '../utils/model-icons.js'
 import { conversationSnapshot, sumUsage } from '../utils/creationUsage.js'
 import { desktopModelFeatureLabels } from '../../shared/desktop-model-config.js'
+import { normalizeReasoningLevels, reasoningLevelLabel } from '../../shared/reasoning-levels.js'
 import { applyOptionPrefs, isGroupHidden } from '../utils/creationParamPrefs.js'
 import {
   CONTEXT_WINDOW_CHOICES,
@@ -760,7 +766,7 @@ const documentTheme = ref('')
 const drafts = reactive(createDrafts())
 
 function defaultParams(mode) {
-  if (mode === 'agent') return { modelId: '', useHistory: true, contextWindow: CONTEXT_WINDOW_DEFAULT, autoCompact: true, compactThreshold: COMPACT_THRESHOLD_DEFAULT }
+  if (mode === 'agent') return { modelId: '', reasoningLevel: 'auto', useHistory: true, contextWindow: CONTEXT_WINDOW_DEFAULT, autoCompact: true, compactThreshold: COMPACT_THRESHOLD_DEFAULT }
   if (mode === 'image') {
     return { modelId: '', ratio: '1:1', resolution: '1K', cnt: '1', quality: '', imageBackground: 'auto', imageResolutionAuto: false }
   }
@@ -925,7 +931,12 @@ const currentModel = computed(() => {
   const list = currentModels.value
   return list.find((model) => model.id === activeParams.value.modelId) || list[0] || null
 })
-const currentModelLabel = computed(() => (currentModel.value ? modelLabel(currentModel.value) : '未配置模型'))
+const reasoningLevels = model => normalizeReasoningLevels(model?.reasoningLevels, model?.adapterId || model?.adapter || '')
+const currentModelLabel = computed(() => {
+  if (!currentModel.value) return '未配置模型'
+  const level=currentMode.value==='agent'?activeParams.value.reasoningLevel:'auto'
+  return `${modelLabel(currentModel.value)}${level&&level!=='auto'?` · 思考${reasoningLevelLabel(level)}`:''}`
+})
 const currentModelIcon = computed(() => (currentModel.value ? modelIcon(currentModel.value) : ''))
 
 function modelLabel(model) {
@@ -1002,6 +1013,11 @@ function videoAudioCapability(model) {
 function normalizeParams(mode, params, model) {
   if (!model) return
   params.modelId = model.id
+  if (mode === 'agent') {
+    const levels = ['auto', ...reasoningLevels(model)]
+    if (!levels.includes(params.reasoningLevel)) params.reasoningLevel = 'auto'
+    return
+  }
   if (mode === 'image') {
     const ratios = imageRatioChoices(model)
     if (!ratios.includes(params.ratio)) params.ratio = ratios.includes('1:1') ? '1:1' : ratios[0]
@@ -1091,6 +1107,11 @@ const paramGroups = computed(() => {
         value: Number(params.compactThreshold) || COMPACT_THRESHOLD_DEFAULT,
       })
     }
+    const levels=reasoningLevels(currentModel.value)
+    if(levels.length)groups.push({
+      key:'reasoningLevel',label:'思考等级',kind:'choice',value:params.reasoningLevel||'auto',
+      options:[{value:'auto',label:'自动'},...levels.map(value=>({value,label:reasoningLevelLabel(value)}))],
+    })
     return groups.filter((group) => !isGroupHidden('agent', group.key))
   }
   if (mode === 'image') {
@@ -2479,6 +2500,12 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-model-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-model-option:hover { background: var(--ch-chip-hover); }
 .ch-model-option[aria-selected="true"] { background: var(--ch-selected); }
+.ch-model-levels { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: 1px 4px 7px 30px; padding: 7px 0 2px; border-top: 1px solid color-mix(in srgb, var(--ch-text) 10%, transparent); }
+.ch-model-levels > span { flex: none; margin-inline-end: 2px; color: var(--ch-muted); font-size: 11px; white-space: nowrap; }
+.ch-model-levels > button { min-height: 25px; padding: 2px 8px; border: 1px solid var(--ch-card-border); border-radius: 999px; background: transparent; color: var(--ch-muted); font: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; }
+.ch-model-levels > button:hover { color: var(--ch-text); background: var(--ch-chip-hover); }
+.ch-model-levels > button[aria-pressed="true"] { color: var(--ch-text); border-color: color-mix(in srgb, var(--ch-action, #7eabff) 58%, var(--ch-card-border)); background: var(--ch-selected); font-weight: 600; }
+.ch-model-levels > button:focus-visible { outline: 2px solid var(--ch-text); outline-offset: 1px; }
 .ch-check { width: 15px; height: 15px; margin-inline-start: auto; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-model-empty { padding: 8px; color: var(--ch-muted); font-size: 12px; }
 

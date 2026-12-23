@@ -96,7 +96,7 @@ await writeFile(join(runtimeDir, 'release-config.json'), JSON.stringify(config, 
 if (isRelease && process.platform === 'win32') {
   const compiler = join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
   execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/codepage:65001', '/reference:System.Windows.Forms.dll',
-    `/out:${join(runtimeDir, 'StudioUpdate.exe')}`, join(root, 'scripts', 'StudioUpdate.cs')], { stdio: 'inherit', windowsHide: true })
+    '/reference:System.Drawing.dll', `/out:${join(runtimeDir, 'StudioUpdate.exe')}`, join(root, 'scripts', 'StudioUpdate.cs'), join(root,'scripts','LaunchProgress.cs')], { stdio: 'inherit', windowsHide: true })
   execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/codepage:65001', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:Microsoft.CSharp.dll',
     `/out:${join(runtimeDir, 'SetupCheck.exe')}`, `/win32icon:${join(root,'build','icon.ico')}`, `/resource:${join(root,'build','icon.png')},brand.png`, join(root, 'scripts', 'SetupCheck.cs'), join(root,'scripts','SetupViews.cs')], { stdio: 'inherit', windowsHide: true })
 }

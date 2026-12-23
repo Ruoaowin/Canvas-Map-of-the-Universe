@@ -42,6 +42,7 @@ internal static class StudioLauncher
     [STAThread]
     private static int Main()
     {
+        using (var progress = new LaunchProgress("正在检查本地版本…"))
         try
         {
             string root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
@@ -58,6 +59,7 @@ internal static class StudioLauncher
             RequireEntry(executable, false);
             RequireEntry(resources, true);
             RequireEntry(archive, false);
+            progress.Stage("正在校验工作台资源…");
             using (SHA256 sha = SHA256.Create())
             using (FileStream data = File.OpenRead(archive))
             {
@@ -70,14 +72,17 @@ internal static class StudioLauncher
             foreach (string inherited in new[] { "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH",
                 "PORTABLE_EXECUTABLE_FILE", "PORTABLE_EXECUTABLE_DIR" })
                 start.EnvironmentVariables.Remove(inherited);
+            progress.Stage("正在启动工作台，等待窗口显示…");
             using (Process child = Process.Start(start))
             {
                 if (child == null) throw new IOException("未能启动工作台。");
+                progress.UntilVisible(child);
             }
             return 0;
         }
         catch (Exception error)
         {
+            progress.Dispose();
             MessageBox.Show(error.Message + "\n\n请运行本机发布命令修复当前版本。", "浪浪创意工作台",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;

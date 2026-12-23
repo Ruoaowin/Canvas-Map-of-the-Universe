@@ -195,11 +195,11 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       video: { ...binding, createPath: '/v1/videos', statusPath: '/v1/videos/{task_id}', contentPath: '/v1/videos/{task_id}/content' } };
   }
 
-  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384, assertAttachmentAccount, requestSummary = false } = {}) {
+  async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384, assertAttachmentAccount, requestSummary = false, reasoningLevel = '' } = {}) {
     const config = modelConfig(selection);
     const key = await getKey(selection);
     const build = (endpointMode, withSummary) => {
-      const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens, requestSummary:withSummary });
+      const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens, requestSummary:withSummary, reasoningLevel });
       if (!tools.length) delete request.body.tools;
       if (maxTokens<16_384) {
         if (config.protocol==='gemini') request.body.generationConfig={...request.body.generationConfig,maxOutputTokens:maxTokens};
@@ -246,8 +246,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     return result;
   }
 
-  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens, assertAttachmentAccount, requestSummary = false } = {}) {
-    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens, assertAttachmentAccount, requestSummary });
+  async function agent(selection, messages, { signal, onEvent, tools = [], maxTokens, assertAttachmentAccount, requestSummary = false, reasoningLevel = '' } = {}) {
+    if (!selection.callScript) return agentBuiltin(selection, messages, { signal, onEvent, tools, maxTokens, assertAttachmentAccount, requestSummary, reasoningLevel });
     const latest = messages.findLast(message => message.role === 'user');
     const content = latest?.content;
     const parts = Array.isArray(content) ? content : [];
@@ -261,7 +261,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
         const turns = next === prompt ? messages : messages.map(message => message === latest
           ? { ...message, content: parts.length ? [{ type: 'text', text: next }, ...parts.filter(part => part.type !== 'text')] : next }
           : message);
-        nativeResult = await agentBuiltin(selection, turns, { signal: requestSignal, tools, assertAttachmentAccount, requestSummary });
+        nativeResult = await agentBuiltin(selection, turns, { signal: requestSignal, tools, assertAttachmentAccount, requestSummary, reasoningLevel });
         return { content: nativeResult.content };
       },
     });

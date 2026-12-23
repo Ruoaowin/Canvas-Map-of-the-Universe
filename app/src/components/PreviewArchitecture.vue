@@ -11,6 +11,8 @@
         <div class="vel-launch-aperture"><div class="vel-launch-art"></div></div>
       </div>
     </div>
+    <StudioBootProgress v-if="isDesktopStudio && (desktopRestarting || bootStage > 0)"
+      :key="desktopRestarting ? 'restart' : 'boot'" :restart="desktopRestarting" :step="desktopRestarting ? restartStage : bootStage" />
     <svg style="position:fixed;z-index:-1;pointer-events:none;visibility:hidden" aria-hidden="true">
       <defs>
         <filter id="glass-r">
@@ -2946,6 +2948,7 @@ import DesktopAssetPage from './DesktopAssetPage.vue'
 import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
 import '../styles/vel-launch.css'
+import StudioBootProgress from './StudioBootProgress.vue'
 import ChatMessageImages from './ChatMessageImages.vue'
 import AgentImageContextBar from './AgentImageContextBar.vue'
 import { agentImageId, agentMessageImageEntries, agentMaterialTrayState, AGENT_IMAGE_MISSING, bindAgentImageTask, isAgentImage, priorAgentImageTask, selectAgentImageTask } from '../../shared/agent-image-context.js'
@@ -3338,6 +3341,8 @@ function setDesktopPromptSource(id) {
 }
 const canRestartDesktopStudio = isDesktopStudio && typeof window.walangxDesktop.restart === 'function'
 const desktopRestarting = ref(false)
+const restartStage = ref(1)
+const bootStage = ref(0)
 const desktopVersionText = ref('')
 const desktopVersion = ref('')
 const desktopBuildId = ref('')
@@ -9210,11 +9215,13 @@ function startDesktopLiveUpdates() {
       // No new input may start between checking the saved document and closing the window.
       document.body.inert = true
       locked = true
+      restartStage.value = 2
       desktopRestarting.value = true
       installWait.value = ''
       updateCommandPending.value = true
       const update = updateNotice.value?.liveId === id ? await bridge.applyLiveUpdate(id) : await bridge.installUpdate(id)
       accepted = update?.ok === true
+      if (accepted) restartStage.value = 3
       if (!accepted) {
         if (update?.waiting) await wait('busy')
         else {
@@ -9392,11 +9399,13 @@ async function openDesktopRepository() {
 async function restartDesktopStudio() {
   if (desktopRestarting.value) return
   if (!window.confirm('重启程序？当前画布和对话记录会先保存，进行中的任务可能中断。')) return
+  restartStage.value = 1
   desktopRestarting.value = true
   try {
     if (!await flushCanvasProjectSave() || !await persistChatMessages()) {
       throw new Error(projectError.value || '项目保存失败，请重试。')
     }
+    restartStage.value = 3
     const result = await window.walangxDesktop.restart()
     if (!result.ok) throw new Error(result.error)
   } catch (error) {
@@ -14483,7 +14492,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
       }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
       projectId, attachmentAccount, imageChoice, clarificationAction,
-      creation: { mode, modelId, threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
+      creation: { mode, modelId, reasoningLevel: mode==='agent' ? (params.reasoningLevel || 'auto') : 'auto', threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
     let accepted = false
     const completed = await doChat(text, { submission, onStudioAccepted: () => { accepted = true; onAccepted?.() } })
@@ -18750,9 +18759,9 @@ async function doChat(msg, options = {}) {
   if (currentFiles.length) setExecutionStep(assistantChatMessage, 'input', 'running', `${currentFiles.length} 个附件`)
   else if (!onCanvas) setExecutionStep(assistantChatMessage, 'input', 'completed', '文字消息')
   const creation = submission?.creation || (replacedUserSource?.studioCreationMode === 'agent' ? {
-    mode:'agent',modelId:replacedUserSource.studioCreationModelId,useHistory:replacedUserSource.studioCreationUseHistory,contextWindow:replacedUserSource.studioCreationContextWindow,autoCompact:replacedUserSource.studioCreationAutoCompact,compactThreshold:replacedUserSource.studioCreationCompactThreshold,threadId:replacedUserSource.studioCreationThreadId || studioCreationThreadId.value,
+    mode:'agent',modelId:replacedUserSource.studioCreationModelId,reasoningLevel:replacedUserSource.studioCreationReasoningLevel,useHistory:replacedUserSource.studioCreationUseHistory,contextWindow:replacedUserSource.studioCreationContextWindow,autoCompact:replacedUserSource.studioCreationAutoCompact,compactThreshold:replacedUserSource.studioCreationCompactThreshold,threadId:replacedUserSource.studioCreationThreadId || studioCreationThreadId.value,
   } : null) || (options.retryUserMessage?.studioCreationMode === 'agent' ? {
-    mode: 'agent', modelId: userChatMessage.studioCreationModelId, useHistory: userChatMessage.studioCreationUseHistory,
+    mode: 'agent', modelId: userChatMessage.studioCreationModelId, reasoningLevel: userChatMessage.studioCreationReasoningLevel, useHistory: userChatMessage.studioCreationUseHistory,
     contextWindow: userChatMessage.studioCreationContextWindow, autoCompact: userChatMessage.studioCreationAutoCompact,
     compactThreshold: userChatMessage.studioCreationCompactThreshold,
   } : null)
@@ -18767,6 +18776,7 @@ async function doChat(msg, options = {}) {
     assistantChatMessage.studioCreationMode = 'agent'
     userChatMessage.studioCreationMode = 'agent'
     userChatMessage.studioCreationModelId = creation.modelId
+    userChatMessage.studioCreationReasoningLevel = creation.reasoningLevel || 'auto'
     userChatMessage.studioCreationUseHistory = creation.useHistory
     userChatMessage.studioCreationContextWindow = creation.contextWindow
     userChatMessage.studioCreationAutoCompact = creation.autoCompact
@@ -19016,6 +19026,7 @@ async function doChat(msg, options = {}) {
           ? buildChatAccountSafeContext(history, null, ownerUserId).summary
           : chatSummary.value,
         ...(creation?.modelId ? { modelId: creation.modelId } : {}),
+        ...(creation?.mode === 'agent' ? { reasoningLevel: creation.reasoningLevel || 'auto' } : {}),
         idempotencyKey,
         ...(requestedActionId ? { actionId: requestedActionId } : {}),
         ...(options?.retrySnapshot?.assetIds?.length ? { retrySnapshot: options.retrySnapshot } : {}),
@@ -25616,11 +25627,13 @@ onMounted(async () => {
     await initializeWorkbenchView()
   } catch (error) {
     // Never leave the waiting lens above an initialization failure.
+    bootStage.value = 0
     finishVelLaunchImmediately()
     throw error
   }
 })
 async function initializeWorkbenchView() {
+  if(isDesktopStudio)bootStage.value=1
   if (launchActive.value) {
     window.addEventListener('dblclick', skipVelLaunch, true)
     window.addEventListener('keydown', skipVelLaunch, true)
@@ -25645,6 +25658,7 @@ async function initializeWorkbenchView() {
     document.documentElement.setAttribute('data-theme', previewTheme)
   }
   applyDraftQueryPreview()
+  if(isDesktopStudio)bootStage.value=2
   await tryAutoAuth()
   if (user.value) void recoverSavedChatTaskCards()
   const previewThemeAfterAuth = new URLSearchParams(window.location.search).get('theme')
@@ -25653,6 +25667,7 @@ async function initializeWorkbenchView() {
     document.documentElement.setAttribute('data-theme', previewThemeAfterAuth)
   }
   if (window.innerWidth > 760 && !isCreationPage.value && activePage.value !== 'assets') showGlobalAssistant.value = true
+  if(isDesktopStudio && user.value)bootStage.value=3
   if (user.value) await initializeCanvasProjects()
   if (user.value) resumePendingVideoTasks()
   if (user.value && !isDesktopStudio) void loadAssistantInputPresets()
@@ -25665,8 +25680,10 @@ async function initializeWorkbenchView() {
 	  fetchBubbles()
   if (user.value) { refreshCredits(); updateGlide() }
   else { updateGlide() }
+  if(isDesktopStudio)bootStage.value=4
   await openRequestedWorkspaceSection()
   await announceVelLaunchReady()
+  bootStage.value=0
   startDesktopLiveUpdates()
   // Desktop uses the measured real-logo launch. Web keeps its existing intro.
   if (isDesktopStudio) { entering.value = false; enterDone.value = true }
