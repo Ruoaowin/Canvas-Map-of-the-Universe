@@ -200,9 +200,19 @@
           :aria-busy="updateChecking ? 'true' : 'false'"
           :data-update="updateNotice ? updateNotice.latest : undefined"
           @click="manualCheckUpdate">{{ desktopVersionText }}<i v-if="updateNotice" class="topbar-update-dot" aria-hidden="true"></i><i v-else-if="updateChecking" class="topbar-update-spin" aria-hidden="true"></i></button>
-        <button v-if="isDesktopStudio" type="button" class="theme-btn studio-github-button" aria-label="GitHub 仓库" title="在浏览器中打开 GitHub 仓库" @click="openDesktopRepository">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.043-1.61-4.043-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.731.083-.731 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.81 1.305 3.495.998.108-.776.418-1.305.76-1.605-2.665-.3-5.467-1.334-5.467-5.931 0-1.31.469-2.381 1.236-3.221-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.301 1.23a11.5 11.5 0 0 1 3.003-.404c1.02.005 2.045.138 3.003.404 2.292-1.552 3.297-1.23 3.297-1.23.656 1.653.244 2.874.12 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.628-5.479 5.924.43.372.824 1.102.824 2.222 0 1.606-.015 2.898-.015 3.293 0 .32.216.694.825.576A12.002 12.002 0 0 0 24 12.297c0-6.627-5.373-12-12-12Z"/></svg>
-        </button>
+        <div v-if="isDesktopStudio" class="studio-author-wrap" @click.stop @keydown.esc.stop="showAuthorCapsule = false">
+          <button type="button" class="theme-btn studio-github-button" aria-label="作者信息与 QQ 交流群" :title="showAuthorCapsule ? '收起作者信息' : '查看作者信息与 QQ 交流群'" :aria-expanded="showAuthorCapsule" aria-controls="studio-author-capsule" @click="showAuthorCapsule = !showAuthorCapsule">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.043-1.61-4.043-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.731.083-.731 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.81 1.305 3.495.998.108-.776.418-1.305.76-1.605-2.665-.3-5.467-1.334-5.467-5.931 0-1.31.469-2.381 1.236-3.221-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.301 1.23a11.5 11.5 0 0 1 3.003-.404c1.02.005 2.045.138 3.003.404 2.292-1.552 3.297-1.23 3.297-1.23.656 1.653.244 2.874.12 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.628-5.479 5.924.43.372.824 1.102.824 2.222 0 1.606-.015 2.898-.015 3.293 0 .32.216.694.825.576A12.002 12.002 0 0 0 24 12.297c0-6.627-5.373-12-12-12Z"/></svg>
+          </button>
+          <div v-if="showAuthorCapsule" class="studio-author-scrim" aria-hidden="true" @pointerdown="showAuthorCapsule = false"></div>
+          <section v-if="showAuthorCapsule" id="studio-author-capsule" class="studio-author-capsule" role="dialog" aria-label="作者信息与 QQ 交流群">
+            <p class="studio-author-credit">由作者：<strong>Ruoao鞭策Ai完成</strong></p>
+            <a class="studio-qq-link" href="https://qm.qq.com/q/Bl0qr24Ja0" target="_blank" rel="noopener">点击链接加入群聊【浪浪山的小妖】</a>
+            <a class="studio-qq-qr" href="https://qm.qq.com/q/Bl0qr24Ja0" target="_blank" rel="noopener" title="打开 QQ 群邀请链接"><img :src="authorQrUrl" width="200" height="200" alt="QQ 群浪浪山的小妖入群二维码" /></a>
+            <small>QQ 扫码或点击上方链接入群</small>
+            <button type="button" class="studio-author-repo" @click="showAuthorCapsule = false; openDesktopRepository()">打开 GitHub 仓库</button>
+          </section>
+        </div>
         <button v-if="isDesktopStudio" class="theme-btn studio-settings-button" type="button" title="桌面设置" aria-label="桌面设置" @click="showStudioSettings = true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
         <button v-if="isAffiliate" type="button" class="theme-btn topbar-affiliate-btn" title="代理中心" aria-label="代理中心" @click="openAffiliateCenter">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M5 21v-1.5a4.5 4.5 0 0 1 4.5-4.5h5a4.5 4.5 0 0 1 4.5 4.5V21M19 7h2M20 6v2M4 7H2M3 6v2"/></svg>
@@ -8089,7 +8099,7 @@ function selectGenerateModel(modelId) {
   showModel.value = false
 }
 const strength = ref('标准'), showPro = ref(false)
-const modalMode = ref(''), showCredit = ref(false), creditLog = ref([]), creditTotal = ref(0), showModel = ref(false), showWallpaper = ref(false), showGlobalAssistant = ref(false), checkinAmount = ref(0), checkinStreak = ref(0), maxCardWarn = ref(false), showFullEdit = ref(false), checkedIn = ref(false), user = ref(null), multiWarn = ref(false), showLogin = ref(false), loginEmail = ref(''), loginPass = ref(''), loginErr = ref(''), loginNotice = ref(''), registerErr = ref(''), showRegister = ref(false), registerEmail = ref(''), registerPass = ref(''), registerCode = ref(''), registerName = ref(''), registerInviteCode = ref(''), codeSent = ref(false), codeCountdown = ref(0), showResetPassword = ref(false), resetEmail = ref(''), resetCode = ref(''), resetPass = ref(''), resetPassConfirm = ref(''), resetErr = ref(''), resetMessage = ref(''), resetBusy = ref(false), resetCodeCountdown = ref(0), isAdmin = computed(() => user.value?.roles?.includes('admin')), isAffiliate = computed(() => user.value?.roles?.includes('affiliate'))
+const modalMode = ref(''), showCredit = ref(false), creditLog = ref([]), creditTotal = ref(0), showModel = ref(false), showWallpaper = ref(false), showAuthorCapsule = ref(false), authorQrUrl = '/group-qr-qq-200.png', showGlobalAssistant = ref(false), checkinAmount = ref(0), checkinStreak = ref(0), maxCardWarn = ref(false), showFullEdit = ref(false), checkedIn = ref(false), user = ref(null), multiWarn = ref(false), showLogin = ref(false), loginEmail = ref(''), loginPass = ref(''), loginErr = ref(''), loginNotice = ref(''), registerErr = ref(''), showRegister = ref(false), registerEmail = ref(''), registerPass = ref(''), registerCode = ref(''), registerName = ref(''), registerInviteCode = ref(''), codeSent = ref(false), codeCountdown = ref(0), showResetPassword = ref(false), resetEmail = ref(''), resetCode = ref(''), resetPass = ref(''), resetPassConfirm = ref(''), resetErr = ref(''), resetMessage = ref(''), resetBusy = ref(false), resetCodeCountdown = ref(0), isAdmin = computed(() => user.value?.roles?.includes('admin')), isAffiliate = computed(() => user.value?.roles?.includes('affiliate'))
 
 async function openCreditPopover() {
   if (creditCloseTimer) clearTimeout(creditCloseTimer)
@@ -29722,4 +29732,18 @@ strong .ga-inst-pill.is-debug{color:#fbbf24;background:rgba(251,191,36,.12);bord
 <style src="../styles/lalang-deeix-chat.css"></style>
 <style src="../styles/prompt-card-controls.css"></style>
 <style src="../styles/canvas-node-bars.css"></style>
-<style src="../styles/desktop-contrast.css"></style>
+<style src="../styles/desktop-contrast.css">
+.studio-author-wrap{position:relative;display:flex;align-items:center}
+.studio-author-wrap .studio-github-button[aria-expanded="true"]{color:#9ac2ff;background:color-mix(in srgb,var(--ui-action,#2563eb) 16%,transparent)}
+.studio-author-scrim{position:fixed;inset:0;z-index:10080;background:transparent}
+.studio-author-capsule{position:absolute;z-index:10081;top:calc(100% + 12px);right:-8px;width:min(276px,calc(100vw - 24px));box-sizing:border-box;display:grid;justify-items:center;gap:10px;padding:16px;text-align:center;border-radius:20px;border:1px solid var(--wb-border,var(--se,rgba(255,255,255,.14)));background:var(--wb-panel,var(--panel,#202631));color:var(--tx,var(--ui-text,#f4f6fa));box-shadow:0 18px 48px rgba(0,0,0,.42);font-size:13px}
+.studio-author-credit{margin:0;font-size:13px;line-height:1.6;color:var(--muted,var(--td,#b6c2d6))}
+.studio-author-credit strong{color:inherit;font-weight:650;color:var(--tx,var(--ui-text,#f4f6fa))}
+.studio-qq-link{color:var(--ui-action-link,#8ab4ff);font-size:12px;line-height:1.55;text-decoration:none;overflow-wrap:anywhere}
+.studio-qq-link:hover{text-decoration:underline}
+.studio-qq-qr{display:block;width:200px;height:200px;padding:0;line-height:0;border-radius:8px;overflow:hidden;background:#fff;border:1px solid rgba(0,0,0,.08)}
+.studio-qq-qr img{display:block;width:200px;height:200px;object-fit:contain}
+.studio-author-capsule small{font-size:11px;color:var(--muted,var(--td,#9ca9bc))}
+.studio-author-capsule .studio-author-repo{min-height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--se,rgba(255,255,255,.14));background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
+.studio-author-capsule .studio-author-repo:hover{background:color-mix(in srgb,currentColor 9%,transparent)}
+</style>
