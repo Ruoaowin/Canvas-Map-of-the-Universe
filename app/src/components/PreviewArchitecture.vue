@@ -2151,13 +2151,22 @@
                         <span>上下文</span><strong>{{ contextWindowLabel }}</strong>
                         <span class="cselect-chevron" aria-hidden="true"></span>
                       </button>
-                      <div :id="contextPopoverId" class="agent-context-menu" popover="auto" role="group" aria-label="对话参数设置">
-                        <label class="agent-context-select">
+                      <div :id="contextPopoverId" class="agent-context-menu" popover="auto" role="group" aria-label="对话参数设置" @toggle="assistantModelMenuOpen = false">
+                        <div class="agent-context-model" @click.stop>
                           <span>模型</span>
-                          <select v-model="assistantModelId" :disabled="!assistantModelChoices.length" aria-label="对话模型">
-                            <option v-for="item in assistantModelChoices" :key="item.id" :value="item.id">{{ item.label }}</option>
-                          </select>
-                        </label>
+                          <button type="button" class="agent-context-model-trigger" :disabled="!assistantModelChoices.length" :aria-expanded="assistantModelMenuOpen" aria-haspopup="listbox" aria-controls="assistant-model-options" @click="assistantModelMenuOpen = !assistantModelMenuOpen">
+                            <img v-if="assistantModel?.icon" :src="assistantModel.icon" alt="" />
+                            <strong>{{ assistantModel?.label || '未配置模型' }}</strong>
+                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+                          </button>
+                          <div v-if="assistantModelMenuOpen" id="assistant-model-options" class="agent-context-model-pop" role="listbox" aria-label="对话模型">
+                            <button v-for="item in assistantModelChoices" :key="item.id" type="button" role="option" :aria-selected="item.id === assistantModelId" @click="chooseAssistantModel(item.id)">
+                              <img v-if="item.icon" :src="item.icon" alt="" />
+                              <span>{{ item.label }}</span>
+                              <svg v-if="item.id === assistantModelId" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.2 3.2L15 6.8" /></svg>
+                            </button>
+                          </div>
+                        </div>
                         <div v-if="assistantReasoningLevels.length" class="agent-context-reasoning">
                           <span>思考等级</span>
                           <div role="group" aria-label="思考等级">
@@ -13684,6 +13693,7 @@ const initialContextPref = readContextPref()
 const contextWindow = ref(initialContextPref.window)
 const assistantModelId = ref(initialContextPref.modelId)
 const assistantReasoningLevel = ref(initialContextPref.reasoningLevel)
+const assistantModelMenuOpen = ref(false)
 const assistantModelChoices = computed(() => studioCreationModels.value.agent || [])
 const assistantModel = computed(() => assistantModelChoices.value.find(item => item.id === assistantModelId.value) || assistantModelChoices.value[0] || null)
 const assistantReasoningLevels = computed(() => normalizeReasoningLevels(assistantModel.value?.reasoningLevels, assistantModel.value?.adapterId || assistantModel.value?.adapter || ''))
@@ -13694,8 +13704,19 @@ watch(assistantReasoningLevels, levels => {
   if (assistantReasoningLevel.value !== 'auto' && !levels.includes(assistantReasoningLevel.value)) assistantReasoningLevel.value = 'auto'
 }, { immediate: true })
 watch(assistantModelId, () => { if (assistantReasoningLevel.value !== 'auto' && !assistantReasoningLevels.value.includes(assistantReasoningLevel.value)) assistantReasoningLevel.value = 'auto' })
+function chooseAssistantModel(id) {
+  assistantModelId.value = id
+  assistantModelMenuOpen.value = false
+}
 const contextPopoverId = `assistant-context-${useId()}`
 function closeContextPopoverOnEscape(event) {
+  if (assistantModelMenuOpen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    assistantModelMenuOpen.value = false
+    event.currentTarget.querySelector('.agent-context-model-trigger')?.focus({ preventScroll:true })
+    return
+  }
   const panel = event.currentTarget.querySelector(':popover-open')
   if (!panel) return
   event.preventDefault()
