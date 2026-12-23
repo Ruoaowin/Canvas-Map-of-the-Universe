@@ -27237,7 +27237,7 @@ function closeCanvasToolForm() {
 .viewer-img{position:absolute;top:50%;left:50%;cursor:grab;user-select:none}
 /* ── 查看器舞台（承载缩放/平移）+ 局部编辑框选 ── */
 .viewer-stage{position:absolute;top:50%;left:50%;width:max-content;height:max-content;line-height:0;transform-origin:center center;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-.viewer-stage .viewer-img{position:static;top:auto;left:auto;display:block;max-width:none;max-height:none;cursor:grab;user-select:none}
+.viewer-stage .viewer-img{position:static;top:auto;left:auto;display:block;width:auto;height:auto;max-width:calc(100vw - 48px);max-height:calc(100dvh - 164px);object-fit:contain;cursor:grab;user-select:none}
 .viewer-select-layer{position:absolute;inset:0;z-index:3;cursor:crosshair;touch-action:none;background:rgba(0,0,0,.12)}
 .viewer-bbox{position:absolute;z-index:4;border:1.5px solid #7dd3fc;background:rgba(125,211,252,.16);box-shadow:0 0 0 1px rgba(0,0,0,.45) inset;pointer-events:none}
 .viewer-bbox>span{position:absolute;inset:0;box-shadow:0 0 0 9999px rgba(0,0,0,.34)}
