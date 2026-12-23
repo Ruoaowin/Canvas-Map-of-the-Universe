@@ -1,8 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, clipboard, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs'
 import { open, rename, rm } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createStudioHandler, isStudioUrl, ONBOARDING_URL, STUDIO_SCHEME, WORKBENCH_URL } from './host.mjs'
 import { createDesktopUsage } from './usage.mjs'
@@ -62,12 +62,20 @@ let allowClose = false
 let closePromptOpen = false
 
 function readPreferences() {
-  const state = { closeBehavior: 'ask' }
+  const state = { closeBehavior: 'ask', lastImageSaveDirectory: '', lastExportDirectory: '' }
   try {
     const saved = JSON.parse(readFileSync(preferencesFile, 'utf8'))
     if (saved && CLOSE_BEHAVIORS.has(saved.closeBehavior)) state.closeBehavior = saved.closeBehavior
+    for (const key of ['lastImageSaveDirectory', 'lastExportDirectory']) {
+      if (typeof saved?.[key] === 'string' && saved[key].length <= 1024 && isAbsolute(saved[key])) state[key] = saved[key]
+    }
   } catch {}
   return state
+}
+function rememberedDirectory(key) {
+  const value = preferences[key]
+  if (!value) return ''
+  try { return statSync(value).isDirectory() ? value : '' } catch { return '' }
 }
 
 function savePreferences(patch) {
@@ -570,11 +578,12 @@ function registerIpc() {
     }
     if (action!=='save') return {ok:false}
     const base=basename(String(name||'图片')).replace(/\.[^.]+$/,'').replace(/[<>:"|?*\x00-\x1f]/g,'_').slice(0,100)||'图片'
-    const {filePath,canceled}=await dialog.showSaveDialog(window,{title:'图片另存为',defaultPath:join(app.getPath('pictures'),base+'.'+ext),filters:[{name:ext.toUpperCase()+' 图片',extensions:[ext]}]})
+    const {filePath,canceled}=await dialog.showSaveDialog(window,{title:'图片另存为',defaultPath:join(rememberedDirectory('lastImageSaveDirectory')||app.getPath('pictures'),base+'.'+ext),filters:[{name:ext.toUpperCase()+' 图片',extensions:[ext]}]})
     if (canceled || !filePath) return {canceled:true}
     if (!filePath.toLowerCase().endsWith('.'+ext)) return {ok:false,error:'请保留原图扩展名。'}
     const handle=await open(filePath,'w')
     try { await handle.writeFile(data) } finally { await handle.close() }
+    savePreferences({ lastImageSaveDirectory: dirname(filePath) })
     return {ok:true}
   }, WORKBENCH_URL)
   register('copy-text', text => {
@@ -662,11 +671,13 @@ function registerIpc() {
     }
     const { canceled, filePaths } = await dialog.showOpenDialog(window, {
       title: '选择素材另存为目录', properties: ['openDirectory', 'createDirectory'],
-      defaultPath: app.getPath('downloads'), buttonLabel: '另存到此文件夹',
+      defaultPath: rememberedDirectory('lastExportDirectory') || app.getPath('downloads'), buttonLabel: '另存到此文件夹',
     })
     if (canceled || !filePaths[0] || quitInProgress || restartRequested) return { canceled: true }
     const directory = filePaths[0]
-    return { directory, results: await storage.exportOriginals(directory, [...new Set(ids)]) }
+    const results = await storage.exportOriginals(directory, [...new Set(ids)])
+    savePreferences({ lastExportDirectory: directory })
+    return { directory, results }
   }), WORKBENCH_URL)
   register('choose-storage-folder', storageCommand(async (storage, studioSession, kind) => {
     if (kind !== 'image' && kind !== 'video') return { ok: false, error: '未知的媒体储存类别。' }
