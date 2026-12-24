@@ -336,16 +336,7 @@
           @open-settings="showStudioSettings = true"
         >
           <template #agent-picker>
-            <label v-if="isDesktopStudio" class="home-agent-picker" :title="homeAgent?.label || '切换智能体'" @keydown.stop @keyup.stop>
-              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="6" width="14" height="11" rx="4"/><path d="M10 3v3M7 11v1m6-1v1"/></svg>
-              <span>{{homeAgent?.label || '通用智能体'}}</span>
-              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
-              <select v-model="homeAgentId" aria-label="切换智能体" :disabled="chatBusy">
-                <option value="">通用智能体</option>
-                <option v-for="a in homeAgentOptions" :key="a.id" :value="a.id">{{a.label}}</option>
-                <option v-if="!homeAgentOptions.length" disabled>请在桌面设置 → 插件中启用捆绑包</option>
-              </select>
-            </label>
+            <HomeAgentPicker v-if="isDesktopStudio" v-model="homeAgentId" :options="homeAgentOptions" :disabled="chatBusy" :theme="theme" @settings="showStudioSettings = true" />
           </template>
           <template #agent-image-context="{ hasExplicit, openPicker }">
             <AgentImageContextBar :task="homeMaterialTray.visible ? homeImageTask : null" :original-unavailable="key => imageOriginalUnavailable('home',key)" :mode="homeImageChoice.mode" :omit="homeImageChoice.omit" :has-explicit="hasExplicit" @omit="toggleAgentImageOmit(homeImageChoice,$event)" @clear="clearAgentImageReferences(homeImageChoice)" @restore="restoreAgentImageReferences(homeImageChoice)" @invalid="markAgentMaterialInvalid('home',$event)" @add="homeMaterialsOpen = false; openPicker()" />
@@ -3014,6 +3005,7 @@ import DesktopStudioSettings from './DesktopStudioSettings.vue'
 import DesktopAssetPage from './DesktopAssetPage.vue'
 import DesktopUpdateDialog from './DesktopUpdateDialog.vue'
 import StudioCreationHome from './StudioCreationHome.vue'
+import HomeAgentPicker from './HomeAgentPicker.vue'
 import '../styles/vel-launch.css'
 import { pointerFrames } from '../utils/canvasPointerFrame.js'
 import StudioBootProgress from './StudioBootProgress.vue'
@@ -26259,12 +26251,6 @@ function closeCanvasToolForm() {
 </script>
 
 <style>
-.home-agent-picker{position:relative;display:inline-flex;align-items:center;gap:5px;max-width:min(210px,32vw);padding:4px 9px;border:1px solid var(--ch-card-border);border-radius:999px;color:var(--ch-muted);font-size:12px;line-height:16px;box-sizing:border-box}
-.home-agent-picker:hover,.home-agent-picker:focus-within{background:var(--ch-chip-hover);color:var(--ch-text)}
-.home-agent-picker:focus-within{outline:2px solid currentColor;outline-offset:2px}
-.home-agent-picker span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.home-agent-picker svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
-.home-agent-picker select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap');
 :root{--shell:#000;--se:rgba(255,255,255,.05);--tx:#f5f5f7;--td:rgba(255,255,255,.4);--ac:#fff;--r-lg:24px;--r-md:12px;--r-sm:8px;--rf:9999px;--be:rgba(255,255,255,.08);--btc:#fff;--mo:rgba(0,0,0,.3);--glass-bg:rgba(255,255,255,.06);--glass-border:rgba(255,255,255,.08);--glass-highlight:rgba(255,255,255,.12);--glass-shadow:rgba(0,0,0,.3);--glass-radius:24px;--canvas-float-bg:rgba(24,26,31,.94);--canvas-float-border:rgba(255,255,255,.11);--canvas-float-text:#f3f5f8;--canvas-float-muted:rgba(243,245,248,.44);--canvas-float-hover:rgba(255,255,255,.075);--canvas-float-icon:rgba(255,255,255,.07);--canvas-float-sep:rgba(255,255,255,.085);--canvas-float-shadow:0 18px 48px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.075);--canvas-float-radius:14px}
 .light{--shell:radial-gradient(120% 120% at 50% 0%,#f2f2f2 0%,#e5e5e5 100%);--se:rgba(0,0,0,.12);--tx:#1d1d1f;--td:rgba(0,0,0,.45);--ac:#004b9e;--be:rgba(0,0,0,.12);--btc:#fff;--mo:rgba(0,0,0,.15);--glass-bg:rgba(255,255,255,.7);--glass-border:rgba(0,0,0,.12);--glass-highlight:rgba(255,255,255,.6);--glass-shadow:rgba(0,0,0,.12);--canvas-float-bg:rgba(248,249,251,.96);--canvas-float-border:rgba(15,23,42,.1);--canvas-float-text:#172033;--canvas-float-muted:rgba(51,65,85,.52);--canvas-float-hover:rgba(15,23,42,.055);--canvas-float-icon:rgba(15,23,42,.06);--canvas-float-sep:rgba(15,23,42,.09);--canvas-float-shadow:0 18px 48px rgba(15,23,42,.2),inset 0 1px 0 rgba(255,255,255,.92)}
