@@ -1,5 +1,14 @@
-export const VIDEO_UPLOAD_MAX_SECONDS = 15
+export const VIDEO_UPLOAD_MAX_SECONDS = 180
 export const VIDEO_UPLOAD_DURATION_TOLERANCE_SECONDS = 0.5
+
+/** Pick a MediaRecorder video bitrate that keeps the trimmed clip near the upload budget. */
+export function videoCompressionBitrate(duration, targetBytes) {
+  const seconds = Math.max(0.25, Number(duration) || 0)
+  const budget = Math.max(256 * 1024, Number(targetBytes) || 0)
+  const audio = 96_000
+  const total = Math.floor(budget * 8 / seconds * 0.86)
+  return Math.max(320_000, Math.min(8_000_000, total - audio))
+}
 
 export function finiteVideoDuration(value, fallback = 0) {
   const duration = Number(value)
@@ -173,8 +182,8 @@ export async function recordVideoElementSegment(video, selection, { onProgress }
   const chunks = []
   const recorder = new MediaRecorder(stream, {
     ...(mimeType ? { mimeType } : {}),
-    videoBitsPerSecond: 6_000_000,
-    audioBitsPerSecond: 128_000,
+    videoBitsPerSecond: videoCompressionBitrate(normalized.length, 24 * 1024 * 1024),
+    audioBitsPerSecond: 96_000,
   })
 
   return new Promise((resolve, reject) => {
@@ -226,5 +235,5 @@ export async function recordVideoElementSegment(video, selection, { onProgress }
 
 export function trimmedVideoFileName(name = 'video') {
   const base = String(name).replace(/\.[^.]+$/, '') || 'video'
-  return `${base}-15s.webm`
+  return `${base}-clip.webm`
 }

@@ -636,6 +636,7 @@ import {
   CREATION_ATTACHMENT_TOTAL_BYTES,
   CREATION_IMAGE_MAX_BYTES,
   CREATION_VIDEO_MAX_BYTES,
+  CREATION_VIDEO_MAX_SECONDS,
   creationAttachmentTotalBytes,
   creationAttachmentLimit,
   filterAttachmentEntries,
@@ -1619,7 +1620,7 @@ async function addFiles(list) {
     try {
       if (kind === 'video') {
         const metadata = await readVideoFileMetadata(original)
-        if (metadata.duration > 15.5) { error.value = '视频最长 15 秒，请先裁剪片段。'; continue }
+        if (metadata.duration > CREATION_VIDEO_MAX_SECONDS + 0.5) { error.value = '视频最长 3 分钟，请先裁剪片段。'; continue }
         if (original.size > targetBytes) {
           compressingCount.value += 1
           notice.value = '正在自动压缩视频，保留原文件不变…'

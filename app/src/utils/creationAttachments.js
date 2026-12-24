@@ -3,7 +3,7 @@
    ──────────────────────────────────────────────────────────────────────────
    本地上传与资产库选择共用同一套限制：
      - 图片 PNG/JPG/WebP/GIF，单张 ≤ 48 MB
-     - 视频 MP4/WebM/OGG，压缩后 ≤ 24 MB、≤ 15 秒
+     - 视频 MP4/WebM/OGG，压缩后 ≤ 24 MB、≤ 3 分钟
      - 单次所选附件总体积 ≤ 60 MB（超出时先自动压缩）
      - 每次最多 5 个附件；视频参考还受当前模型能力约束
    ══════════════════════════════════════════════════════════════════════════ */
@@ -18,7 +18,7 @@ export const AGENT_ATTACHMENT_LIMIT = 50
 export const creationAttachmentLimit = mode => mode === 'agent' ? AGENT_ATTACHMENT_LIMIT : CREATION_ATTACHMENT_LIMIT
 export const CREATION_IMAGE_MAX_BYTES = 48 * 1024 * 1024
 export const CREATION_VIDEO_MAX_BYTES = 24 * 1024 * 1024
-export const CREATION_VIDEO_MAX_SECONDS = 15
+export const CREATION_VIDEO_MAX_SECONDS = 180
 export const CREATION_ATTACHMENT_TOTAL_BYTES = 60 * 1024 * 1024
 export const CREATION_IMAGE_MIME_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 export const CREATION_VIDEO_MIME_TYPES = Object.freeze(['video/mp4', 'video/webm', 'video/ogg'])
@@ -111,7 +111,7 @@ export function creationAttachmentIssue(item, options = {}) {
   if (!options.skipVideoSize && size > CREATION_VIDEO_MAX_BYTES) return '视频最大 24 MB。'
   const duration = attachmentDuration(item)
   if (library && !duration) return '视频缺少已确认的时长，无法添加。'
-  if (duration > CREATION_VIDEO_MAX_SECONDS + 0.5) return '视频最长 15 秒，请先裁剪片段。'
+  if (duration > CREATION_VIDEO_MAX_SECONDS + 0.5) return '视频最长 3 分钟，请先裁剪片段。'
   return ''
 }
 

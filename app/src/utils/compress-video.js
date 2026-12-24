@@ -1,13 +1,5 @@
-import { preferredVideoRecorderMime, readVideoFileMetadata } from './video-trim.js'
-
-/** Pick a conservative MediaRecorder bitrate for the duration and byte budget. */
-export function videoCompressionBitrate(duration, targetBytes) {
-  const seconds=Math.max(0.25,Number(duration)||0)
-  const budget=Math.max(256*1024,Number(targetBytes)||0)
-  const audio=96_000
-  const total=Math.floor(budget*8/seconds*0.86)
-  return Math.max(320_000,Math.min(8_000_000,total-audio))
-}
+import { preferredVideoRecorderMime, readVideoFileMetadata, videoCompressionBitrate, VIDEO_UPLOAD_MAX_SECONDS } from './video-trim.js'
+export { videoCompressionBitrate }
 
 /**
  * Transcode a local video in Chromium to a size-bounded WebM using its native
@@ -20,7 +12,7 @@ export async function compressVideo(file,{targetBytes=24*1024*1024,onProgress}={
   const meta=await readVideoFileMetadata(file)
   const duration=Number(meta.duration)||0
   if(!(duration>0)) throw new Error('无法读取视频时长，无法自动压缩')
-  if(duration>15.5) throw new Error('视频最长 15 秒，请先裁剪片段')
+  if(duration>VIDEO_UPLOAD_MAX_SECONDS+0.5) throw new Error('视频最长 3 分钟，请先裁剪片段')
   const mimeType=preferredVideoRecorderMime()
   if(!mimeType) throw new Error('当前环境不支持 WebM 视频压缩')
   const video=document.createElement('video')

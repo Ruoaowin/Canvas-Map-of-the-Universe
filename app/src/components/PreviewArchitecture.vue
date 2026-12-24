@@ -18533,7 +18533,7 @@ async function uploadChatAttachmentVideo(file) {
     }
   }
   const localDuration = normalizeMediaDuration(metadata.analyzedDuration || metadata.duration)
-  if (localDuration > VIDEO_UPLOAD_MAX_SECONDS + 0.5) throw new Error('视频最长 15 秒，请先选择片段')
+  if (localDuration > VIDEO_UPLOAD_MAX_SECONDS + 0.5) throw new Error('视频最长 3 分钟，请先选择片段')
   if ((file.size || 0) > 24 * 1024 * 1024) throw new Error('视频分析文件最大 24MB，请压缩或缩短片段')
   const mime = canvasMediaMime(file, true) || file.type || 'video/mp4'
   const initialized = await api('POST', '/api/canvas/images/direct-upload/init', { name: file.name || 'chat-video.mp4', mime, size: file.size })

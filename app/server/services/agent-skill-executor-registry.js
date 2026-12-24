@@ -5,7 +5,7 @@ const EXECUTORS = Object.freeze({
     id: 'video-analysis-v1',
     mediaKinds: Object.freeze(['video']),
     maxMedia: 1,
-    maxDurationSeconds: 15,
+    maxDurationSeconds: 180,
   }),
 })
 

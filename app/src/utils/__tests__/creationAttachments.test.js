@@ -43,7 +43,7 @@ describe('创作附件类型与限制', () => {
     expect(creationAttachmentIssue(imageAsset({ size: CREATION_IMAGE_MAX_BYTES + 1 }), { mode: 'image' })).toMatch(/48 MB/)
   })
 
-  it('视频模式受模型能力、格式、大小与 15 秒时长约束', () => {
+  it('视频模式受模型能力、格式、大小与 3 分钟时长约束', () => {
     const ok = { mode: 'video', videoReferencesAllowed: true, publicVideoRequired: false }
     expect(creationAttachmentIssue(videoAsset(), ok)).toBe('')
     expect(creationAttachmentIssue(videoAsset(), { ...ok, mode: 'agent' })).toMatch(/当前模式不接受视频/)
@@ -51,7 +51,7 @@ describe('创作附件类型与限制', () => {
     expect(creationAttachmentIssue(videoAsset(), { ...ok, publicVideoRequired: true })).toMatch(/需要公开链接/)
     expect(creationAttachmentIssue(videoAsset({ mime: 'video/quicktime', name: 'a.mov' }), ok)).toMatch(/MP4、WebM、OGG/)
     expect(creationAttachmentIssue(videoAsset({ size: CREATION_VIDEO_MAX_BYTES + 1 }), ok)).toMatch(/24 MB/)
-    expect(creationAttachmentIssue(videoAsset({ duration: CREATION_VIDEO_MAX_SECONDS + 2 }), ok)).toMatch(/15 秒/)
+    expect(creationAttachmentIssue(videoAsset({ duration: CREATION_VIDEO_MAX_SECONDS + 2 }), ok)).toMatch(/3 分钟/)
     expect(creationAttachmentIssue(videoAsset({ duration: 0 }), ok)).toMatch(/缺少已确认的时长/)
     expect(creationAttachmentIssue({ name: 'local.mp4', type: 'video/mp4', size: 2048 }, ok)).toBe('')
   })

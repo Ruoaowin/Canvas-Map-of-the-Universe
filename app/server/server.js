@@ -6084,7 +6084,7 @@ async function handleMediaDescription(req, res, { forceVideo = false, semanticLa
             modelId,
             message: String(storyboardError?.message || "视频故事板生成失败").slice(0, 240),
           });
-          throw new Error("本站暂时无法提取视频画面，请稍后重试或重新上传 15 秒片段");
+          throw new Error("本站暂时无法提取视频画面，请稍后重试或重新上传 3 分钟内片段");
         }
       }
       // 时长只属于视频；图片请求带上 duration 会被渠道能力校验判为「不支持 duration」而选不到线路

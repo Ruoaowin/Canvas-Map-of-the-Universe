@@ -69,7 +69,7 @@ const SKILL_ROOTS = [
 const publicSkillCatalog = createAgentSkillPublicCatalog({ dataDir: DATA_DIR })
 publicSkillCatalog.ensure('frontend', WALANGX_VIDEO_PP_SKILL, {
   publicName: '视频分析与脚本',
-  publicSummary: '分析最长 15 秒视频片段，输出逐镜脚本与影视提示词',
+  publicSummary: '分析最长 3 分钟视频片段，输出逐镜脚本与影视提示词',
   enabledForUsers: true,
   autoTrigger: true,
   triggerKeywords: ['分析视频', '拆解视频', '视频脚本', '逐镜头', '影视提示词'],
@@ -187,7 +187,7 @@ function normalizeChatVideoMedia(userId, value) {
   if (!record || String(record.userId) !== String(userId)) throw new Error('视频附件不存在或不属于当前用户')
   if (record.kind !== 'video' && !String(record.mime || '').startsWith('video/')) throw new Error('所选附件不是视频')
   const duration = Number(record.layout?._duration || 0)
-  if (!(duration > 0) || duration > 15.5) throw new Error('视频附件必须是服务端确认的 15 秒内片段')
+  if (!(duration > 0) || duration > 180.5) throw new Error('视频附件必须是服务端确认的 3 分钟内片段')
   return {
     assetId,
     kind: 'video',
@@ -1025,7 +1025,7 @@ router.post(["/", "/desktop"], requireAuth, async (req, res) => {
             assetId: z.string().max(160),
             kind: z.literal('video'),
             mimeType: z.string().max(120).optional(),
-            duration: z.number().positive().max(15.5).optional(),
+            duration: z.number().positive().max(180.5).optional(),
             originalDuration: z.number().positive().max(86400).optional(),
             sourceStart: z.number().min(0).max(86400).optional(),
             sourceEnd: z.number().positive().max(86400).optional(),
