@@ -265,7 +265,7 @@ function describe(files) {
   return {manifest,agents,tools,nodes,prompts:c.prompts,resources:c.resources,config,files}
 }
 
-export function trustedKey({publisherId,keyId,publicKey,bundleIds,fingerprint}) {
+export function trustedKey({publisherId,keyId,publicKey,bundleIds,fingerprint,archiveSha256,version}) {
   check(label(publisherId) && new RegExp(schema.$defs.reverse.pattern).test(publisherId) && label(keyId) && keyPattern.test(keyId),'INVALID_ARGUMENT')
   check(typeof publicKey === 'string' && /^-----BEGIN PUBLIC KEY-----[a-zA-Z0-9+/=\r\n]+-----END PUBLIC KEY-----\s*$/.test(publicKey),'INVALID_ARGUMENT')
   const key = createPublicKey(publicKey)
@@ -273,15 +273,17 @@ export function trustedKey({publisherId,keyId,publicKey,bundleIds,fingerprint}) 
   const actual=hash(key.export({type:'spki',format:'der'}))
   check(fingerprint===undefined||actual===fingerprint,'CONTENT_MISMATCH')
   if(bundleIds!==undefined)check(unique(bundleIds)&&bundleIds.length>0&&bundleIds.every(id=>typeof id==='string'&&new RegExp(schema.$defs.reverse.pattern).test(id)),'INVALID_ARGUMENT')
-  return {publisherId,keyId,publicKey:key.export({type:'spki',format:'pem'}),fingerprint:actual,...(bundleIds?{bundleIds}:{})}
+  if(archiveSha256!==undefined||version!==undefined)check(digestPattern.test(archiveSha256)&&versionPattern.test(version)&&bundleIds?.length===1,'INVALID_ARGUMENT')
+  return {publisherId,keyId,publicKey:key.export({type:'spki',format:'pem'}),fingerprint:actual,...(bundleIds?{bundleIds}:{}),...(archiveSha256?{archiveSha256,version}:{})}
 }
-function verified(files,index,publisherId,trust,bundleId) {
+function verified(files,index,publisherId,trust,bundleId,version,archive) {
   try {
     const sig = parse(files.get(SIG),4096)
     fields(sig,['algorithm','keyId','signatureBase64'])
     const matches = trust.filter(k => k.publisherId === publisherId && k.keyId === sig.keyId)
     if (sig.algorithm !== 'Ed25519' || matches.length !== 1) return false
     if(matches[0].bundleIds&&!matches[0].bundleIds.includes(bundleId))return false
+    if(matches[0].archiveSha256!==undefined&&(matches[0].version!==version||hash(archive)!==matches[0].archiveSha256))return false
     const bytes = Buffer.from(sig.signatureBase64,'base64')
     return bytes.length === 64 && bytes.toString('base64') === sig.signatureBase64 && verify(null,index,trustedKey(matches[0]).publicKey,bytes)
   } catch { return false }
@@ -291,7 +293,7 @@ export function inspectArchive(buffer,trust,requireValid=true) {
   const files = unzip(buffer), index = indexBytes(files)
   check(files.get(INDEX)?.equals(index),'CONTENT_MISMATCH')
   const manifest = parse(files.get('manifest.json'),MiB/4)
-  const signatureValid = verified(files,index,manifest?.publisherId,trust,manifest?.bundleId)
+  const signatureValid = verified(files,index,manifest?.publisherId,trust,manifest?.bundleId,manifest?.version,buffer)
   if (requireValid) check(signatureValid,'SIGNATURE_INVALID')
   const {bundleId,version,publisherId,permissions,optionalPermissions,dependencies} = manifest ?? {}
   const digest = hash(index), issues = []
