@@ -161,6 +161,7 @@
               @focus="openPromptHistory"
               @click="openPromptHistory"
               @input="onPromptInput"
+              @paste="onPromptPaste"
               @keydown.enter="onPromptEnter"
               @keydown.down="movePromptHistory(1, $event)"
               @keydown.up="movePromptHistory(-1, $event)"
@@ -668,6 +669,7 @@ const props = defineProps({
   conversationTitle: { type: String, default: '' },
   conversationHistory: { type: Array, default: () => [] },
   conversationBusy: { type: Boolean, default: false },
+  conversationExecuting: { type: Boolean, default: false },
   // 上个待澄清任务的原图已在悬浮面板中展示；此时隐藏大 +，保留补图入口。
   agentOriginals: { type: Boolean, default: false },
   inheritsAgentImages: { type: Function, default: null },
@@ -791,7 +793,7 @@ const deleteTriggers = new Map()
 // The composer reminder is deliberately compact: stored history may contain
 // more entries, but only the three latest matching suggestions are shown.
 const filteredPromptHistory = computed(() => filterPromptHistory(rememberedPrompts.value, activeDraft.value.text).slice(0, 3))
-const promptHistoryVisible = computed(() => promptHistoryOpen.value && filteredPromptHistory.value.length > 0)
+const promptHistoryVisible = computed(() => !busy.value && !props.conversationBusy && !props.conversationExecuting && promptHistoryOpen.value && filteredPromptHistory.value.length > 0)
 const fileInput = ref(null)
 const folderInput = ref(null)
 const previewDialog = ref(null)
@@ -1286,6 +1288,7 @@ function onPromptInput() {
   if (caseFill.value?.mode === currentMode.value && activeDraft.value.text !== caseFill.value.applied) caseFill.value = null
   pendingDeleteEntry.value = ''
   promptHistoryActive.value = -1
+  if (busy.value || props.conversationBusy || props.conversationExecuting) { promptHistoryOpen.value = false; return }
   initializePromptHistory()
   if (document.activeElement === promptEl.value && filteredPromptHistory.value.length) promptHistoryOpen.value = true
   else if (!filteredPromptHistory.value.length) promptHistoryOpen.value = false
@@ -1326,7 +1329,7 @@ function rememberDeleteTrigger(entry, element) {
   else deleteTriggers.delete(entry)
 }
 function openPromptHistory() {
-  if (busy.value || !props.active) return
+  if (busy.value || props.conversationBusy || props.conversationExecuting || !props.active) return
   initializePromptHistory()
   if (!filteredPromptHistory.value.length) { promptHistoryOpen.value = false; return }
   promptHistoryOpen.value = true
@@ -1351,7 +1354,7 @@ function choosePromptHistory(entry) {
   })
 }
 function movePromptHistory(direction, event) {
-  if (busy.value || event?.isComposing) return
+  if (busy.value || props.conversationBusy || props.conversationExecuting || event?.isComposing) return
   initializePromptHistory()
   const entries = filteredPromptHistory.value
   if (!entries.length) return
@@ -1371,7 +1374,7 @@ function onPromptEscape() {
   else closeComposerMenus()
 }
 function requestDeletePromptHistory(entry) {
-  if (busy.value) return
+  if (busy.value || props.conversationBusy || props.conversationExecuting) return
   promptHistoryOpen.value = true
   promptHistoryActive.value = -1
   pendingDeleteEntry.value = pendingDeleteEntry.value === entry ? '' : entry
@@ -1663,6 +1666,22 @@ async function addFiles(list) {
     if (compressed && !error.value) notice.value = `已自动压缩 ${compressed} 个附件；当前共 ${(creationAttachmentTotalBytes(activeDraft.value.files) / 1024 / 1024).toFixed(1)} MB / 60 MB。`
   }
   compressingCount.value = 0
+}
+async function onPromptPaste(event) {
+  const data = event?.clipboardData
+  if (!data || busy.value || !attachmentsEnabled.value) return
+  const pasted = Array.from(data.files || []).filter(Boolean)
+  if (!pasted.length) {
+    for (const item of Array.from(data.items || [])) {
+      if (item?.kind !== 'file') continue
+      const file = item.getAsFile?.()
+      if (file) pasted.push(file)
+    }
+  }
+  if (!pasted.length) return
+  event.preventDefault()
+  event.stopPropagation()
+  await addFiles(pasted)
 }
 function addLibraryAssets(items) {
   closeAssetPicker()
@@ -1977,6 +1996,9 @@ function onDocumentPointerDown(event) {
 }
 watch(() => props.historyPrompts, () => { if (!promptHistoryInitialized) initializePromptHistory() })
 watch(() => props.active, active => { if (!active) closePromptHistory() })
+watch(() => [props.conversationBusy, props.conversationExecuting, busy.value], ([responding, executing, submitting]) => {
+  if (responding || executing || submitting) closePromptHistory()
+})
 onMounted(() => {
   restoreDrafts()
   initializePromptHistory()

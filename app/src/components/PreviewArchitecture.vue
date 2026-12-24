@@ -316,6 +316,7 @@
           :conversation-history="studioCreationHistory"
           :history-prompts="studioPromptHistorySeed"
           :conversation-busy="chatBusy || projectBusy"
+          :conversation-executing="studioCreationTaskActive"
           :agent-originals="homeMaterialTray.visible"
           :agent-material-count="homeMaterialCount"
           :agent-material-issue="homeMaterialIssueCount"
@@ -13811,6 +13812,12 @@ const workbenchChatMessages = computed(() => isDesktopStudio
   ? chatMsgs.value.filter(message => !message.studioCreationThreadId && message.studioCreationMode !== 'agent')
   : chatMsgs.value)
 const studioCreationConversation = computed(() => studioCreationThreads.value.get(studioCreationThreadId.value))
+const studioCreationTaskActive = computed(() => {
+  const messages = studioCreationConversation.value?.messages || []
+  return messages.some(message => message.customApiTasks?.some(task => ['submitting', 'processing'].includes(task.status))
+    || ['submitting', 'processing', 'running'].includes(message.agentBatch?.status)
+    || message.generation?.status === 'running')
+})
 const adoptedCreativeVersions = reactive({})
 async function adoptImageVersion(output) {
   const targetId = output?.provenance?.creativeTargetId, outputId = output?.provenance?.outputId || output?.id
