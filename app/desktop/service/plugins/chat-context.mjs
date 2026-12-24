@@ -5,6 +5,10 @@ import {check,digest} from './contracts.mjs'
 export function chatExtension(plugins,body,requestId){
   const scope=body.pluginContext
   if(!scope)return null
+  if(scope.roleOnly===true){
+    check(plugins&&scope.shareDescription===true&&!body.turnContext?.organize,'SCOPE_DENIED')
+    return {catalog:async()=>({roleOnly:true,prompt:plugins.agentRole(scope),tools:[]})}
+  }
   check(plugins && scope.shareDescription===true && Number.isSafeInteger(scope.revision) && !body.turnContext?.organize,'SCOPE_DENIED')
   async function resolve(){
     const context=await plugins.agentContext(scope.contextRef,body.sessionId)

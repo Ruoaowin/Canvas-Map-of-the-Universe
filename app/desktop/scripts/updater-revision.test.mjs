@@ -214,7 +214,9 @@ for (const mode of ['pause','reopened','different-cdn-object','changed-validator
       }
       return complete(res)
     }})
-    if(mode==='reopened') f.asset.routes=f.asset.routes.slice(0,1)
+    // The updater now prepends the official mirror even on GitHub discovery.
+    // This single-route fixture needs the GitHub redirect, not a mirror 404.
+    if(mode==='reopened') f.asset.routes=f.asset.routes.filter(route=>route.url===gh).slice(0,1)
     const u=f.client(); u.start(f.asset)
     if(mode==='reopened') assert.equal((await u.settled()).phase,'failed')
     else {await until(async()=>await f.fileSize()===prefix);await u.pause();assert.equal(u.state.phase,'paused')}

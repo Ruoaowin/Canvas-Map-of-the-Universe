@@ -489,6 +489,11 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
       return reply.replayed?{ok:true,requestId,data:reply.result,replayed:true}:{ok:true,requestId,data:structuredClone(reply)}
     }catch(e){return failure(requestId,e)}
   }
+  function agentRole({bundleId,bundleVersion,generation,agentId}){
+    const b=active(bundleId,bundleVersion,generation)
+    const agent=b.agents.find(a=>a.id===agentId);check(agent,'STALE_HANDLE')
+    return agent.promptIds.map(id=>b.files.get(b.prompts.find(p=>p.id===id).path).toString('utf8')).join('\n').slice(0,12000)
+  }
   async function agentContext(contextRef,conversationId){
     const s=sessions.get(contextRef);check(s&&s.conversationId===conversationId&&s.nodeId,'STALE_HANDLE')
     const b=packages.get(s.bundleId);check(b,'STALE_HANDLE');active(s.bundleId,b.manifest.version,s.generation)
@@ -514,7 +519,7 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     await Promise.allSettled([...running.values()].map(t=>t.task));db.close()
   }
   const preview=(projectId,ref)=>ref.startsWith('pmout_')&&media?media.preview(projectId,ref):ledger.preview(projectId,ref)
-  return {rpc,manage,ledger,agentContext,close,attachMedia,preview,studio:(r,local)=>{
+  return {rpc,manage,ledger,agentContext,agentRole,close,attachMedia,preview,studio:(r,local)=>{
     check(!closing,'HOST_BUSY')
     if(r?.method?.startsWith('media.')){check(media&&r.apiVersion==='1.0','DEPENDENCY_MISSING');return serial(()=>media.call(r,local))}
     return serial(()=>studio.call(r,local))

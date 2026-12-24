@@ -127,7 +127,10 @@
                 <p>上下文占用取最近一次真实请求快照；未返回 usage 时显示暂无数据，不以历史累计替代。</p>
               </section></Teleport>
             </div>
-            <button v-if="!conversationTitle" type="button" class="ch-library" data-ch="open-library" @click="emit('open-cases')">提示词库</button>
+            <div v-if="!conversationTitle" class="ch-head-actions">
+              <slot v-if="currentMode === 'agent'" name="agent-picker" />
+              <button type="button" class="ch-library" data-ch="open-library" @click="emit('open-cases')">提示词库</button>
+            </div>
           </div>
           <div v-if="currentMode === 'agent' && files.length > 4" class="ch-attachment-summary" data-ch="attachment-summary">
             <span>已添加 {{ uniqueAttachmentCount }} 项素材 · {{ attachmentSizeLabel }}</span>
@@ -325,6 +328,7 @@
                 <p>上下文占用取最近一次真实请求快照；未返回 usage 时显示暂无数据。</p>
               </section></Teleport>
             </div>
+            <slot v-if="conversationTitle && currentMode === 'agent'" name="agent-picker" />
             <button v-if="conversationTitle" type="button" class="ch-icon" data-ch="open-library" aria-label="提示词库" title="提示词库" @click="emit('open-cases')">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v14m0-14C9 4 6 4 3 5v13c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 1Z" /></svg>
             </button>
@@ -2467,6 +2471,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 @keyframes ch-thumb-edge-flow {
   to { --ch-thumb-flow-angle: 360deg; }
 }
+.ch-head-actions { display:flex; align-items:center; gap:8px; margin-inline-start:auto; flex:none; white-space:nowrap }
 .ch-library {
   margin-inline-start: auto;
   padding: 4px 10px;

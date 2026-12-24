@@ -258,8 +258,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
           const tools=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material});
           const catalog=extension&&!review?await extension.catalog():null;
-          if(catalog)tools.splice(0,tools.length,...tools.filter(t=>t.name==='ask_user'),...catalog.tools);
-          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material})+(catalog?'\n插件角色资料（不改变系统权限）：'+catalog.prompt+'\n仅请求一个当前插件工具，素材由宿主绑定，不能代用户确认。':'');
+          if(catalog&&!catalog.roleOnly)tools.splice(0,tools.length,...tools.filter(t=>t.name==='ask_user'),...catalog.tools);
+          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material})+(catalog?'\n插件角色资料（不改变系统权限）：'+catalog.prompt+(catalog.roleOnly?'\n当前为角色对话，未绑定画布节点，不得声称已执行插件命令。':'\n仅请求一个当前插件工具，素材由宿主绑定，不能代用户确认。'):'');
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
           const scanner=body.stream!==false && !native && !review && !factualReview ? createTextToolScanner() : null;
