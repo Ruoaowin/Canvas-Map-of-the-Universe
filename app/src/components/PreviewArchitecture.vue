@@ -19613,10 +19613,13 @@ async function gen(opts = {}) {
   // off or deleting the top never loses an earlier result.
   let stackedNewResults = false
   if (!isMediaReuseControl && isPromptControl && !isVideoPromptCard(controlCard) && newResultCards.length) {
+    const linkedResultIds = new Set((canvasLinks.value || []).filter(link => String(link.from) === String(controlCard.id)
+      && (['result_source', 'result_output'].includes(link.role) || ['result', 'result-output'].includes(link.kind)))
+      .map(link => String(link.to)))
     const existing = cards.value.filter((card) => card && !createdCards.includes(card)
       && String(card.id) !== String(controlCard.id)
-      && card.provenance?.promptNodeId === String(controlCard.id)
-      && card.workflowKind !== 'image_output' && !isVideoCard(card) && (card.url || card.loading))
+      && (card.provenance?.promptNodeId === String(controlCard.id) || linkedResultIds.has(String(card.id)))
+      && !isVideoCard(card) && (card.url || card.loading))
     if (existing.length) {
       const existingPositions = new Map(cards.value.map((card, index) => [String(card.id), index]))
       existing.sort((a, b) => {
