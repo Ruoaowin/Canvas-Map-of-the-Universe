@@ -417,7 +417,7 @@
             @pointerdown="onCanvasPointerDown"
             @pointermove="onCanvasPointerMove"
             @pointerup="onCanvasPointerUp"
-            @pointercancel="onCanvasPointerUp"
+            @pointercancel="onCanvasPointerCancel"
             @lostpointercapture="onCanvasLostPointerCapture"
             @wheel.capture="onCanvasWheel"
             @scroll="onCanvasViewportScroll"
@@ -893,7 +893,7 @@
                     </div>
 
                     <div class="prompt-card-editor" :tabindex="!isPromptCardEditing(c) ? 0 : undefined" aria-label="编辑提示词" @keydown.enter.self.stop.prevent="handlePromptCardEditDoubleClick(c)">
-                      <div v-if="promptRichPreviewVisible(c)" class="prompt-card-rich-preview" aria-hidden="true">
+                      <div v-if="!isPromptCardEditing(c) && promptRichPreviewVisible(c)" class="prompt-card-rich-preview">
                         <template v-for="(part, partIndex) in promptRichParts(c)" :key="`${c.id}-mention-part-${partIndex}`">
                           <span v-if="part.type === 'mention'" class="prompt-mention-chip">
                             <span>@{{ part.label }}</span>
@@ -901,13 +901,11 @@
                           <span v-else>{{ part.text }}</span>
                         </template>
                       </div>
-                      <textarea
+                      <div v-else-if="!isPromptCardEditing(c)" class="prompt-card-ta is-readonly" :class="{'is-placeholder': !c.promptText}">{{ c.promptText || (isVideoPromptCard(c) ? '描述画面，输入 @ 指定参考图或视频…' : '描述画面，输入 @ 指定参考图…') }}</div>
+                      <textarea v-else
                         class="prompt-card-ta"
-                        :class="{ 'is-rich': promptRichPreviewVisible(c), 'is-readonly': !isPromptCardEditing(c) }"
                         :data-prompt-card-id="c.id"
                         aria-label="提示词内容"
-                        :readonly="!isPromptCardEditing(c)"
-                        :tabindex="isPromptCardEditing(c) ? 0 : -1"
                         :value="c.promptText || ''"
                         :placeholder="isVideoPromptCard(c) ? '描述画面，输入 @ 指定参考图或视频…' : '描述画面，输入 @ 指定参考图…'"
                         @input="onPromptCardText(c, $event)"
@@ -915,7 +913,6 @@
                         @click="refreshPromptMentionMenu(c, $event)"
                         @pointerdown.stop
                         @wheel.stop
-                        @scroll="syncPromptRichScroll($event)"
                         @focus="onPromptCardFocus(c, $event)"
                         @blur="onPromptCardBlur(c)"
                       ></textarea>
@@ -3250,6 +3247,7 @@ import {
   createCanvasCommandHistory,
   createCanvasStateCommand,
 } from '../utils/canvasCommandHistory.js'
+import { captureGeometry, geometryCommand, geometryMatches, indexCanvasStacks } from '../utils/canvasGeometry.js'
 import {
   CANVAS_IMAGE_MAX_SOURCE_BYTES,
   createCanvasImagePreview,
@@ -4390,11 +4388,30 @@ function captureCanvasHistoryState() {
   }
 }
 
-function ensureCanvasPointerHistory(pointer) {
-  if (pointer && !pointer.historyBefore) {
-    pointer.historyBefore = captureCanvasHistoryState()
+function geometryContext() {
+  return { epoch: projectEpoch, card: findCardById, stacks: resultStacks.value,
+    frame: id => canvasFrames.value.find(f => String(f.id) === String(id)) }
+}
+
+function geometryConflict() {
+  window.$toast?.('节点或叠层已变化，已保留最新内容。', 'warning', 2800)
+}
+
+function syncGeometryLayout(ids) {
+  for (const id of ids) {
+    const card = findCardById(id)
+    if (card) scheduleSaveCardLayout(card)
   }
-  return pointer?.historyBefore || null
+  nextTick(scheduleToolbarSync)
+}
+
+function recordGeometry(label, before, meta) {
+  if (!before || applyingCanvasHistory || projectHydrating) return
+  const command = geometryCommand(before, geometryContext, label, meta, syncGeometryLayout, geometryConflict)
+  if (!command || !canvasHistory.push(command)) return
+  syncGeometryLayout(command.affected)
+  syncCanvasHistoryState()
+  feedback(canvasCue(meta.kind))
 }
 
 function applyCanvasHistoryState(snapshot) {
@@ -4480,6 +4497,7 @@ async function applyCanvasModelChangeEvent(message, change) {
 }
 
 function undoCanvasHistory() {
+  if (canvasPointer) cancelCanvasSinglePointerGesture()
   const command = canvasHistory.undo()
   if (!command) return false
   syncCanvasHistoryState()
@@ -4489,6 +4507,7 @@ function undoCanvasHistory() {
 }
 
 function redoCanvasHistory() {
+  if (canvasPointer) cancelCanvasSinglePointerGesture()
   const command = canvasHistory.redo()
   if (!command) return false
   syncCanvasHistoryState()
@@ -4579,12 +4598,14 @@ function canvasNodeMenuIconClass(node) {
 let pendingCanvasNodeImageOrigin = null
 let pendingCanvasNodeTargetId = null
 const canvasCam = ref(loadCanvasCam())
+const panCoverage = shallowRef(null)
 const gridSnapEnabled = ref(loadGridSnapEnabled())
 const promptInfoPinned = ref(loadPromptInfoPinned())
 const canvasPanning = ref(false)
 const canvasSpaceDown = ref(false)
 const canvasMarquee = shallowRef(null) // Only entering/leaving selection changes Vue state.
 const canvasCardIndex=computed(()=>new Map(cards.value.map(c=>[String(c.id),c])))
+const resultStacks = computed(() => indexCanvasStacks(cards.value))
 const marqueeElement = ref(null)
 const showCanvasMiniMap = ref(true)
 /** Multi-select on infinite canvas (images + prompt cards). Separate from workbench selectedIds. */
@@ -4599,8 +4620,9 @@ const CanvasNodeBoundary=defineComponent({
 const CanvasNodeLayer=defineComponent({
   props:['items','picked','selected','active','drag'],
   setup(props,{slots}){
+    const renderNode = item => slots.default(item)
     return ()=>props.items.map(card=>h(CanvasNodeBoundary,{
-      key:card.id,card,renderNode:slots.default,picked:props.picked.has(String(card.id)),
+      key:card.id,card,renderNode,picked:props.picked.has(String(card.id)),
       selected:props.selected.has(card.id),active:props.active===card.id,dragging:props.drag===card.id,
     }))
   },
@@ -4695,6 +4717,7 @@ function revealMultiBar() {
   })
 }
 const canvasDragCardId = ref(null)
+const promptEditingCardId = ref(null)
 const nodeResizeCardId = ref(null)
 const activeCardId = ref(null)
 watch(activeCardId,id=>{if(id && !projectHydrating)feedback('select')})
@@ -4845,14 +4868,16 @@ function showCardToolbar(id) {
     canvasPanning.value = false
   }
   activeCardId.value = id
-  const selectedCard = cards.value.find((card) => String(card.id) === String(id))
+  const selectedCard = findCardById(id)
   openToolsMenuForSelectedCard(selectedCard)
   toolbarVisible.value = false
   if (toolbarShowTimer) clearTimeout(toolbarShowTimer)
   nextTick(() => {
+    if (id !== activeCardId.value) return
     syncActiveToolbarPos()
     // next frame: enable transition class without layout thrash
     toolbarShowTimer = setTimeout(() => {
+      if (id !== activeCardId.value) return
       toolbarVisible.value = true
       if (focusNodeToolbarOnReveal) {
         focusNodeToolbarOnReveal = false
@@ -4890,7 +4915,7 @@ watch(canvasPickIds, (ids) => {
 watch(activeCardId, (id, previous) => {
   if (promptDdKey.value === ddKey(previous, 'params')) closePromptDd()
   nodeTipsDismissed.value = false
-  if (id) nextTick(syncActiveToolbarPos)
+  if (id && !activeToolbarStyle.value) nextTick(() => { if (id === activeCardId.value && !activeToolbarStyle.value) syncActiveToolbarPos() })
   else activeToolbarStyle.value = null
 })
 let canvasPointer = null
@@ -4999,11 +5024,10 @@ const canvasMiniMapData = computed(() => {
 })
 function miniMapViewportStyleForCamera(camera = currentCanvasCamera()) {
   const data = canvasMiniMapData.value
-  const viewport = canvasViewport.value
   const cam = normalizeCanvasCamera(camera)
-  const viewWidth = Math.max(1, Number(viewport?.clientWidth) || 1)
-  const viewHeight = Math.max(1, Number(viewport?.clientHeight) || 1)
-  return data.toStyle(-cam.x / cam.scale, -cam.y / cam.scale, viewWidth / cam.scale, viewHeight / cam.scale)
+  const {width:viewWidth,height:viewHeight} = canvasViewportSize.value
+  const {left,top,width,height}=data.toStyle(-cam.x / cam.scale,-cam.y / cam.scale,viewWidth / cam.scale,viewHeight / cam.scale)
+  return {left:'0px',top:'0px',transform:`translate(${left},${top})`,width,height}
 }
 const canvasMiniMapViewportStyle = computed(() => miniMapViewportStyleForCamera(canvasCam.value))
 
@@ -5011,9 +5035,10 @@ const applyCanvasCameraFrame = createLatestFrameScheduler((camera) => {
   if (!camera) return
   canvasRuntimeCam = normalizeCanvasCamera(camera)
   if (canvasWorld.value) {
-    canvasWorld.value.style.transform = canvasCameraTransform(canvasRuntimeCam)
-    canvasWorld.value.style.transformOrigin = '0 0'
-    canvasWorld.value.style.setProperty('--canvas-scale', String(canvasRuntimeCam.scale))
+    const style = canvasWorld.value.style
+    style.transform = canvasCameraTransform(canvasRuntimeCam)
+    const scale = String(canvasRuntimeCam.scale)
+    if (style.getPropertyValue?.('--canvas-scale') !== scale) style.setProperty('--canvas-scale', scale)
   }
   const miniMapViewportEl = canvasMiniMapViewport.value?.el
   if (miniMapViewportEl) Object.assign(miniMapViewportEl.style, miniMapViewportStyleForCamera(canvasRuntimeCam))
@@ -5038,24 +5063,26 @@ function commitCanvasCamera(camera = currentCanvasCamera(), { persist = true } =
   canvasCameraCommitTimer = 0
   const next = normalizeCanvasCamera(camera)
   canvasRuntimeCam = next
+  panCoverage.value = null
+  if (canvasCam.value.x === next.x && canvasCam.value.y === next.y && canvasCam.value.scale === next.scale) return
   canvasCam.value = { ...next }
   if (persist) persistCanvasCam(next)
 }
 
-function setCanvasRuntimeCamera(camera, { commit = false, commitDelay = 140, persist = true, focusFrame = false } = {}) {
+function setCanvasRuntimeCamera(camera, { commit = false, commitDelay = 140, persist = true, focusFrame = false, inFrame = false } = {}) {
   if (!focusFrame) {
     stopCanvasFocus()
     finishCanvasBackgroundClick()
   }
   canvasRuntimeCam = normalizeCanvasCamera(camera)
-  applyCanvasCameraFrame(canvasRuntimeCam)
-  if (focusFrame) applyCanvasCameraFrame.flush()
+  if (inFrame || focusFrame) applyCanvasCameraFrame.now(canvasRuntimeCam)
+  else applyCanvasCameraFrame(canvasRuntimeCam)
   if (commit) {
     commitCanvasCamera(canvasRuntimeCam, { persist })
     return
   }
   if (canvasCameraCommitTimer) clearTimeout(canvasCameraCommitTimer)
-  canvasCameraCommitTimer = focusFrame ? 0 : setTimeout(() => commitCanvasCamera(canvasRuntimeCam, { persist }), commitDelay)
+  canvasCameraCommitTimer = focusFrame || inFrame ? 0 : setTimeout(() => commitCanvasCamera(canvasRuntimeCam, { persist }), commitDelay)
 }
 
 watch(canvasCam, (camera) => {
@@ -5063,44 +5090,47 @@ watch(canvasCam, (camera) => {
   applyCanvasCameraFrame(canvasRuntimeCam)
 }, { deep: true })
 
+// Keep viewport padding in device-independent screen pixels. At low zoom a
+// fixed large margin previously mounted multiple screens of hidden controls.
+const canvasOverscan = computed(() => {
+  const {width,height}=canvasViewportSize.value
+  return {x:Math.max(240,Math.min(760,width*.2)),y:Math.max(200,Math.min(560,height*.25))}
+})
 const canvasCullingRect = computed(() => canvasViewportWorldRect(
-  canvasCam.value,
+  panCoverage.value || canvasCam.value,
   canvasViewportSize.value.width,
   canvasViewportSize.value.height,
-  { x: 760, y: 560 },
+  canvasOverscan.value,
 ))
 const canvasLinkCullingRect = computed(() => canvasViewportWorldRect(
-  canvasCam.value,
+  panCoverage.value || canvasCam.value,
   canvasViewportSize.value.width,
   canvasViewportSize.value.height,
-  { x: 1320, y: 920 },
+  { x: canvasOverscan.value.x+160, y: canvasOverscan.value.y+160 },
 ))
+const busyCanvasCardIds = computed(() => cards.value.filter(c => c.loading || c._uploading).map(c => c.id))
 const forcedCanvasCardIds = computed(() => [
   activeCardId.value,
   canvasDragCardId.value,
+  promptEditingCardId.value,
   ...(canvasPickIds.value || []),
   ...(selectedIds.value || []),
-  ...(cards.value || []).filter(card => card?.loading || card?._uploading).map(card => card.id),
+  ...busyCanvasCardIds.value,
 ].filter(id => id != null))
 const canvasCullGeometry = computed(() =>
   cards.value.map(card => {
     const size = renderedCanvasCardSize(card)
     return { id: card.id, cx: card.cx, cy: card.cy, cw: size.w, ch: size.h }
   }))
-const visibleCanvasCardIdSet = computed(() => visibleCanvasNodeIds(
-  canvasCullGeometry.value,
-  canvasCullingRect.value,
-  forcedCanvasCardIds.value,
-))
+const inViewportIds = computed(() => visibleCanvasNodeIds(canvasCullGeometry.value,canvasCullingRect.value))
+const visibleCanvasCardIdSet = computed(() => {
+  const base = inViewportIds.value
+  const extra = forcedCanvasCardIds.value.map(String).filter(id => !base.has(id))
+  return extra.length ? new Set([...base,...extra]) : base
+})
 const visibleCanvasCards = computed(previous => {
   const visible=visibleCanvasCardIdSet.value
-  const stackTops = new Map()
-  for (const card of cards.value) {
-    if (!card?.resultStackId) continue
-    const current = stackTops.get(card.resultStackId)
-    if (!current || Number(card.resultStackOrder || 0) > Number(current.resultStackOrder || 0)) stackTops.set(card.resultStackId, card)
-  }
-  const next=cards.value.filter(card=>visible.has(String(card.id)) && !isHiddenLegacyVideoReportShotCard(card) && (!card.resultStackId || stackTops.get(card.resultStackId)?.id === card.id))
+  const next=cards.value.filter(card=>visible.has(String(card.id)) && isCanvasStackTop(card) && !isHiddenLegacyVideoReportShotCard(card))
   return previous?.length===next.length && next.every((c,i)=>previous[i]===c) ? previous : next
 })
 /** 空画布操作提示：仅无卡片且非拖入中 */
@@ -5473,13 +5503,11 @@ function canvasSceneBounds(list = cards.value) {
   return { minX, minY, maxX, maxY }
 }
 /** 生成结果：锚点/提示词卡右侧严格网格，满行下移（禁止斜向） */
-function resultStackGroup(card) {
-  if (!card?.resultStackId) return card ? [card] : []
-  return cards.value.filter(item => item?.resultStackId === card.resultStackId)
-    .sort((a, b) => Number(b.resultStackOrder || 0) - Number(a.resultStackOrder || 0))
+function isCanvasStackTop(card) {
+  return !card.resultStackId || resultStacks.value.get(card.resultStackId)?.top.id === card.id
 }
 function resultStackCount(card) {
-  return card?.resultStackId ? resultStackGroup(card).length : 1
+  return card?.resultStackId ? resultStacks.value.get(card.resultStackId)?.members.length || 1 : 1
 }
 function syncResultStackCardGeometry(target, source) {
   if (!target || !source || target === source) return
@@ -5491,11 +5519,12 @@ function syncResultStackCardGeometry(target, source) {
 }
 function syncResultStackGeometry(card) {
   if (!card?.resultStackId) return
-  for (const layer of cards.value) if (layer !== card && layer?.resultStackId === card.resultStackId) syncResultStackCardGeometry(layer, card)
+  for (const layer of resultStacks.value.get(card.resultStackId)?.members || []) syncResultStackCardGeometry(layer, card)
 }
 function splitResultStack(card) {
   if (!card?.resultStackId) return
-  const group = resultStackGroup(card)
+  const group = [...(resultStacks.value.get(card.resultStackId)?.members || [])]
+    .sort((a,b) => Number(b.resultStackOrder || 0) - Number(a.resultStackOrder || 0))
   if (group.length < 2 || group[0].id !== card.id) return
   const before = captureCanvasHistoryState()
   const remaining = group.slice(1)
@@ -5865,6 +5894,7 @@ function isCanvasFocusSurface(target) {
 }
 
 function hitsCanvasGroup(x, y) {
+  if (!canvasGroups.value.length) return false
   // Outlines deliberately pass pointer input through for normal click/marquee semantics.
   return Array.from(canvasWorld.value?.querySelectorAll('.canvas-group-outline, .canvas-group-outline > span') || []).some(el => {
     const r = el.getBoundingClientRect()
@@ -5902,6 +5932,7 @@ function startCanvasPan(e) {
     y: e.clientY,
     ox: camera.x,
     oy: camera.y,
+    startCamera: { ...camera },
   }
   try { e.currentTarget?.setPointerCapture?.(e.pointerId) } catch {}
   e.preventDefault()
@@ -5915,6 +5946,7 @@ function trackCanvasTouchDown(e) {
 }
 /** 把被捏合打断的拖拽 DOM 瞬态还原回数据绑定几何，避免残留位移。 */
 function resetCanvasTransientDom() {
+  const changed = [...transientCanvasRects.keys()]
   for (const [id] of transientCanvasRects.entries()) {
     const element = canvasWorld.value?.querySelector?.(
       `${canvasDomSelector('data-card-id', id)},${canvasDomSelector('data-frame-id', id)}`,
@@ -5950,16 +5982,37 @@ function resetCanvasTransientDom() {
     }
   }
   transientCanvasRects.clear()
+  if (changed.length) updateIncidentLinkDom(changed)
+}
+function canvasSelectionBeforeGesture() {
+  return { picked:canvasPickIds.value, active:activeCardId.value, frame:activeFrameId.value, link:selectedLinkId.value }
 }
 function cancelCanvasSinglePointerGesture() {
+  const ptr = canvasPointer
   pointerPaint.reset()
-  clearCanvasMarqueeHold(canvasPointer)
-  if (canvasPointer?.mode === 'group') applyTransientGroupOutline(canvasPointer.groupId, 0, 0)
+  cancelCanvasTouchContextMenu()
+  if (!ptr) return
+  clearCanvasMarqueeHold(ptr)
+  if (ptr.mode === 'group') applyTransientGroupOutline(ptr.groupId, 0, 0)
+  if (ptr.mode === 'pan' && ptr.startCamera) {
+    panCoverage.value = null
+    setCanvasRuntimeCamera(ptr.startCamera, { inFrame:true, persist:false })
+  }
   canvasMarquee.value = null
   canvasPanning.value = false
   resetCanvasTransientDom()
   canvasDragCardId.value = null
+  nodeResizeCardId.value = null
   canvasPointer = null
+  if (ptr.selectionBefore) {
+    const prev = ptr.selectionBefore
+    canvasPickIds.value = prev.picked.filter(id => findCardById(id))
+    activeFrameId.value = prev.frame
+    selectedLinkId.value = prev.link
+    if (prev.active != null && findCardById(prev.active)) showCardToolbar(prev.active)
+    else hideCardToolbar()
+  }
+  releaseCanvasMotion(0)
 }
 function beginCanvasPinch() {
   const [a, b] = [...canvasTouchPointers.values()]
@@ -6118,6 +6171,7 @@ function onCardPointerDown(e, card) {
     e.preventDefault()
     return
   }
+  const selectionBefore = canvasSelectionBeforeGesture()
   blurFrameTitleEditor(e.target)
   activeFrameId.value = null
   if (canvasSpaceDown.value) {
@@ -6142,7 +6196,7 @@ function onCardPointerDown(e, card) {
     else hideCardToolbar()
     return
   }
-  const groupedIds = e.altKey ? [card.id] : groupIdsForNode(cards.value, card.id)
+  const groupedIds = e.altKey || !card.groupId ? [card.id] : groupIdsForNode(cards.value, card.id)
   // Marquee and Shift selections take priority when dragging a picked card.
   const dragSelection = !e.altKey && canvasPickIds.value.length > 1 && isCanvasPicked(card.id)
   const dragIds = dragSelection ? canvasPickIds.value.slice() : groupedIds
@@ -6150,9 +6204,11 @@ function onCardPointerDown(e, card) {
     const groupId = dragSelection ? selectedCanvasGroup.value?.id : card.groupId
     if (!dragSelection) setCanvasPick(dragIds)
     hideCardToolbar()
-    canvasDragCardId.value = card.id
     canvasPointer = {
       mode: 'group',
+      cardId: card.id,
+      selectionBefore,
+      geometry: captureGeometry(geometryContext(), dragIds),
       id: e.pointerId,
       x: e.clientX,
       y: e.clientY,
@@ -6169,9 +6225,10 @@ function onCardPointerDown(e, card) {
     try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch {}
     return
   }
-  canvasDragCardId.value = card.id
   canvasPointer = {
     mode: 'card',
+    selectionBefore,
+    geometry: captureGeometry(geometryContext(), [card.id]),
     id: e.pointerId,
     x: e.clientX,
     y: e.clientY,
@@ -6189,12 +6246,13 @@ function resizeCanvasCardTo(card, width, height) {
   card.ch = next.h
   card._manualSize = true
   if (isPromptCard(card)) card._promptHeightCustomized = false
-  cards.value = cards.value.slice()
+  syncResultStackGeometry(card)
   scheduleToolbarSync()
   bumpLinkGeom()
 }
 function startCanvasCardResize(e, card) {
   if (e.button !== 0 || !card) return
+  const selectionBefore = canvasSelectionBeforeGesture()
   closePromptDd()
   closeInfoFieldMenu()
   setCanvasPick([card.id])
@@ -6203,6 +6261,8 @@ function startCanvasCardResize(e, card) {
   const size = renderedCanvasCardSize(card)
   canvasPointer = {
     mode: 'card-resize',
+    selectionBefore,
+    geometry: captureGeometry(geometryContext(), [card.id]),
     id: e.pointerId,
     x: e.clientX,
     y: e.clientY,
@@ -6214,15 +6274,14 @@ function startCanvasCardResize(e, card) {
 }
 function resetCanvasCardSize(card) {
   if (!card) return
-  const historyBefore = captureCanvasHistoryState()
+  const before = captureGeometry(geometryContext(), [card.id])
   const size = canvasCardDefaultSize(card)
   card._manualSize = false
   card._promptHeightCustomized = false
   card.cw = size.w
   card.ch = size.h
-  cards.value = cards.value.slice()
-  recordCanvasHistory('恢复节点尺寸', historyBefore, captureCanvasHistoryState(), { kind: 'node-resize-reset', cardId: card.id })
-  scheduleSaveCardLayout(card)
+  syncResultStackGeometry(card)
+  recordGeometry('恢复节点尺寸', before, { kind: 'node-resize-reset', cardId: card.id })
   scheduleToolbarSync()
   nextTick(bumpLinkGeom)
 }
@@ -6237,10 +6296,9 @@ function onCanvasCardResizeKeydown(e, card) {
   const current = renderedCanvasCardSize(card)
   const width = current.w + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0)
   const height = current.h + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0)
-  const historyBefore = captureCanvasHistoryState()
+  const before = captureGeometry(geometryContext(), [card.id])
   resizeCanvasCardTo(card, width, height)
-  scheduleSaveCardLayout(card)
-  recordCanvasHistory('调整节点尺寸', historyBefore, captureCanvasHistoryState(), { kind: 'node-resize-key', cardId: card?.id })
+  recordGeometry('调整节点尺寸', before, { kind: 'node-resize-key', cardId: card.id })
 }
 
 const transientCanvasRects = new Map()
@@ -6348,14 +6406,18 @@ function updateIncidentLinkDom(nodeIds) {
     const cache=canvasPointer && (canvasPointer.linkParts ||= new Map())
     let parts=cache?.get(group)
     if(!parts){
-      parts={paths:group.querySelectorAll('path.canvas-link-hit, path.canvas-link-shadow, path.canvas-link-path, path.canvas-link-comet'),midpoint:group.querySelector('.canvas-link-mid')}
+      parts={paths:group.querySelectorAll('path.canvas-link-hit, path.canvas-link-shadow, path.canvas-link-path, path.canvas-link-comet'),
+        role:group.querySelector('.canvas-link-role'),midpoint:group.querySelector('.canvas-link-mid')}
       cache?.set(group,parts)
     }
     for (const path of parts.paths) {
       path.setAttribute('d', geometry.d)
     }
-    const midpoint = parts.midpoint
-    if (midpoint) midpoint.setAttribute('transform', `translate(${geometry.mx} ${geometry.my})`)
+    parts.role?.setAttribute('transform', `translate(${geometry.mx} ${geometry.my})`)
+    if (parts.midpoint) {
+      const labelWidth = Math.max(44, canvasLinkRoleLabel(link.role, link.kind).length * 12 + 16)
+      parts.midpoint.setAttribute('transform', `translate(${geometry.mx+labelWidth/2+15} ${geometry.my})`)
+    }
   }
 }
 
@@ -6380,16 +6442,27 @@ function onCanvasPointerMove(e) {
     }
     return
   }
+  if ((canvasPointer.mode === 'card' || canvasPointer.mode === 'group') && !canvasPointer.moved) {
+    // Ignore click jitter. Present the first real movement immediately, then
+    // let the frame queue coalesce the rest of this gesture.
+    if (Math.hypot(e.clientX-canvasPointer.x, e.clientY-canvasPointer.y) >= CANVAS_CLICK_SLOP) paintCanvasPointer(e)
+    return
+  }
   pointerPaint.move(e)
 }
 function paintCanvasPointer(e){
   if(!canvasPointer || canvasPointer.id!==e.pointerId)return
-  if (['pan', 'card', 'group', 'frame', 'card-resize', 'frame-resize'].includes(canvasPointer.mode)) holdCanvasMotion()
+  if (['pan','frame','card-resize','frame-resize'].includes(canvasPointer.mode)) holdCanvasMotion()
   const scale = currentCanvasCamera().scale || 1
   const dx = e.clientX - canvasPointer.x
   const dy = e.clientY - canvasPointer.y
   if (canvasPointer.mode === 'pan') {
-    setCanvasRuntimeCamera({ ...currentCanvasCamera(), x: canvasPointer.ox + dx, y: canvasPointer.oy + dy }, { commitDelay: 240 })
+    const next = { ...currentCanvasCamera(), x: canvasPointer.ox + dx, y: canvasPointer.oy + dy }
+    setCanvasRuntimeCamera(next, { inFrame:true })
+    // Refresh the overscan before it runs out, without persisting an unfinished pan.
+    const covered = panCoverage.value || canvasCam.value
+    const pad = canvasOverscan.value
+    if (Math.abs(next.x-covered.x) > pad.x*.65 || Math.abs(next.y-covered.y) > pad.y*.65) panCoverage.value = next
     return
   }
   if (canvasPointer.mode === 'marquee') {
@@ -6403,7 +6476,6 @@ function paintCanvasPointer(e){
   if (canvasPointer.mode === 'card-resize') {
     const card = findCardById(canvasPointer.cardId)
     if (!card) return
-    ensureCanvasPointerHistory(canvasPointer)
     const next = resizeCanvasNodeSize({
       width: canvasPointer.ow,
       height: canvasPointer.oh,
@@ -6419,13 +6491,16 @@ function paintCanvasPointer(e){
     if (isImageNode(card)) scheduleToolbarSync()
     return
   }
+  if (canvasPointer.mode === 'card' || canvasPointer.mode === 'group') {
+    canvasPointer.moved = Math.max(canvasPointer.moved || 0, Math.hypot(dx, dy))
+    if (canvasPointer.moved < CANVAS_CLICK_SLOP) return
+    canvasDragCardId.value = canvasPointer.cardId
+    holdCanvasMotion()
+    cancelCanvasTouchContextMenu()
+  }
   if (canvasPointer.mode === 'card') {
     const card = findCardById(canvasPointer.cardId)
     if (!card) return
-    canvasPointer.moved = Math.max(canvasPointer.moved || 0, Math.hypot(dx, dy))
-    if ((canvasPointer.moved || 0) < 6) return
-    cancelCanvasTouchContextMenu()
-    ensureCanvasPointerHistory(canvasPointer)
     const x = snapCanvasCoordinate(canvasPointer.ox + dx / scale, gridSnapEnabled.value)
     const y = snapCanvasCoordinate(canvasPointer.oy + dy / scale, gridSnapEnabled.value)
     if(canvasPointer.nextRect?.x===x && canvasPointer.nextRect.y===y)return
@@ -6436,10 +6511,6 @@ function paintCanvasPointer(e){
     updateIncidentLinkDom([card.id])
   }
   if (canvasPointer.mode === 'group') {
-    canvasPointer.moved = Math.max(canvasPointer.moved || 0, Math.hypot(dx, dy))
-    if ((canvasPointer.moved || 0) < 6) return
-    cancelCanvasTouchContextMenu()
-    ensureCanvasPointerHistory(canvasPointer)
     const sharedDelta = sharedSnappedDelta(canvasPointer.anchor, dx / scale, dy / scale, (value) => (
       snapCanvasCoordinate(value, gridSnapEnabled.value)
     ))
@@ -6461,9 +6532,9 @@ function paintCanvasPointer(e){
   if (canvasPointer.mode === 'frame') {
     const frame = canvasFrames.value.find((item) => String(item.id) === String(canvasPointer.frameId))
     if (!frame) return
-    ensureCanvasPointerHistory(canvasPointer)
     const frameX = snapCanvasCoordinate(canvasPointer.ox + dx / scale, gridSnapEnabled.value)
     const frameY = snapCanvasCoordinate(canvasPointer.oy + dy / scale, gridSnapEnabled.value)
+    if (canvasPointer.nextRect?.x === frameX && canvasPointer.nextRect.y === frameY) return
     const worldDx = frameX - canvasPointer.ox
     const worldDy = frameY - canvasPointer.oy
     canvasPointer.nextRect = { x: frameX, y: frameY, w: Math.max(320, Number(frame.w) || 960), h: Math.max(240, Number(frame.h) || 640) }
@@ -6483,7 +6554,6 @@ function paintCanvasPointer(e){
   if (canvasPointer.mode === 'frame-resize') {
     const frame = canvasFrames.value.find((item) => String(item.id) === String(canvasPointer.frameId))
     if (!frame) return
-    ensureCanvasPointerHistory(canvasPointer)
     let width = Math.max(320, canvasPointer.ow + dx / scale)
     let height = Math.max(240, canvasPointer.oh + dy / scale)
     const ratioValue = frameRatioValue(frame.ratio)
@@ -6496,17 +6566,18 @@ function paintCanvasPointer(e){
   }
 }
 function onCanvasLostPointerCapture(e) {
-  if(canvasPointer?.id===e.pointerId){cancelCanvasSinglePointerGesture();releaseCanvasMotion()}
+  if (canvasPointer?.id === e.pointerId) cancelCanvasSinglePointerGesture()
 }
-
-function clearCanvasMarqueePointer() {
-  pointerPaint.reset()
-  clearCanvasMarqueeHold(canvasPointer)
-  canvasMarquee.value = null
-  canvasPointer = null
+function onCanvasPointerCancel(e) {
+  if (e.pointerType === 'touch') {
+    endCanvasPinchIfNeeded(e)
+    cancelCanvasTouchContextMenu()
+  }
+  if (canvasPointer?.id === e.pointerId) cancelCanvasSinglePointerGesture()
 }
 
 function onCanvasPointerUp(e) {
+  if (e.type === 'pointercancel') return onCanvasPointerCancel(e)
   if (e.pointerType === 'touch') {
     endCanvasPinchIfNeeded(e)
     cancelCanvasTouchContextMenu()
@@ -6514,11 +6585,14 @@ function onCanvasPointerUp(e) {
   }
   const ptr = canvasPointer
   if (!ptr || ptr.id !== e.pointerId) return
-  pointerPaint.finish(e)
-  if (e.type === 'pointercancel' && (ptr.mode === 'marquee-pending' || ptr.mode === 'marquee')) {
-    clearCanvasMarqueePointer()
+  if ('geometry' in ptr && !geometryMatches(ptr.geometry, geometryContext())) {
+    cancelCanvasSinglePointerGesture()
+    geometryConflict()
     return
   }
+  if ((ptr.mode === 'card' || ptr.mode === 'group') && !ptr.moved && Math.hypot(e.clientX-ptr.x,e.clientY-ptr.y) >= CANVAS_CLICK_SLOP) {
+    paintCanvasPointer(e)
+  } else pointerPaint.finish(e)
   clearCanvasMarqueeHold(ptr)
   if (ptr.mode === 'pan') commitCanvasCamera()
   if (ptr.mode === 'marquee-pending') {
@@ -6552,30 +6626,26 @@ function onCanvasPointerUp(e) {
     canvasMarquee.value = null
   }
   if (ptr.mode === 'card') {
-    if ((ptr.moved || 0) < 6) {
+    if ((ptr.moved || 0) < CANVAS_CLICK_SLOP) {
       setCanvasPick([ptr.cardId])
       showCardToolbar(ptr.cardId)
     } else {
       const moved = findCardById(ptr.cardId)
-      if (moved && ptr.nextRect) {
+      if (moved && ptr.nextRect && (ptr.nextRect.x !== ptr.ox || ptr.nextRect.y !== ptr.oy)) {
         moved.cx = ptr.nextRect.x
         moved.cy = ptr.nextRect.y
         syncResultStackGeometry(moved)
-        cards.value = cards.value.slice()
+        updateFrameMembershipForIds([ptr.cardId])
+        recordGeometry('移动节点', ptr.geometry, { kind:'node-move', cardId:ptr.cardId })
       }
-      // The cards watcher persists this change once after the gesture.
-      if (moved) scheduleSaveCardLayout(moved)
-      nextTick(bumpLinkGeom)
-      updateFrameMembershipForIds([ptr.cardId])
-       recordCanvasHistory('移动节点', ptr.historyBefore, captureCanvasHistoryState(), { kind: 'node-move', cardId: ptr.cardId })
     }
   }
   if (ptr.mode === 'group') {
-    if ((ptr.moved || 0) < 6) {
+    if ((ptr.moved || 0) < CANVAS_CLICK_SLOP) {
       setCanvasPick(ptr.clickIds)
       if (ptr.clickIds.length === 1) showCardToolbar(ptr.clickIds[0])
-    } else {
-      const delta = ptr.sharedDelta || { dx: 0, dy: 0 }
+    } else if (ptr.sharedDelta?.dx || ptr.sharedDelta?.dy) {
+      const delta = ptr.sharedDelta
       for (const origin of ptr.origins || []) {
         const moved = findCardById(origin.id)
         if (!moved) continue
@@ -6583,39 +6653,26 @@ function onCanvasPointerUp(e) {
         moved.cy = origin.y + delta.dy
         syncResultStackGeometry(moved)
       }
-      cards.value = cards.value.slice()
       updateFrameMembershipForIds(ptr.cardIds, { together: Boolean(ptr.groupId) })
-      recordCanvasHistory(ptr.groupId ? '移动节点组' : '移动选中节点', ptr.historyBefore, captureCanvasHistoryState(), {
+      recordGeometry(ptr.groupId ? '移动节点组' : '移动选中节点', ptr.geometry, {
         kind: ptr.groupId ? 'group-move' : 'selection-move', cardIds: ptr.cardIds,
       })
-      for (const id of ptr.cardIds || []) {
-        const moved = findCardById(id)
-        if (moved) scheduleSaveCardLayout(moved)
-      }
     }
     applyTransientGroupOutline(ptr.groupId, 0, 0)
-    nextTick(bumpLinkGeom)
   }
   if (ptr.mode === 'card-resize') {
-    const resized = cards.value.find(card => card.id === ptr.cardId)
-    if (resized) {
-      if (ptr.nextRect) {
-        resized.cw = ptr.nextRect.w
-        resized.ch = ptr.nextRect.h
-        syncResultStackGeometry(resized)
-        resized._manualSize = true
-        if (isPromptCard(resized)) resized._promptHeightCustomized = false
-        cards.value = cards.value.slice()
-      }
-      scheduleSaveCardLayout(resized)
+    const resized = findCardById(ptr.cardId)
+    if (resized && ptr.nextRect && (ptr.nextRect.w !== ptr.ow || ptr.nextRect.h !== ptr.oh)) {
+      resized.cw = ptr.nextRect.w
+      resized.ch = ptr.nextRect.h
+      syncResultStackGeometry(resized)
+      resized._manualSize = true
+      if (isPromptCard(resized)) resized._promptHeightCustomized = false
       updateFrameMembershipForIds([resized.id])
-       recordCanvasHistory('调整节点尺寸', ptr.historyBefore, captureCanvasHistoryState(), { kind: 'node-resize', cardId: resized.id })
+      recordGeometry('调整节点尺寸', ptr.geometry, { kind:'node-resize', cardId:resized.id })
     }
     nodeResizeCardId.value = null
-    nextTick(() => {
-      bumpLinkGeom()
-      scheduleToolbarSync()
-    })
+    nextTick(scheduleToolbarSync)
   }
   if (ptr.mode === 'frame' || ptr.mode === 'frame-resize') {
     const frame = canvasFrames.value.find(item => String(item.id) === String(ptr.frameId))
@@ -6625,30 +6682,24 @@ function onCanvasPointerUp(e) {
       frame.w = ptr.nextRect.w
       frame.h = ptr.nextRect.h
     }
-    if (ptr.mode === 'frame') {
+    if (ptr.mode === 'frame' && ptr.worldDelta && (ptr.worldDelta.dx || ptr.worldDelta.dy)) {
       const delta = ptr.worldDelta || { dx: 0, dy: 0 }
       for (const origin of ptr.origins || []) {
         const moved = findCardById(origin.id)
         if (!moved) continue
         moved.cx = origin.x + delta.dx
         moved.cy = origin.y + delta.dy
-      }
-      cards.value = cards.value.slice()
-      for (const origin of ptr.origins || []) {
-        const moved = findCardById(origin.id)
-        if (moved) scheduleSaveCardLayout(moved)
+        syncResultStackGeometry(moved)
       }
     }
-    canvasFrames.value = canvasFrames.value.slice()
-    recordCanvasHistory(ptr.mode === 'frame' ? '移动画板' : '调整画板尺寸', ptr.historyBefore, captureCanvasHistoryState(), { kind: ptr.mode === 'frame' ? 'frame-move' : 'frame-resize', frameId: ptr.frameId })
-    nextTick(bumpLinkGeom)
+    if (ptr.nextRect) recordGeometry(ptr.mode === 'frame' ? '移动画板' : '调整画板尺寸', ptr.geometry, { kind:ptr.mode === 'frame' ? 'frame-move' : 'frame-resize', frameId:ptr.frameId })
   }
   commitTransientCanvasDom()
   transientCanvasRects.clear()
   canvasPanning.value = false
   canvasDragCardId.value = null
   canvasPointer = null
-  releaseCanvasMotion()
+  if (canvasMotionActive.value) releaseCanvasMotion()
 }
 function applyMarqueeSelection(box, opts = {}) {
   if (!box) return
@@ -6658,33 +6709,32 @@ function applyMarqueeSelection(box, opts = {}) {
   const scale = camera.scale || 1
   const camX = camera.x || 0
   const camY = camera.y || 0
-  // One DOM pass for all rendered cards, including dynamically sized nodes.
-  const rendered=new Map()
-  for(const el of viewport?.querySelectorAll('.canvas-card[data-card-id]') || [])rendered.set(el.dataset.cardId,el)
+  // Screen-space selection with a cached world-space broad phase. Rotated and
+  // dynamically sized nodes still get exact DOM bounds, including at low zoom.
+  const geometry = canvasCullGeometry.value
   const left = Math.min(box.x1, box.x2) + (vr ? vr.left : 0)
   const top = Math.min(box.y1, box.y2) + (vr ? vr.top : 0)
   const right = Math.max(box.x1, box.x2) + (vr ? vr.left : 0)
   const bottom = Math.max(box.y1, box.y2) + (vr ? vr.top : 0)
   const hits = []
-  for (const c of cards.value) {
-    if (c?.resultStackId && resultStackGroup(c)[0]?.id !== c.id) continue
-    let rLeft, rTop, rRight, rBottom
-    if (viewport) {
-      const el = rendered.get(String(c.id))
-      if (el) {
-        const cr = el.getBoundingClientRect()
-        if (cr.width > 1 && cr.height > 1) {
-          rLeft = cr.left; rTop = cr.top; rRight = cr.right; rBottom = cr.bottom
-        }
+  let rendered
+  for (let i=0; i<cards.value.length; i++) {
+    const c = cards.value[i]
+    if (!isCanvasStackTop(c) || isHiddenLegacyVideoReportShotCard(c)) continue
+    const g = geometry[i]
+    let rLeft = (vr?.left || 0) + camX + Math.round(g.cx ?? 40) * scale
+    let rTop = (vr?.top || 0) + camY + Math.round(g.cy ?? 40) * scale
+    let rRight = rLeft + g.cw * scale, rBottom = rTop + g.ch * scale
+    const nearEdge = Math.min(Math.abs(rLeft-right),Math.abs(rRight-left),Math.abs(rBottom-top),Math.abs(rTop-bottom)) < 2
+    if (viewport && (nearEdge || c._importRotation || isInfoCard(c) || isSeedreamOperationCard(c))) {
+      if (!rendered) {
+        rendered = new Map()
+        for (const el of viewport.querySelectorAll('.canvas-card[data-card-id]')) rendered.set(el.dataset.cardId,el)
       }
-    }
-    if (rLeft == null) {
-      // fallback: model world → client
-      const r = rectOfCard(c)
-      rLeft = (vr ? vr.left : 0) + camX + r.left * scale
-      rTop = (vr ? vr.top : 0) + camY + r.top * scale
-      rRight = rLeft + r.w * scale
-      rBottom = rTop + r.h * scale
+      const cr = rendered.get(String(c.id))?.getBoundingClientRect()
+      if (cr?.width > 1 && cr.height > 1) {
+        rLeft=cr.left; rTop=cr.top; rRight=cr.right; rBottom=cr.bottom
+      }
     }
     const overlap = rRight > left && rLeft < right && rBottom > top && rTop < bottom
     if (overlap) hits.push(c)
@@ -7872,14 +7922,17 @@ function removeCanvasFrame(frameId, includeChildren = false) {
 
 function onFramePointerDown(e, frame, mode = 'move') {
   if (e.button !== 0 || !frame) return
+  const selectionBefore = canvasSelectionBeforeGesture()
   blurFrameTitleEditor(e.target)
   canvasContextMenu.value = null
   activeFrameId.value = frame.id
-  const ids = frameChildIds(cards.value, frame.id)
+  const ids = frameChildIds(cards.value, frame.id).filter(id => isCanvasStackTop(findCardById(id)))
   if (ids.length) setCanvasPick(ids)
   else setCanvasPick([])
   canvasPointer = {
     mode: mode === 'resize' ? 'frame-resize' : 'frame',
+    selectionBefore,
+    geometry: captureGeometry(geometryContext(), mode === 'resize' ? [] : ids, frame.id),
     id: e.pointerId,
     x: e.clientX,
     y: e.clientY,
@@ -7905,14 +7958,13 @@ function updateFrameMembershipForIds(ids, opts = {}) {
   const centerX = bounds.x + bounds.w / 2
   const centerY = bounds.y + bounds.h / 2
   const target = frameContainingPoint(canvasFrames.value, centerX, centerY)
-  if (opts.together) {
-    for (const card of selected) card.frameId = target?.id || ''
-    return
-  }
   for (const card of selected) {
     const rect = rectOfCard(card)
-    const hit = frameContainingPoint(canvasFrames.value, rect.midX, rect.midY)
-    card.frameId = hit?.id || ''
+    const hit = opts.together ? target : frameContainingPoint(canvasFrames.value, rect.midX, rect.midY)
+    const members = resultStacks.value.get(card.resultStackId)?.members || [card]
+    for (const member of members) {
+      if ((member.frameId || '') !== (hit?.id || '')) member.frameId = hit?.id || ''
+    }
   }
 }
 
@@ -8072,6 +8124,11 @@ function onCanvasKeydown(e) {
   if (e.key === 'Escape') {
     stopCanvasFocus()
     finishCanvasBackgroundClick({ clearSelection: false })
+    if (canvasPointer) {
+      cancelCanvasSinglePointerGesture()
+      e.preventDefault()
+      return
+    }
     if (promptParamsOpen.value) {
       e.preventDefault()
       closePromptDd({ returnFocus: true })
@@ -8117,17 +8174,12 @@ function onCanvasWindowBlur() {
     commitCanvasCamera()
     canvasPinch = null
   }
-  if (canvasPointer && (canvasPointer.mode === 'marquee' || canvasPointer.mode === 'marquee-pending')) {
-    clearCanvasMarqueeHold(canvasPointer)
-    canvasMarquee.value = null
-    canvasPointer = null
-    canvasPanning.value = false
-  }
+  if (canvasPointer) cancelCanvasSinglePointerGesture()
 }
 
 function onCanvasVisibilityChange() {
   if (document.hidden) {
-    canvasSpaceDown.value = false
+    onCanvasWindowBlur()
     void flushCanvasProjectSave()
   }
 }
@@ -8379,9 +8431,11 @@ const visibleCanvasGroupBounds = computed(() => {
 
 watch(canvasGroups, (value) => {
   try { localStorage.setItem(CANVAS_GROUPS_KEY, JSON.stringify(value || [])) } catch {}
+  scheduleCanvasProjectSave()
 }, { deep: true })
 watch(canvasFrames, (value) => {
   try { localStorage.setItem(CANVAS_FRAMES_KEY, JSON.stringify(value || [])) } catch {}
+  scheduleCanvasProjectSave()
 }, { deep: true })
 ensureAllCardPositions()
 // 保持旧项目的屏幕位置；若没有镜头记忆，再按满屏视口重新适应。
@@ -8411,24 +8465,33 @@ const linkDraftD = ref('')
 let linkPointer = null
 let linkDragCleanup = null
 
-watch(cards, v => {
-  try { localStorage.setItem('preview_cards', JSON.stringify(compactCanvasCards(v))) } catch {}
+// Only the legacy preview cache is coalesced. Project writes, emergency
+// drafts and pending uploads retain independent durability guarantees.
+let previewCacheTimer = null
+function flushPreviewCache() {
+  if (previewCacheTimer === null) return
+  clearTimeout(previewCacheTimer)
+  previewCacheTimer = null
+  try { localStorage.setItem('preview_cards', JSON.stringify(compactCanvasCards(cards.value))) } catch {}
+}
+watch(cards, () => {
+  if (previewCacheTimer === null) previewCacheTimer = setTimeout(flushPreviewCache, 140)
+  if (projectHydrating || !activeProjectId.value || !projectUserId()) flushPreviewCache()
   scheduleCanvasPendingMediaSync()
-  const ids = [...v.map(c => c.id), ...canvasFrames.value.map((frame) => frame.id)]
-  const pruned = pruneOrphanLinks(canvasLinks.value, ids)
-  if (pruned.length !== canvasLinks.value.length) canvasLinks.value = pruned
+  scheduleCanvasProjectSave()
 }, { deep: true })
 
-watch(canvasFrames, (frames) => {
-  const ids = [...cards.value.map((card) => card.id), ...(frames || []).map((frame) => frame.id)]
+// Membership changes, not arbitrary text or coordinates, can orphan links.
+watch(() => [...cards.value.map(c => c.id), ...canvasFrames.value.map(f => f.id)], (ids, previous) => {
+  if (!canvasLinks.value.length || (ids.length === previous.length && ids.every((id,i) => id === previous[i]))) return
   const pruned = pruneOrphanLinks(canvasLinks.value, ids)
   if (pruned.length !== canvasLinks.value.length) canvasLinks.value = pruned
-  nextTick(bumpLinkGeom)
-}, { deep: true })
+})
 
 watch(canvasLinks, (v) => {
   saveCanvasLinks(v)
   scheduleCanvasPendingMediaSync()
+  scheduleCanvasProjectSave()
 }, { deep: true })
 
 const canvasProjects = ref([])
@@ -8479,6 +8542,21 @@ function canvasProjectErrorMessage(error, fallback) {
 let projectHydrating = false
 let projectSaveTimer = null
 let projectSavePromise = null
+// A project may be reopened with the same id while an earlier save is in flight.
+let projectEpoch = 0
+let projectEditSequence = 0
+function invalidateProjectWrites() {
+  if (canvasPointer) cancelCanvasSinglePointerGesture()
+  flushPreviewCache()
+  projectEpoch++
+  projectSavePromise = null
+  clearTimeout(projectSaveTimer)
+  projectSaveTimer = null
+  clearTimeout(canvasPendingMediaSyncTimer)
+  canvasPendingMediaSyncTimer = null
+  for (const timer of Object.values(layoutSaveTimers)) clearTimeout(timer)
+  layoutSaveTimers = {}
+}
 let canvasAssetUploadPromises = new Set()
 const canvasPendingMediaFiles = new Map()
 let canvasPendingMediaSyncTimer = null
@@ -8791,16 +8869,17 @@ function updateProjectSummary(project) {
 }
 
 async function applyCanvasProjectDocument(document, project) {
+  // Edits can arrive while the next project is being fetched.
+  if (activeProjectId.value && activeProjectId.value !== project.id && projectDirty.value && !await flushCanvasProjectSave()) {
+    throw new Error(projectError.value || '当前项目尚未保存，请稍后再切换。')
+  }
+  invalidateProjectWrites()
   projectHydrating = true
   stopCanvasFocus()
   finishCanvasBackgroundClick({ clearSelection: false })
   canvasHistory.clear()
   syncCanvasHistoryState()
   canvasPendingMediaFiles.clear()
-  if (projectSaveTimer) {
-    clearTimeout(projectSaveTimer)
-    projectSaveTimer = null
-  }
   hideCardToolbar()
   selectedIds.value = []
   canvasPickIds.value = []
@@ -8853,6 +8932,7 @@ async function applyCanvasProjectDocument(document, project) {
 
 function scheduleCanvasProjectSave() {
   if (projectHydrating || !activeProjectId.value || !projectUserId()) return
+  projectEditSequence++
   projectDirty.value = true
   projectSaveStatus.value = 'dirty'
   if (projectSaveTimer) clearTimeout(projectSaveTimer)
@@ -8863,30 +8943,44 @@ function scheduleCanvasProjectSave() {
 }
 
 function persistEmergencyProjectDraft() {
+  flushPreviewCache()
   if (!projectDirty.value || !activeProjectId.value || !projectUserId()) return
   // 未上传完成的媒体节点没有云端地址，会被 sanitizeCanvasProjectDocument 剔除，
   // 其文件与卡片状态另有本地 pending 记录兜底；这里仍要写出草稿，
   // 否则带失败节点的画布一旦刷新就会丢掉这段时间内的所有坐标/连线改动。
   saveCanvasProjectEmergencyDraft(projectUserId(), activeProjectId.value, {
+    writeId: newCanvasWriteId(),
     revision: activeProjectRevision.value,
     savedAt: Date.now(),
     document: currentProjectDocument(),
   })
 }
 
+function newCanvasWriteId() {
+  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
 async function flushCanvasProjectSave() {
   if (projectHydrating || !activeProjectId.value || !projectUserId()) return true
   if (projectSavePromise) {
-    const previous = await projectSavePromise
-    if (!previous || !projectDirty.value) return previous
+    const pending = projectSavePromise
+    const saved = await pending
+    if (!saved || !projectDirty.value) return saved
+    return flushCanvasProjectSave()
   }
   if (!projectDirty.value) return true
-  projectSavePromise = (async () => {
+  const epoch = projectEpoch
+  const userId = projectUserId()
+  let owner = activeProjectId.value
+  const current = () => epoch === projectEpoch && userId === projectUserId() && owner === activeProjectId.value && !projectHydrating
+  const saving = (async () => {
     while (projectDirty.value) {
-      projectDirty.value = false
+      if (!current()) return false
+      const projectId = owner
       projectSaveStatus.value = 'saving'
       projectError.value = ''
       await waitForCanvasAssetUploads()
+      if (!current()) return false
       const unresolvedMedia = unresolvedCanvasMediaCards()
       const unresolvedMessage = isDesktopStudio
         ? `${unresolvedMedia.length} 个媒体文件尚未写入本机，请点击对应节点重试`
@@ -8901,86 +8995,75 @@ async function flushCanvasProjectSave() {
         projectError.value = unresolvedMessage
         console.warn('[canvas-save] 跳过未上传媒体节点，继续保存其余画布状态:', unresolvedMedia.length)
       }
-      const userId = projectUserId()
-      const projectId = activeProjectId.value
+      const sent = projectEditSequence
       const revision = activeProjectRevision.value
       const document = currentProjectDocument()
-      await saveCanvasProjectDraft(userId, projectId, { revision, savedAt: Date.now(), document })
+      const receipt = { revision, savedAt: Date.now(), writeId: newCanvasWriteId() }
+      await saveCanvasProjectDraft(userId, projectId, { ...receipt, document })
+      if (!current()) return false
       try {
         const response = await api('PUT', `/api/canvas/projects/${encodeURIComponent(projectId)}/document`, { revision, document })
-        if (activeProjectId.value !== projectId) return true
+        if (!current()) return false
         applyCanvasProjectStorageState(response)
         activeProjectRevision.value = Number(response.project?.revision || revision + 1)
         updateProjectSummary(response.project)
-        await deleteCanvasProjectDraft(userId, projectId)
-        // 未上传完成的媒体节点不会进文档（无云端地址），保留上传失败提示，
-        // 但其余画布状态（坐标/连线/画框）已经成功落盘。
-        if (unresolvedMedia.length) {
-          projectSaveStatus.value = 'upload-error'
-          projectError.value = isDesktopStudio ? `项目已保存到本机；${unresolvedMessage}` : unresolvedMessage
-        } else {
-          projectSaveStatus.value = projectDirty.value ? 'dirty' : 'saved'
-        }
       } catch (error) {
-        if (error?.status === 409 || error?.code === 'REVISION_CONFLICT') {
-          try {
-            const latestResponse = await api('GET', `/api/canvas/projects/${encodeURIComponent(projectId)}`)
-            const latestProject = latestResponse?.project
-            const latestDocument = sanitizeCanvasProjectDocument(latestProject?.document || {})
-            const localDocument = sanitizeCanvasProjectDocument(document)
-            const localConversations = document.desktopConversations
-            const sameChat = !localConversations || JSON.stringify(exportConversations(importConversations(latestProject?.document?.desktopConversations), projectId)) === JSON.stringify(localConversations)
-            if (sameChat && JSON.stringify(latestDocument) === JSON.stringify(localDocument)) {
-              activeProjectRevision.value = Number(latestProject?.revision || error?.currentRevision || revision)
-              updateProjectSummary(latestProject)
-              await deleteCanvasProjectDraft(userId, projectId)
-              projectDirty.value = false
-              projectSaveStatus.value = 'saved'
-              projectError.value = ''
-              continue
-            }
-
-            const sourceProject = activeCanvasProject.value
-            const sourceName = sourceProject?.name || latestProject?.name || '画布项目'
-            const recoveryOf = String(sourceProject?.recoveryOf || latestProject?.recoveryOf || projectId).trim()
-            const recoveryKey = `canvas-recovery:${recoveryOf}`
-            const recoveredName = recoveryProjectName(sourceName)
-            const recovered = await api('POST', '/api/canvas/projects', {
-              name: recoveredName,
-              document: localConversations ? { ...localDocument, desktopConversations: localConversations } : localDocument,
-              recoveryKey,
-              recoveryOf,
-            })
-            if (!recovered?.project?.id) throw new Error('恢复副本创建失败')
-            updateProjectSummary(recovered.project)
-            activeProjectId.value = recovered.project.id
-            if (webSyncChatProjectId === projectId) webSyncChatProjectId = recovered.project.id
-            activeProjectRevision.value = Number(recovered.project.revision || 1)
-            localStorage.setItem(projectActiveStorageKey(userId), recovered.project.id)
-            await deleteCanvasProjectDraft(userId, projectId)
-            projectDirty.value = false
-            projectSaveStatus.value = 'saved'
-            projectError.value = ''
-            return true
-          } catch (recoveryError) {
-            projectDirty.value = true
-            projectSaveStatus.value = 'conflict'
-            projectError.value = recoveryError?.message || error?.message || '项目版本冲突'
-            return false
-          }
+        if (!current()) return false
+        // A missing sync asset is also HTTP 409, but is not a revision conflict.
+        if (error?.code !== 'REVISION_CONFLICT' && !(error?.status === 409 && !error.code && error.currentRevision != null)) throw error
+        projectSaveStatus.value = 'conflict'
+        const latestResponse = await api('GET', `/api/canvas/projects/${encodeURIComponent(projectId)}`)
+        if (!current()) return false
+        const latestProject = latestResponse?.project
+        if (!latestProject?.document || latestProject.id !== projectId) throw new Error('项目版本回读失败')
+        const latestDocument = sanitizeCanvasProjectDocument(latestProject.document)
+        const localDocument = sanitizeCanvasProjectDocument(document)
+        const localConversations = document.desktopConversations
+        const sameChat = !localConversations || JSON.stringify(exportConversations(importConversations(latestProject.document.desktopConversations), projectId)) === JSON.stringify(localConversations)
+        if (sameChat && JSON.stringify(latestDocument) === JSON.stringify(localDocument)) {
+          activeProjectRevision.value = Number(latestProject.revision || error.currentRevision || revision)
+          updateProjectSummary(latestProject)
+        } else {
+          const source = activeCanvasProject.value
+          const recoveryOf = String(source?.recoveryOf || latestProject.recoveryOf || projectId).trim()
+          const recovered = await api('POST', '/api/canvas/projects', {
+            name: recoveryProjectName(source?.name || latestProject.name || '画布项目'),
+            document: localConversations ? { ...localDocument, desktopConversations: localConversations } : localDocument,
+            recoveryKey: `canvas-recovery:${recoveryOf}`, recoveryOf,
+          })
+          if (!current()) return false
+          if (!recovered?.project?.id) throw new Error('恢复副本创建失败')
+          updateProjectSummary(recovered.project)
+          owner = recovered.project.id
+          activeProjectId.value = owner
+          if (webSyncChatProjectId === projectId) webSyncChatProjectId = owner
+          activeProjectRevision.value = Number(recovered.project.revision || 1)
+          localStorage.setItem(projectActiveStorageKey(userId), owner)
         }
-        projectDirty.value = true
-        projectSaveStatus.value = 'error'
-        projectError.value = canvasProjectErrorMessage(error, '项目保存失败')
-        return false
       }
+      // A receipt covers the serialized snapshot, not edits made during PUT,
+      // conflict recovery, or the asynchronous removal of that particular draft.
+      if (sent === projectEditSequence || owner !== projectId) await deleteCanvasProjectDraft(userId, projectId, receipt)
+      if (!current()) return false
+      if (sent !== projectEditSequence) continue
+      projectDirty.value = false
+      projectSaveStatus.value = unresolvedMedia.length ? 'upload-error' : 'saved'
+      projectError.value = unresolvedMedia.length ? (isDesktopStudio ? `项目已保存到本机；${unresolvedMessage}` : unresolvedMessage) : ''
     }
     return true
-  })()
+  })().catch(error => {
+    if (current()) {
+      projectDirty.value = true
+      if (projectSaveStatus.value !== 'conflict') projectSaveStatus.value = 'error'
+      projectError.value = canvasProjectErrorMessage(error, '项目保存失败')
+    }
+    return false
+  })
+  projectSavePromise = saving
   try {
-    return await projectSavePromise
+    return await saving
   } finally {
-    projectSavePromise = null
+    if (projectSavePromise === saving) projectSavePromise = null
   }
 }
 
@@ -9675,10 +9758,6 @@ async function batchDeleteCanvasProjects() {
   }
 }
 
-watch(cards, scheduleCanvasProjectSave, { deep: true })
-watch(canvasGroups, scheduleCanvasProjectSave, { deep: true })
-watch(canvasFrames, scheduleCanvasProjectSave, { deep: true })
-watch(canvasLinks, scheduleCanvasProjectSave, { deep: true })
 watch(projectMemory, scheduleCanvasProjectSave, { deep: true })
 watch(canvasCam, scheduleCanvasProjectSave, { deep: true })
 watch(gridSnapEnabled, scheduleCanvasProjectSave)
@@ -9712,6 +9791,7 @@ function persistCanvasWorkspaceForUser(value = user.value) {
 }
 
 function clearActiveCanvasWorkspace() {
+  invalidateProjectWrites()
   canvasHistory.clear()
   syncCanvasHistoryState()
   cards.value = []
@@ -9804,9 +9884,6 @@ const linkGeomTick = ref(0)
 function bumpLinkGeom() {
   linkGeomTick.value++
 }
-watch(cards, () => { nextTick(bumpLinkGeom) }, { deep: true })
-watch(canvasFrames, () => { nextTick(bumpLinkGeom) }, { deep: true })
-watch(canvasLinks, () => { nextTick(bumpLinkGeom) }, { deep: true })
 
 function rectOfCardForLink(card) {
   if (!card) return rectOfCard(card)
@@ -9821,28 +9898,33 @@ function rectOfFrameForLink(frame) {
   return { x, y, w, h, left: x, top: y, right: x + w, bottom: y + h, midX: x + w / 2, midY: y + h / 2 }
 }
 
-function canvasLinkEndpoint(id) {
-  const transient = transientCanvasRects.get(String(id))
-  if (transient) return transient
+function canvasLinkEndpoint(id, committed = false) {
+  if (!committed && transientCanvasRects.has(String(id))) return transientCanvasRects.get(String(id))
   const card = findCardById(id)
-  if (card) return rectOfCardForLink(card)
+  if (card) return rectOfCard(card)
   const frame = canvasFrames.value.find((item) => String(item?.id) === String(id))
   return frame ? rectOfFrameForLink(frame) : null
 }
 
 const canvasLinkAdjacency = computed(() => buildCanvasLinkAdjacency(canvasLinks.value))
+const linkProjection = new WeakMap()
+function committedLink(l) {
+  if (!linkProjection.has(l)) linkProjection.set(l, computed(() => {
+    if (isHiddenLegacyVideoReportShotCard(findCardById(l.from)) || isHiddenLegacyVideoReportShotCard(findCardById(l.to))) return null
+    const geometry = canvasLinkGeometry(canvasLinkEndpoint(l.from,true), canvasLinkEndpoint(l.to,true))
+    if (!geometry) return null
+    const label = canvasLinkRoleLabel(l.role,l.kind)
+    return { id:l.id, d:geometry.d, mx:geometry.mx, my:geometry.my, from:l.from, to:l.to, order:l.order, role:l.role,
+      label, labelWidth:Math.max(44,label.length*12+16), bounds:geometry.bounds }
+  }))
+  return linkProjection.get(l).value
+}
 const renderedCanvasLinks = computed(() => {
   void linkGeomTick.value
   const out = []
   for (const l of canvasLinks.value) {
-    if (isHiddenLegacyVideoReportShotCard(findCardById(l.from)) || isHiddenLegacyVideoReportShotCard(findCardById(l.to))) continue
-    const fr = canvasLinkEndpoint(l.from)
-    const tr = canvasLinkEndpoint(l.to)
-    if (!fr || !tr) continue
-    const geometry = canvasLinkGeometry(fr, tr)
-    if (!geometry || !canvasRectsIntersect(geometry.bounds, canvasLinkCullingRect.value)) continue
-    const label = canvasLinkRoleLabel(l.role, l.kind)
-    out.push({ id: l.id, d: geometry.d, mx: geometry.mx, my: geometry.my, from: l.from, to: l.to, order: l.order, role: l.role, label, labelWidth: Math.max(44, label.length * 12 + 16), bounds: geometry.bounds })
+    const edge=committedLink(l)
+    if (edge && canvasRectsIntersect(edge.bounds, canvasLinkCullingRect.value)) out.push(edge)
   }
   return out
 })
@@ -10334,7 +10416,6 @@ const imageMentionMenuStyle = ref({ left: '10px', top: '42px' })
 let imageMentionCloseTimer = null
 let suppressPromptMentionFocusCardId = null
 const promptMentionFocusCardId = ref(null)
-const promptEditingCardId = ref(null)
 
 function isPromptCardEditing(card) {
   return String(promptEditingCardId.value || '') === String(card?.id || '')
@@ -10384,14 +10465,6 @@ function onPromptCardBlur(card) {
   if (String(promptMentionFocusCardId.value) === String(card?.id)) promptMentionFocusCardId.value = null
   if (isPromptCardEditing(card)) promptEditingCardId.value = null
   scheduleClosePromptMention()
-}
-
-function syncPromptRichScroll(event) {
-  const textarea = event?.target
-  const preview = textarea?.previousElementSibling
-  if (!preview?.classList?.contains('prompt-card-rich-preview')) return
-  preview.scrollTop = textarea.scrollTop
-  preview.scrollLeft = textarea.scrollLeft
 }
 
 function promptMentionCandidates(card) {
@@ -20453,12 +20526,15 @@ let layoutSaveTimers = {}
 function scheduleSaveCardLayout(card) {
   const imageId = extractStoredImageId(card)
   if (!imageId || !user.value) return
+  const epoch = projectEpoch, id = card.id
   if (layoutSaveTimers[imageId]) clearTimeout(layoutSaveTimers[imageId])
   layoutSaveTimers[imageId] = setTimeout(() => {
     delete layoutSaveTimers[imageId]
+    const latest = findCardById(id)
+    if (epoch !== projectEpoch || !latest || extractStoredImageId(latest) !== imageId) return
     api('PATCH', '/api/canvas/images/' + encodeURIComponent(imageId) + '/layout', {
-      cx: card.cx, cy: card.cy, cw: card.cw, ch: card.ch, r: card.r,
-      _duration: card._duration, _manualSize: card._manualSize === true,
+      cx: latest.cx, cy: latest.cy, cw: latest.cw, ch: latest.ch, r: latest.r,
+      _duration: latest._duration, _manualSize: latest._manualSize === true,
     }).catch(() => {})
   }, 400)
 }
@@ -24265,6 +24341,7 @@ async function loadAdminInfo() {
 let restoreAssetAssistant = false
 function switchPage(key) {
   if (key !== 'workspace') {
+    if (canvasPointer) cancelCanvasSinglePointerGesture()
     stopCanvasFocus()
     finishCanvasBackgroundClick({ clearSelection: false })
   }
@@ -26454,6 +26531,9 @@ function closeCanvasToolForm() {
 .infinite-cv.is-space{cursor:grab}
 .infinite-cv.is-panning{cursor:grabbing}
 .canvas-world{position:absolute;left:0;top:0;z-index:2;width:1px;height:1px;transform-origin:0 0;contain:layout style}
+/* Keep one compositing hint only while the desktop canvas is visible. Toggling
+   it on every pan rebuilds layers on the first and last frame of each gesture. */
+.desktop-canvas-shell .page.active[data-page="workspace"] .canvas-world{will-change:transform}
 .canvas-card-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block;pointer-events:none;user-select:none;-webkit-user-drag:none;image-rendering:auto}
 .wc.canvas-card.has-result-stack:not(.dragging):not(.node-resizing){box-shadow:7px 7px 0 -2px color-mix(in srgb,var(--panel,#202632) 80%,#8da9d8),14px 14px 0 -5px color-mix(in srgb,var(--panel,#202632) 62%,#8da9d8),0 12px 28px rgba(0,0,0,.3)}
 .wc.canvas-card.has-result-stack.selected:not(.dragging):not(.node-resizing),.wc.canvas-card.has-result-stack.active:not(.dragging):not(.node-resizing){box-shadow:7px 7px 0 -2px #31415c,14px 14px 0 -5px #26344b,0 0 0 1px #8ab4ff,0 12px 28px rgba(0,0,0,.34)}
@@ -26523,6 +26603,7 @@ function closeCanvasToolForm() {
 .canvas-card:has(> .canvas-link-handle:focus-visible) > .canvas-resolution-badge{opacity:1}
 .light .canvas-resolution-badge{border-color:rgba(15,23,42,.1);background:rgba(248,249,251,.86);color:#172033;box-shadow:0 5px 16px rgba(15,23,42,.12)}
 .canvas-card,.wc.canvas-card{position:absolute!important;grid-column:unset!important;aspect-ratio:auto!important;margin:0;opacity:1;cursor:grab;overflow:visible;background-clip:padding-box;z-index:5;box-sizing:border-box;left:0;top:0}
+.canvas-card:is(.is-prompt,.is-info){contain:layout style}
 .canvas-card:not(.is-prompt):not(.is-info){overflow:hidden}
 .canvas-card.is-media{overflow:visible!important}
 .canvas-card.is-import-text,.canvas-card.is-import-shape{overflow:hidden!important;border-radius:4px;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none}
@@ -27092,6 +27173,9 @@ function closeCanvasToolForm() {
 .canvas-link-path[data-role="import-input"]{stroke:#fb7185}
 .canvas-link-path.draft{stroke:rgba(255,255,255,.55);stroke-dasharray:6 5;filter:none}
 .canvas-link-flow{animation:canvas-link-comet 2s linear infinite}
+/* A dense graph keeps every path, role and hit target. Animate only the
+   active edge instead of repainting dozens of idle SVG paths every frame. */
+.canvas-links-layer.is-dense > g:not(:hover) .canvas-link-flow:not(.selected){animation:none;opacity:.4}
 .canvas-link-comet{fill:none;stroke:rgba(205,232,255,.98);stroke-width:2;stroke-linecap:round;stroke-dasharray:12 26;pointer-events:none;vector-effect:non-scaling-stroke}
 .canvas-link-flow.selected .canvas-link-comet{stroke:#d5ebff;stroke-width:2.4}
 .infinite-cv.is-canvas-motion .canvas-link-flow{animation-play-state:paused}
@@ -29315,7 +29399,7 @@ body.ln-scroll-locked{overflow:hidden}
   border:1px solid rgba(255,255,255,.88) !important;
   border-radius:50% !important;
   background:transparent !important;
-  animation:canvas-link-wave 1.7s ease-in-out infinite !important;
+  animation:var(--canvas-port-wave, none) 1.7s ease-in-out infinite !important;
   pointer-events:none !important;
 }
 .canvas-link-handle::after{
@@ -29324,12 +29408,8 @@ body.ln-scroll-locked{overflow:hidden}
   left:6px;top:6px;right:6px;bottom:6px;
   border:1px solid rgba(255,255,255,.68);
   border-radius:50%;
-  animation:canvas-link-wave-inner 1.7s ease-in-out .18s infinite;
+  animation:var(--canvas-port-inner, none) 1.7s ease-in-out .18s infinite;
   pointer-events:none;
-}
-.canvas-link-handle::before,
-.canvas-link-handle::after{
-  animation-play-state:var(--canvas-port-motion, paused) !important;
 }
 .canvas-link-handle.out{left:calc(100% + 12px) !important}
 .canvas-link-handle.in{left:-12px !important}
@@ -29339,7 +29419,8 @@ body.ln-scroll-locked{overflow:hidden}
 .canvas-card.link-target > .canvas-link-handle.in{
   --canvas-port-opacity:1;
   --canvas-port-events:auto;
-  --canvas-port-motion:running;
+  --canvas-port-wave:canvas-link-wave;
+  --canvas-port-inner:canvas-link-wave-inner;
 }
 .canvas-link-handle:focus-visible{
   outline:2px solid var(--ui-action);
@@ -29350,7 +29431,8 @@ body.ln-scroll-locked{overflow:hidden}
   .canvas-card:is(.active, .selected):not(.link-source, .link-target) > .canvas-link-handle{
     --canvas-port-opacity:1;
     --canvas-port-events:auto;
-    --canvas-port-motion:running;
+    --canvas-port-wave:canvas-link-wave;
+    --canvas-port-inner:canvas-link-wave-inner;
   }
 }
 @media (prefers-reduced-motion:reduce){
@@ -29716,10 +29798,12 @@ strong .ga-inst-pill.is-debug{color:#fbbf24;background:rgba(251,191,36,.12);bord
   /* 最终控制条对比度覆盖：只改颜色，不改尺寸与布局 */
   /* 提示词默认是节点预览：单击不抢焦点，双击后才进入文本编辑 */
   .canvas-card.is-prompt .prompt-card-ta.is-readonly{
+    overflow:hidden;
     pointer-events:none !important;
     cursor:grab !important;
     user-select:none !important;
   }
+  .app-shell .infinite-cv .canvas-card.is-prompt .prompt-card-editor .prompt-card-ta.is-placeholder{color:var(--canvas-ui-muted)}
   .canvas-card.is-prompt .prompt-card-ta:not(.is-readonly){
     pointer-events:auto !important;
     cursor:text !important;

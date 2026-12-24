@@ -1,6 +1,6 @@
 <template>
-  <svg class="canvas-links-layer" aria-hidden="true">
-    <g v-for="edge in edges" :key="edge.id" :data-link-id="edge.id">
+  <svg class="canvas-links-layer" :class="{ 'is-dense': edges.length > 32 }" aria-hidden="true">
+    <g v-for="edge in edges" :key="edge.id" v-memo="[edge, selectedId === edge.id]" :data-link-id="edge.id">
       <path
         class="canvas-link-hit"
         :d="edge.d"

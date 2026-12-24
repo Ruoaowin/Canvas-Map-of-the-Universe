@@ -300,30 +300,9 @@
 
 /* Shared appearance for the two prompt settings panels. */
 .canvas-image-settings, .canvas-video-settings {
-  --canvas-settings-bg: #222326;
-  --canvas-settings-field: #222328;
-  --canvas-settings-text: #efedf2;
-  --canvas-settings-label: #c2c1cc;
-  --canvas-settings-muted: #b0afb8;
-  --canvas-settings-border: #3c3e46;
-  --canvas-settings-off: #595a5c;
-  --canvas-settings-on: #030303;
-  --canvas-settings-knob: #fff;
   --canvas-settings-radius: 22px;
   --canvas-settings-pill-radius: 999px;
   --canvas-settings-hover: color-mix(in srgb, var(--canvas-settings-text) 6%, transparent);
-  --canvas-settings-shadow: none;
-}
-html[data-theme="light"] :is(.canvas-image-settings, .canvas-video-settings) {
-  --canvas-settings-bg: #f6f6f8;
-  --canvas-settings-field: #ebecf0;
-  --canvas-settings-text: #23252f;
-  --canvas-settings-label: #4d4f5d;
-  --canvas-settings-muted: #565969;
-  --canvas-settings-border: #c7c9d2;
-  --canvas-settings-off: #737584;
-  --canvas-settings-on: #252733;
-  --canvas-settings-shadow: 0 10px 32px rgb(28 30 43 / 15%);
 }
 .canvas-settings-switch {
   position: relative;
@@ -362,12 +341,11 @@ html[data-theme="light"] :is(.canvas-image-settings, .canvas-video-settings) {
   background: var(--canvas-settings-bg);
   box-shadow: var(--canvas-settings-shadow);
   color: var(--canvas-settings-text);
-  color-scheme: dark;
+  color-scheme: var(--canvas-settings-scheme, dark);
   font: 13px/1.3 "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
   font-synthesis: none;
   outline: none;
 }
-html[data-theme="light"] .canvas-video-settings { color-scheme: light; }
 .canvas-video-settings:not([data-positioned]) { visibility: hidden; }
 .pc-params-head {
   display: flex;

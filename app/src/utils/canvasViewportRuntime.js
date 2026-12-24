@@ -152,5 +152,10 @@ export function createLatestFrameScheduler(callback, options = {}) {
     frameId = 0
     latest = undefined
   }
+  // Consumers already running in a pointer rAF must not enqueue a second one.
+  schedule.now = value => {
+    schedule.cancel()
+    callback(value)
+  }
   return schedule
 }

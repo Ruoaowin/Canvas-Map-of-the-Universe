@@ -31,7 +31,9 @@ export function createCanvasCommandHistory(options = {}) {
   function undo() {
     const command = undoStack.at(-1)
     if (!command) return null
-    command.undo()
+    // A local command can be invalidated by a concurrent structural change.
+    // A veto must leave BOTH stacks untouched. Legacy commands return void.
+    if (command.undo() === false) return null
     undoStack = undoStack.slice(0, -1)
     redoStack = [...redoStack, command].slice(-limit)
     return command
@@ -40,7 +42,7 @@ export function createCanvasCommandHistory(options = {}) {
   function redo() {
     const command = redoStack.at(-1)
     if (!command) return null
-    command.redo()
+    if (command.redo() === false) return null
     redoStack = redoStack.slice(0, -1)
     undoStack = [...undoStack, command].slice(-limit)
     return command

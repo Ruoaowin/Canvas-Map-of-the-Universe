@@ -145,7 +145,7 @@ function openDraftDb(indexedDb = globalThis.indexedDB) {
   })
 }
 
-async function withStore(mode, action, storeName = STORE_NAME) {
+async function withStore(mode, action, storeName = STORE_NAME, onRead) {
   const db = await openDraftDb().catch(() => null)
   if (!db) return null
   try {
@@ -153,8 +153,11 @@ async function withStore(mode, action, storeName = STORE_NAME) {
       const tx = db.transaction(storeName, mode)
       const store = tx.objectStore(storeName)
       const request = action(store)
-      request.onsuccess = () => resolve(request.result ?? true)
-      request.onerror = () => reject(request.error)
+      // A successful request can still be followed by a transaction abort.
+      // Conditional removal must read and delete in this same transaction.
+      request.onsuccess = () => onRead?.(store, request.result)
+      tx.oncomplete = () => resolve(request.result ?? null)
+      tx.onabort = () => reject(tx.error || request.error || new Error('草稿存储事务已中止'))
     })
   } finally {
     db.close()
@@ -240,8 +243,17 @@ export function saveCanvasProjectEmergencyDraft(userId, projectId, value) {
   }
 }
 
-export async function deleteCanvasProjectDraft(userId, projectId) {
+export async function deleteCanvasProjectDraft(userId, projectId, acknowledged) {
   const key = canvasProjectDraftKey(userId, projectId)
-  await withStore('readwrite', store => store.delete(key)).catch(() => null)
-  try { localStorage.removeItem(FALLBACK_PREFIX + key) } catch {}
+  const removable = entry => !acknowledged || (entry && (
+    entry.writeId === acknowledged.writeId && !!entry.writeId ||
+    (entry.savedAt < acknowledged.savedAt && entry.revision <= acknowledged.revision)
+  ))
+  await withStore('readwrite', store => store.get(key), STORE_NAME, (store, entry) => {
+    if (removable(entry)) store.delete(key)
+  }).catch(() => null)
+  try {
+    const fallbackKey = FALLBACK_PREFIX + key
+    if (!acknowledged || removable(JSON.parse(localStorage.getItem(fallbackKey)))) localStorage.removeItem(fallbackKey)
+  } catch {}
 }

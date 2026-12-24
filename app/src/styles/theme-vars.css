@@ -7,6 +7,33 @@
    选择器刻意加重权重：ArchPreview 的 CSS 是懒加载后注入的，同权重会被它盖回来。
    ══════════════════════════════════════════════════════════════════════════ */
 
+/* Both canvas settings popovers can be teleported outside the workbench. */
+.canvas-image-settings, .canvas-video-settings {
+  --canvas-settings-bg: #222326;
+  --canvas-settings-field: #222328;
+  --canvas-settings-text: #efedf2;
+  --canvas-settings-label: #c2c1cc;
+  --canvas-settings-muted: #b0afb8;
+  --canvas-settings-border: #3c3e46;
+  --canvas-settings-off: #595a5c;
+  --canvas-settings-on: #030303;
+  --canvas-settings-knob: #fff;
+  --canvas-settings-shadow: none;
+  --canvas-settings-scheme: dark;
+}
+html[data-theme="light"] :is(.canvas-image-settings, .canvas-video-settings) {
+  --canvas-settings-bg: #f6f6f8;
+  --canvas-settings-field: #ebecf0;
+  --canvas-settings-text: #23252f;
+  --canvas-settings-label: #4d4f5d;
+  --canvas-settings-muted: #565969;
+  --canvas-settings-border: #c7c9d2;
+  --canvas-settings-off: #737584;
+  --canvas-settings-on: #252733;
+  --canvas-settings-shadow: 0 10px 32px rgb(28 30 43 / 15%);
+  --canvas-settings-scheme: light;
+}
+
 html {
   --wb-shell-bg: #1A1B1E;
   --wb-topbar-bg: rgba(24, 26, 31, .86);
