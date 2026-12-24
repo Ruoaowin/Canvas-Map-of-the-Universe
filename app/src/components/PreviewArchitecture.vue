@@ -579,7 +579,8 @@
                   'link-source': linkDragFromId === c.id,
                   stale: !!c._linkStale,
                   'is-prompt': isPromptCard(c),
-                   'is-media': isCanvasDisplayMedia(c),
+                  'is-media': isCanvasDisplayMedia(c),
+                  'has-result-stack': resultStackCount(c) > 1,
                    'ai-edit-host': isMediaEditHostCard(c),
                    'ai-edit-open': aiEditOperationCardId === c.id,
                    'is-info': isInfoCard(c),
@@ -607,6 +608,7 @@
                   class="canvas-resolution-badge"
                    :title="c._resultNotice || (hasCanvasSvgStack(c) ? 'PNG 预览尺寸' : '原始媒体分辨率')"
                 >{{ canvasResultLabel(c) }}{{ imageResolutionLabel(c._pixelW, c._pixelH) }}</span>
+                <span v-if="resultStackCount(c) > 1" class="canvas-result-stack-badge" :title="`${resultStackCount(c)} 层同源结果叠放；取消选中后仅显示最上层，可在控制条拆分`">{{ resultStackCount(c) }} 层</span>
                 <DirectorCard v-if="c.kind === 'directorStage'" :card="c" @open="openDirector(c)" />
                 <template v-else-if="isImportTextCard(c)">
                   <div class="canvas-import-text" :style="canvasImportTextStyle(c)">{{ c._importPayload?.text || '' }}</div>
@@ -1278,7 +1280,8 @@
                    <CanvasNodeAction v-if="cardSegPack(activeCard).psd" icon="layout" label="下载本组 PSD" tone="primary" @click.stop="downloadSegPack(activeCard, 'psd')" />
                    <CanvasNodeAction v-if="cardSegPack(activeCard).zip" icon="file" label="下载本组 ZIP" @click.stop="downloadSegPack(activeCard, 'zip')" />
                     <CanvasNodeAction v-if="isPlatformSignedIn" icon="upscale" label="4K超分" :disabled="activeCard.loading" @click.stop="upscaleCard(activeCard)" />
-                   <CanvasNodeAction icon="trash" label="删除" aria-label="删除图片卡" tone="danger" @click.stop="removeCard(activeCard.id)" />
+                    <CanvasNodeAction v-if="resultStackCount(activeCard) > 1" icon="layers" label="拆分结果" :detail="`拆出最上层，保留其余 ${resultStackCount(activeCard)-1} 层叠放`" @click.stop="splitResultStack(activeCard)" />
+                    <CanvasNodeAction icon="trash" label="删除" aria-label="删除图片卡" tone="danger" @click.stop="removeCard(activeCard.id)" />
                  </template>
                  <CanvasNodeAction v-else icon="trash" label="删除节点" tone="danger" @click.stop="removeCard(activeCard.id)" />
                </CanvasNodeBar>
@@ -5091,7 +5094,13 @@ const visibleCanvasCardIdSet = computed(() => visibleCanvasNodeIds(
 ))
 const visibleCanvasCards = computed(previous => {
   const visible=visibleCanvasCardIdSet.value
-  const next=cards.value.filter(card=>visible.has(String(card.id)) && !isHiddenLegacyVideoReportShotCard(card))
+  const stackTops = new Map()
+  for (const card of cards.value) {
+    if (!card?.resultStackId) continue
+    const current = stackTops.get(card.resultStackId)
+    if (!current || Number(card.resultStackOrder || 0) > Number(current.resultStackOrder || 0)) stackTops.set(card.resultStackId, card)
+  }
+  const next=cards.value.filter(card=>visible.has(String(card.id)) && !isHiddenLegacyVideoReportShotCard(card) && (!card.resultStackId || stackTops.get(card.resultStackId)?.id === card.id))
   return previous?.length===next.length && next.every((c,i)=>previous[i]===c) ? previous : next
 })
 /** 空画布操作提示：仅无卡片且非拖入中 */
@@ -5464,6 +5473,45 @@ function canvasSceneBounds(list = cards.value) {
   return { minX, minY, maxX, maxY }
 }
 /** 生成结果：锚点/提示词卡右侧严格网格，满行下移（禁止斜向） */
+function resultStackGroup(card) {
+  if (!card?.resultStackId) return card ? [card] : []
+  return cards.value.filter(item => item?.resultStackId === card.resultStackId)
+    .sort((a, b) => Number(b.resultStackOrder || 0) - Number(a.resultStackOrder || 0))
+}
+function resultStackCount(card) {
+  return card?.resultStackId ? resultStackGroup(card).length : 1
+}
+function syncResultStackCardGeometry(target, source) {
+  if (!target || !source || target === source) return
+  target.cx = source.cx
+  target.cy = source.cy
+  target.cw = source.cw
+  target.ch = source.ch
+  target.sp = source.sp
+}
+function syncResultStackGeometry(card) {
+  if (!card?.resultStackId) return
+  for (const layer of cards.value) if (layer !== card && layer?.resultStackId === card.resultStackId) syncResultStackCardGeometry(layer, card)
+}
+function splitResultStack(card) {
+  if (!card?.resultStackId) return
+  const group = resultStackGroup(card)
+  if (group.length < 2 || group[0].id !== card.id) return
+  const before = captureCanvasHistoryState()
+  const remaining = group.slice(1)
+  delete card.resultStackId
+  delete card.resultStackOrder
+  if (remaining.length === 1) {
+    delete remaining[0].resultStackId
+    delete remaining[0].resultStackOrder
+  }
+  placeCardsOnCanvas([card], { sources: [remaining[0]] })
+  cards.value = cards.value.slice()
+  recordCanvasHistory('拆分同源结果', before, captureCanvasHistoryState(), { kind: 'result-stack-split', cardId: card.id })
+  scheduleCanvasProjectSave()
+  window.$toast?.(`已拆出最上层结果，剩余 ${remaining.length} 层保持叠放。`, 'success', 2200)
+}
+
 function placeCardsOnCanvas(batch = [], opts = {}) {
   if (!batch.length) return
   const gap = 32
@@ -6512,6 +6560,7 @@ function onCanvasPointerUp(e) {
       if (moved && ptr.nextRect) {
         moved.cx = ptr.nextRect.x
         moved.cy = ptr.nextRect.y
+        syncResultStackGeometry(moved)
         cards.value = cards.value.slice()
       }
       // The cards watcher persists this change once after the gesture.
@@ -6532,6 +6581,7 @@ function onCanvasPointerUp(e) {
         if (!moved) continue
         moved.cx = origin.x + delta.dx
         moved.cy = origin.y + delta.dy
+        syncResultStackGeometry(moved)
       }
       cards.value = cards.value.slice()
       updateFrameMembershipForIds(ptr.cardIds, { together: Boolean(ptr.groupId) })
@@ -6552,6 +6602,7 @@ function onCanvasPointerUp(e) {
       if (ptr.nextRect) {
         resized.cw = ptr.nextRect.w
         resized.ch = ptr.nextRect.h
+        syncResultStackGeometry(resized)
         resized._manualSize = true
         if (isPromptCard(resized)) resized._promptHeightCustomized = false
         cards.value = cards.value.slice()
@@ -6616,6 +6667,7 @@ function applyMarqueeSelection(box, opts = {}) {
   const bottom = Math.max(box.y1, box.y2) + (vr ? vr.top : 0)
   const hits = []
   for (const c of cards.value) {
+    if (c?.resultStackId && resultStackGroup(c)[0]?.id !== c.id) continue
     let rLeft, rTop, rRight, rBottom
     if (viewport) {
       const el = rendered.get(String(c.id))
@@ -19556,17 +19608,62 @@ async function gen(opts = {}) {
   const newResultCards = isMediaReuseControl
     ? []
     : createdCards.filter((card) => !reusedBlankCardIds.has(String(card?.id)))
+  // A prompt's successful results form one visual layer group. The newest
+  // result is on top; all layers remain real persisted cards so peeling one
+  // off or deleting the top never loses an earlier result.
+  let stackedNewResults = false
+  if (!isMediaReuseControl && isPromptControl && !isVideoPromptCard(controlCard) && newResultCards.length) {
+    const existing = cards.value.filter((card) => card && !createdCards.includes(card)
+      && String(card.id) !== String(controlCard.id)
+      && card.provenance?.promptNodeId === String(controlCard.id)
+      && card.workflowKind !== 'image_output' && !isVideoCard(card) && (card.url || card.loading))
+    if (existing.length) {
+      const existingPositions = new Map(cards.value.map((card, index) => [String(card.id), index]))
+      existing.sort((a, b) => {
+        if (a.resultStackId && b.resultStackId && String(a.resultStackId) === String(b.resultStackId)) return Number(b.resultStackOrder || 0) - Number(a.resultStackOrder || 0)
+        return (existingPositions.get(String(a.id)) ?? 0) - (existingPositions.get(String(b.id)) ?? 0)
+      })
+      const top = existing[0]
+      const groupId = top.resultStackId || `result-stack-${Date.now()}-${String(controlCard.id)}`
+      existing.forEach((card, index) => {
+        card.resultStackId = groupId
+        card.resultStackOrder = existing.length - index
+        syncResultStackCardGeometry(card, top)
+      })
+      const nextOrder = existing.length + 1
+      newResultCards.forEach((card, index) => {
+        card.resultStackId = groupId
+        card.resultStackOrder = nextOrder + index
+        syncResultStackCardGeometry(card, top)
+      })
+      stackedNewResults = true
+    }
+  }
   const genSourceIds = generationSourceIds
   // New results are positioned normally; downstream blank media cards remain
   // exactly where the workflow author placed them.
   const sourceCards = genSourceIds.map((id) => findCardById(id)).filter(Boolean)
-  if (!isMediaReuseControl && newResultCards.length) {
+  if (!isMediaReuseControl && !stackedNewResults && isPromptControl && !isVideoPromptCard(controlCard) && newResultCards.length > 1) {
+    const groupId = `result-stack-${Date.now()}-${String(controlCard.id)}`
+    const top = newResultCards[newResultCards.length - 1]
+    newResultCards.forEach((card, index) => {
+      card.resultStackId = groupId
+      card.resultStackOrder = index + 1
+    })
+    placeCardsOnCanvas([top], {
+      anchor: controlCard,
+      sources: sourceCards,
+    })
+    for (const card of newResultCards) syncResultStackCardGeometry(card, top)
+    stackedNewResults = true
+  }
+  if (!isMediaReuseControl && newResultCards.length && !stackedNewResults) {
     placeCardsOnCanvas(newResultCards, {
       anchor: (controlCard && (isPromptControl || isOperationControl)) ? controlCard : null,
       sources: sourceCards,
     })
-    cards.value.unshift(...newResultCards)
   }
+  if (!isMediaReuseControl && newResultCards.length) cards.value.unshift(...newResultCards)
   if (reusedBlankCardIds.size) cards.value = cards.value.slice()
   const promptSourceId = controlCard && (isPromptControl || isOperationControl) ? controlCard.id : null
   const linkSources = resolveResultLinkSources(promptSourceId, genSourceIds)
@@ -26355,6 +26452,9 @@ function closeCanvasToolForm() {
 .infinite-cv.is-panning{cursor:grabbing}
 .canvas-world{position:absolute;left:0;top:0;z-index:2;width:1px;height:1px;transform-origin:0 0;contain:layout style}
 .canvas-card-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block;pointer-events:none;user-select:none;-webkit-user-drag:none;image-rendering:auto}
+.wc.canvas-card.has-result-stack:not(.dragging):not(.node-resizing){box-shadow:7px 7px 0 -2px color-mix(in srgb,var(--panel,#202632) 80%,#8da9d8),14px 14px 0 -5px color-mix(in srgb,var(--panel,#202632) 62%,#8da9d8),0 12px 28px rgba(0,0,0,.3)}
+.wc.canvas-card.has-result-stack.selected:not(.dragging):not(.node-resizing),.wc.canvas-card.has-result-stack.active:not(.dragging):not(.node-resizing){box-shadow:7px 7px 0 -2px #31415c,14px 14px 0 -5px #26344b,0 0 0 1px #8ab4ff,0 12px 28px rgba(0,0,0,.34)}
+.canvas-result-stack-badge{position:absolute;z-index:6;right:7px;top:7px;display:inline-flex;align-items:center;height:19px;padding:0 7px;border:1px solid rgba(180,207,255,.28);border-radius:999px;background:rgba(25,34,51,.88);color:#dce8ff;font:650 10px/1 "Microsoft YaHei UI",system-ui,sans-serif;letter-spacing:.02em;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.24)}
 .canvas-card-img.contain{object-fit:contain;background:repeating-conic-gradient(#2a2a2e 0% 25%,#1c1c20 0% 50%) 50%/16px 16px}
 .canvas-svg-stack-back {
   --stack-peek: clamp(16px, calc(22px * var(--node-ui-scale, 1)), 30px);
