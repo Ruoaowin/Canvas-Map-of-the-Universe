@@ -310,10 +310,11 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     const approved=j.decision?.decision==='approve' && j.review?.state==='approved' && Date.parse(j.review.expiresAt)>Date.now()
     if(j.review||result.stageRefs.length||result.reviewIds.length)check(approved&&result.reviewIds.length===1&&result.reviewIds[0]===j.review.reviewId,'REVIEW_STALE')
     const ordered=result.stageRefs.map(ref=>{check(stages.has(ref),'NOT_FOUND');return stages.get(ref)})
+    const objectVersion=await workspace.fromWorker(j,result,ordered)
+    signal.throwIfAborted()
     const bindingDigest=digest({jobId:j.jobId,request:j.requestHash,checkpoint:j.checkpoint,review:j.review?.bindingDigest,
       config:j.config,subjects:j.assets,outputs:ordered.map(a=>[a.sha256,a.role,a.parentRefs])})
     state(j,'committing')
-    const objectVersion=await workspace.fromWorker(j,result,ordered)
     const {receipt}=await ledger.commit({...j,stages:ordered,bindingDigest,reviewIds:result.reviewIds,output:result.output,objectVersion})
     complete(j,receipt)
   }
@@ -547,7 +548,10 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
   const preview=(projectId,ref)=>ref.startsWith('pmout_')&&media?media.preview(projectId,ref):ledger.preview(projectId,ref)
   return {rpc,manage,ledger,agentContext,agentRole,close,attachMedia,preview,studio:(r,local)=>{
     check(!closing,'HOST_BUSY')
-    if(['project.commitPatch','project.restore'].includes(r?.method))return serial(()=>workspace.call(JSON.parse(safeJson(r))))
+    if(['project.commitPatch','project.restore'].includes(r?.method))return serial(()=>{
+      check(r.apiVersion==='1.0'&&shortId(r.projectId)&&shortId(r.nodeId),'INVALID_ARGUMENT')
+      return workspace.call(JSON.parse(safeJson(r)))
+    })
     if(r?.method?.startsWith('vision.')||r?.method?.startsWith('memory.'))return serial(async()=>{
       check(r.apiVersion==='1.0'&&shortId(r.projectId)&&shortId(r.nodeId),'INVALID_ARGUMENT')
       const ctx={...JSON.parse(safeJson(r)),accountId:await account()}

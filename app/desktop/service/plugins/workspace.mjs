@@ -144,6 +144,7 @@ export function createWorkspace({ledger,db,active,nodeFor,definition,account}){
     }
     check(r.revision===revision&&p.baseRevision===baseRevision&&p.inputDigest===inputDigest,'REVISION_CONFLICT','请回读工程',{currentRevision:revision})
     if(p.sourceSha256)check(p.sourceSha256===current.sourceSha256,'INPUT_CHANGED')
+    check(await account()===owner,'SCOPE_DENIED')
     const messages=snap.messages,selection=snap.selection
     if(method==='objects.selection'){
       const selected=Array.isArray(p.ids)&&!p.ids.length?{selectedIds:[]}:selectObjects(scene,p)
