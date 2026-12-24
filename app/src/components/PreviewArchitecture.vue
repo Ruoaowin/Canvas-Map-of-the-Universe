@@ -14594,7 +14594,7 @@ function batchMessageIsCurrent(message) {
     (scope.thread ? scope.thread === studioCreationThreadId.value : scope.session === customApiChatSessionId)
 }
 function updateCustomApiTask(message, task) {
-  if (!task || !customApiMessageIsCurrent(message) || task.ownerUserId !== message.ownerUserId) return;
+  if (!task || !customApiMessageIsCurrent(message) || (task.ownerUserId !== message.ownerUserId && task.ownerUserId !== 'desktop')) return;
   const index = (message.customApiTasks || []).findIndex(row => row.id === task.id);
   const previous = message.customApiTasks?.[index]
   feedback(taskCue(previous?.status,task.status))

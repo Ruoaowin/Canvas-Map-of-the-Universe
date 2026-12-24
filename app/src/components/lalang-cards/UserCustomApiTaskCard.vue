@@ -9,6 +9,7 @@ const emit=defineEmits(['update','completed'])
 const busy=ref(false),error=ref(''),prompt=ref(props.task.prompt),parameters=ref({...props.task.parameters});let timer=null,disposed=false,reading=false
 const waiting=computed(()=>props.task.status==='confirmation_required')
 const switching = ref(false), modelPicker = ref(null)
+const selectedModelOptionId = ref('')
 const fieldId = useId()
 const options = values => values.map(value => ({ value, label: value }))
 const imageRatios = options(['1:1','16:9','9:16','3:2','2:3','4:3','3:4'])
@@ -73,8 +74,11 @@ async function read() {
     schedule()
   }
 }
-async function modelsUpdated() {
+async function modelsUpdated(selectionResult = null) {
   const id = props.task.id
+  if (selectionResult?.assignments && Object.hasOwn(selectionResult.assignments, id)) {
+    selectedModelOptionId.value = selectionResult.assignments[id]?.optionId || ''
+  }
   busy.value = true
   try {
     const result = await props.api('GET', '/api/me/custom-api/tasks/' + encodeURIComponent(id))
@@ -90,14 +94,17 @@ async function act(operation) {
   error.value = ''
   try {
     const path = '/api/me/custom-api/tasks/' + encodeURIComponent(props.task.id)
+    let savedRevision
     if (operation === 'confirm' && !props.fixedParameters) {
       parameters.value[numericKey.value] = normalizeNumber(numericValue.value)
-      const result = await props.api('PUT', path, { prompt: prompt.value, parameters: parameters.value })
+      const result = await props.api('PUT', path, { prompt: prompt.value, parameters: parameters.value, ...(selectedModelOptionId.value ? { modelId: selectedModelOptionId.value } : {}) })
       if(disposed || !props.isCurrent() || result.task.status!=='confirmation_required') throw Error('任务或模型已变化，请重新确认。')
+      savedRevision = result.task.revision
       patch(result.task)
     }
     // Desktop task receipts can omit the revision; the plan snapshot carries it.
-    const revision = props.task.revision ?? modelPicker.value?.revision
+    const revisions = [props.task.revision, savedRevision, modelPicker.value?.revision].map(Number).filter(Number.isFinite)
+    const revision = revisions.length ? Math.max(...revisions) : undefined
     const result = await props.api('POST', path + '/' + operation, operation==='confirm' && revision!==undefined ? {revision} : {})
     patch(result.task)
     schedule()

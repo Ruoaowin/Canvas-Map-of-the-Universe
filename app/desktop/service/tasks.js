@@ -139,7 +139,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     return row;
   };
   const update = (task, fields) => store.write('task', task.id, { ...task, ...fields, updatedAt: Date.now() });
-  const view = task => ({ id: task.id, taskId: task.id, ownerUserId: 'desktop', kind: task.kind, feature: task.feature, status: task.status, prompt: task.prompt, parameters: task.parameters, source: task.selection.source, model: task.selection.model?.label || task.selection.modelId, modelId: task.selection.modelId, progress: task.progress || 0, outputs: task.outputs || [], error: task.error, pollError: task.pollError, submission: task.submission || null, ...(task.delivery ? {delivery:task.delivery} : {}) });
+  const view = task => ({ id: task.id, taskId: task.id, ownerUserId: 'desktop', kind: task.kind, feature: task.feature, status: task.status, prompt: task.prompt, parameters: task.parameters, source: task.selection.source, model: task.selection.model?.label || task.selection.modelId, modelId: task.selection.modelId, ...(task.revision !== undefined ? {revision:task.revision} : {}), ...(task.modelSelection ? {modelSelection:task.modelSelection} : {}), progress: task.progress || 0, outputs: task.outputs || [], error: task.error, pollError: task.pollError, submission: task.submission || null, ...(task.delivery ? {delivery:task.delivery} : {}) });
   async function account() {
     const status = await platform?.status?.();
     return status?.connected ? status.account?.id || '' : '';
