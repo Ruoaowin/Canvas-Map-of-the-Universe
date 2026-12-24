@@ -539,7 +539,7 @@
     <CreationAssetPicker
       :open="assetPickerOpen"
       :mode="currentMode"
-      :video-references-allowed="videoReferencesAllowed"
+      :video-references-allowed="currentVideoStrategy.mode === 'native'"
       :public-video-required="publicVideoRequired"
       :existing-ids="existingAssetIds"
       :existing-count="uniqueAttachmentCount"
@@ -654,6 +654,7 @@ import {
 import { compressImage } from '../utils/compress-image.js'
 import { compressVideo } from '../utils/compress-video.js'
 import { readVideoFileMetadata } from '../utils/video-trim.js'
+import { videoInputStrategy } from '../utils/creationVideoAdapter.js'
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -844,11 +845,9 @@ function modelSupportsFeature(model, feature = currentFeature.value) {
 }
 const menuModels = computed(() => currentModels.value.filter((model) => modelSupportsFeature(model)))
 const currentModelSupported = computed(() => !currentModel.value || modelSupportsFeature(currentModel.value))
-/** 声明公开链接参考视频的模型不收本机视频文件。 */
-function requiresPublicVideo(model) {
-  return Array.isArray(model?.publicVideoReferences) && model.publicVideoReferences.includes('video')
-}
-const localVideoBlocked = computed(() => currentMode.value === 'video' && requiresPublicVideo(currentModel.value))
+const currentVideoStrategy = computed(() => videoInputStrategy(currentModel.value || {}))
+/** 只支持文生视频的模型才隐藏本机视频入口；其余模型自动走视频参考或帧图参考。 */
+const localVideoBlocked = computed(() => currentMode.value === 'video' && currentVideoStrategy.value.mode === 'none')
 const acceptAttribute = computed(() => {
   if (localVideoBlocked.value) return 'image/*'
   return activeMode.value.accept || undefined
@@ -915,8 +914,8 @@ const attachmentSizeLabel = computed(() => {
   const bytes = uniqueCreationAttachments(files.value).reduce((sum, file) => sum + (Number(file.size) || 0), 0)
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(0, Math.ceil(bytes / 1024))} KB`
 })
-const videoReferencesAllowed = computed(() => videoCapabilitiesForModel(currentModel.value || {}).maxReferenceVideos > 0)
-const publicVideoRequired = computed(() => requiresPublicVideo(currentModel.value))
+const videoReferencesAllowed = computed(() => currentVideoStrategy.value.mode !== 'none')
+const publicVideoRequired = computed(() => false)
 const existingAssetIds = computed(() => files.value.map((file) => String(file.assetId || '')).filter(Boolean))
 const uniqueAttachmentCount = computed(() => uniqueCreationAttachments(files.value).length)
 const submitLabel = computed(() => SUBMIT_LABELS[currentMode.value] || SUBMIT_LABELS.agent)
@@ -945,7 +944,7 @@ const featureHint = computed(() => {
     return `当前模型不支持「${featureLabel.value}」，换一个模型即可继续，附件会保留。`
   }
   if (localVideoBlocked.value && videoFileCount.value > 0) {
-    return '这个模型的参考视频需要公开链接，首页只能传本机图片，请移除本机视频或换模型。'
+    return '当前模型仅支持文生视频，不接受视频或帧图参考；请换用支持图生视频的模型。'
   }
   return ''
 })
@@ -1601,7 +1600,7 @@ async function addFiles(list) {
     notice.value = ''
     if (message) error.value = message
     else if (blockedByPublicLink && rejectedVideo) error.value = '这个模型的参考视频需要公开链接，首页只能添加本机图片。'
-    else if (rejectedVideo) error.value = '当前模型不接受本机视频参考，可以改用图片。'
+    else if (rejectedVideo) error.value = '当前模型仅支持文生视频，不接受视频或帧图参考；请换用支持图生视频的模型。'
     else error.value = '当前模式不接受这类附件。'
   }
   if (!accepted.length) return
@@ -1672,7 +1671,7 @@ function addLibraryAssets(items) {
   for (const item of items) {
     const issue = creationAttachmentIssue(item, {
       mode,
-      videoReferencesAllowed: videoReferencesAllowed.value,
+      videoReferencesAllowed: currentVideoStrategy.value.mode === 'native',
       publicVideoRequired: publicVideoRequired.value,
       library: true,
     })
@@ -1884,7 +1883,7 @@ async function submit() {
     return
   }
   if (localVideoBlocked.value && videoFileCount.value > 0) {
-    error.value = '这个模型的参考视频需要公开链接，请移除本机视频或换模型。'
+    error.value = '当前模型仅支持文生视频，不接受视频或帧图参考，请移除本机视频或换模型。'
     return
   }
   if (typeof props.create !== 'function') {

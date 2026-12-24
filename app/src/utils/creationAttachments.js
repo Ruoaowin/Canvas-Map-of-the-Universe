@@ -105,7 +105,7 @@ export function creationAttachmentIssue(item, options = {}) {
     return ''
   }
   if (mode !== 'video') return '当前模式不接受视频附件，请选择图片。'
-  if (!options.videoReferencesAllowed) return '当前模型不接受本机视频参考，可以改用图片。'
+  if (!options.videoReferencesAllowed) return '当前模型不接受视频作为参考，可以改用图片。'
   if (options.publicVideoRequired) return '这个模型的参考视频需要公开链接，不能添加本机视频。'
   if (mime && !VIDEO_TYPES.has(mime)) return '仅支持 MP4、WebM、OGG 视频。'
   if (!options.skipVideoSize && size > CREATION_VIDEO_MAX_BYTES) return '视频最大 24 MB。'

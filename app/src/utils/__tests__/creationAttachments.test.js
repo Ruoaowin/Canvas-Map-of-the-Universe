@@ -47,7 +47,7 @@ describe('创作附件类型与限制', () => {
     const ok = { mode: 'video', videoReferencesAllowed: true, publicVideoRequired: false }
     expect(creationAttachmentIssue(videoAsset(), ok)).toBe('')
     expect(creationAttachmentIssue(videoAsset(), { ...ok, mode: 'agent' })).toMatch(/当前模式不接受视频/)
-    expect(creationAttachmentIssue(videoAsset(), { ...ok, videoReferencesAllowed: false })).toMatch(/不接受本机视频参考/)
+    expect(creationAttachmentIssue(videoAsset(), { ...ok, videoReferencesAllowed: false })).toMatch(/不接受视频作为参考/)
     expect(creationAttachmentIssue(videoAsset(), { ...ok, publicVideoRequired: true })).toMatch(/需要公开链接/)
     expect(creationAttachmentIssue(videoAsset({ mime: 'video/quicktime', name: 'a.mov' }), ok)).toMatch(/MP4、WebM、OGG/)
     expect(creationAttachmentIssue(videoAsset({ size: CREATION_VIDEO_MAX_BYTES + 1 }), ok)).toMatch(/24 MB/)

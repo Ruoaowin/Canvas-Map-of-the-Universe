@@ -3288,6 +3288,7 @@ import {
   VIDEO_UPLOAD_MAX_SECONDS,
 } from '../utils/video-trim.js'
 import { compressImage } from '../utils/compress-image'
+import { extractVideoFrames, videoInputStrategy } from '../utils/creationVideoAdapter.js'
 import {
   normalizeCanvasExecution,
   normalizeCanvasNodeMetadata,
@@ -14864,15 +14865,39 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
 
   const images = files.filter(isImageFile)
   const videos = files.filter(isVideoFile)
+  const videoPlan = mode === 'video' ? videoInputStrategy(model) : null
+  const adaptsVideosToFrames = mode === 'video' && videos.length > 0 && videoPlan?.mode === 'frames'
+  const frameAllocation = []
+  if (mode === 'video' && videos.length > 0) {
+    if (videoPlan.mode === 'none') throw new Error('当前模型仅支持文生视频，不接受视频或帧图参考；请换用支持图生视频的模型。')
+    if (adaptsVideosToFrames) {
+      let slots = Math.max(0, videoPlan.frameLimit - images.length)
+      if (slots < videos.length) throw new Error(`当前模型最多接受 ${videoPlan.frameLimit} 张参考图，请减少视频或图片后再试。`)
+      const allowsMultiple = model.desktopFeatures?.includes('reference-to-video')
+      if (!allowsMultiple && (images.length + videos.length) > 1) throw new Error('当前模型只接受 1 张起始参考图，请只保留一个视频或一张图片。')
+      if (!allowsMultiple) slots = Math.min(1, slots)
+      frameAllocation.push(...videos.map(() => 1))
+      let cursor = 0
+      while (videos.length > 0 && slots > 0 && frameAllocation.some(count => count < 3)) {
+        if (frameAllocation[cursor % videos.length] < 3) {
+          frameAllocation[cursor % videos.length] += 1
+          slots -= 1
+        }
+        cursor += 1
+      }
+    }
+  }
   const attachmentAccount = mode === 'agent' ? await refreshDesktopAttachmentAccount() : null
   const threadId = mode === 'agent' ? studioCreationThreadId.value || crypto.randomUUID() : ''
   const imageChoice = collectAgentImageChoice(homeImageChoice,homeImageTask.value)
   const clarificationAction = mode === 'agent' && params.useHistory !== false ? getClarificationSupplement('home',files) : undefined
   const inheritsImages = mode === 'agent' && params.useHistory !== false &&
     inheritsHomeAgentImages(text, clarificationAction ? {...imageChoice,mode:'continue'} : imageChoice)
+  const effectiveImageCount = images.length + frameAllocation.reduce((sum, count) => sum + count, 0)
   const feature = mode === 'agent' ? (images.length || inheritsImages ? 'vision' : 'agent')
     : mode === 'image' ? (images.length ? 'image-to-image' : 'text-to-image')
-    : videos.length || images.length > 1 ? 'reference-to-video' : (images.length ? 'image-to-video' : 'text-to-video')
+    : mode === 'video' && videos.length && videoPlan.mode === 'native' ? 'reference-to-video'
+      : effectiveImageCount > 1 ? 'reference-to-video' : (effectiveImageCount ? 'image-to-video' : 'text-to-video')
   if (!model.desktopFeatures.includes(feature)) throw new Error('当前模型的功能路由不支持这些输入，请选用其他模型。')
   if (mode === 'agent') {
     if (chatBusy.value) throw new Error('请等待当前回复完成。')
@@ -14912,8 +14937,20 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
   setExecutionStep(message, 'input', files.length ? 'running' : 'completed', files.length ? `${files.length} 个附件` : '文字提示词')
   try {
     const references = []
+    let adaptedVideoIndex = 0
     for (const file of files) {
       const video = isVideoFile(file)
+      if (video && adaptsVideosToFrames) {
+        const count = frameAllocation[adaptedVideoIndex] || 1
+        adaptedVideoIndex += 1
+        setExecutionStep(message, 'input', 'running', `正在从视频提取 ${count} 张参考帧`)
+        const frames = await extractVideoFrames(file, count, Number(file.duration) || 0)
+        for (const frame of frames) {
+          const uploaded = await uploadChatAttachmentImage(frame)
+          references.push({ ...uploaded, attachmentId: crypto.randomUUID(), kind: 'image', type: uploaded.mimeType || 'image/jpeg', fromVideoName: file.name })
+        }
+        continue
+      }
       if (video && (mode !== 'video' || model.publicVideoReferences?.includes('video'))) {
         throw new Error('当前协议不支持将本机视频用作参考。')
       }
