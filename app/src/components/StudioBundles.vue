@@ -16,9 +16,12 @@ const messages = {
   STATE_INCOMPATIBLE: '新版与现有节点、端口或状态不兼容。', ID_COLLISION: '发布者或版本摘要与已有记录冲突。',
   REVISION_CONFLICT: '版本或配置已变化，请关闭并刷新列表后重试。', BUNDLE_BUSY: '还有任务在运行，请等待任务结束后再操作。',
   STALE_HANDLE: '选包已失效，请重新选择。', PERMISSION_DENIED: '未获得所需权限，请检查授权。',
+  LIMIT_EXCEEDED: '压缩包超出限制：单包最大 128MB，解压总量最大 512MB。',
+  UNSUPPORTED_FILE: '请拖入 .wlplugin 或 .zip 插件压缩包。', PACKAGE_INVALID: '包格式无效或已损坏，请使用正式签名的 .wlplugin 插件包。',
 }
 const items = shallowRef([])
 const filter = ref('all'), query = ref(''), busy = ref(false), error = ref(''), notice = ref('')
+const dragging = ref(false), dragDepth = ref(0), workLabel = ref('')
 const modal = ref(null), page = ref(''), selected = shallowRef(null), pending = shallowRef(null), grants = ref([])
 const draft = ref({}), raw = ref('')
 const enabledCount = computed(() => items.value.filter(x => x.state === 'enabled').length)
@@ -41,15 +44,15 @@ async function rpc(method, params = {}) {
   if (!res?.ok) throw res?.error ?? new Error('工作台未返回结果，请重试。')
   return res.data
 }
-async function run(task) {
+async function run(task,label='') {
   if (busy.value) return
-  busy.value = true
+  busy.value = true; workLabel.value = label
   error.value = notice.value = ''
   try { await task() }
   catch (err) {
     const detail = err?.code === 'NOT_FOUND' && page.value === 'rollback' ? '没有可回滚的版本。' : messages[err?.code] || err?.message || '操作失败，请重试。'
     error.value = detail + (err?.code ? ` (${err.code})` : '')
-  } finally { busy.value = false }
+  } finally { busy.value = false; workLabel.value = '' }
 }
 async function reload() { items.value = (await rpc('bundles.list')).items }
 onMounted(() => run(reload))
@@ -72,18 +75,50 @@ async function show(kind, item) {
   await nextTick()
   if (modal.value && !modal.value.open) modal.value.showModal()
 }
-function pick(target) {
-  return run(async () => {
-    const info = await rpc('bundles.pick')
-    if (info.cancelled) return
-    if (target && info.bundleId !== target.bundleId) throw new Error('请选择同一捆绑包的新版文件。')
+async function acceptInspection(info,target=null) {
+  if (info.cancelled) return
+  if (target && info.bundleId !== target.bundleId) throw new Error('请选择同一捆绑包的新版文件。')
     const current = items.value.find(x => x.bundleId === info.bundleId)
     if (current && current.publisherId !== info.publisherId) throw new Error(messages.ID_COLLISION)
     if (current?.state === 'quarantined') throw new Error('请先移除已隔离的捆绑包。')
     pending.value = info
     grants.value = (current?.grants ?? []).filter(p => requested.value.includes(p) && !unsupported.includes(p))
     await show(current ? 'upgrade' : 'install',current)
+}
+function pick(target) {
+  return run(async () => {
+    const info = await rpc('bundles.pick')
+    await acceptInspection(info,target)
   })
+}
+function hasDraggedFiles(event){ return Array.from(event?.dataTransfer?.types || []).includes('Files') }
+function onDragEnter(event){
+  if(busy.value||page.value||!hasDraggedFiles(event))return
+  dragDepth.value+=1;dragging.value=true
+}
+function onDragOver(event){
+  if(busy.value||page.value||!hasDraggedFiles(event))return
+  event.dataTransfer.dropEffect='copy'
+}
+function onDragLeave(event){
+  if(!dragDepth.value)return
+  dragDepth.value=Math.max(0,dragDepth.value-1)
+  if(!dragDepth.value)dragging.value=false
+}
+function resetDrag(){dragDepth.value=0;dragging.value=false}
+function onDrop(event){
+  resetDrag()
+  if(busy.value||page.value)return
+  return run(async () => {
+    const files=[...(event.dataTransfer?.files || [])]
+    if(files.length!==1)throw new Error('一次只支持拖入一个插件压缩包。')
+    const file=files[0]
+    if(!/\.(wlplugin|zip)$/i.test(file.name || ''))throw Object.assign(new Error('请拖入 .wlplugin 或 .zip 插件压缩包。'),{code:'UNSUPPORTED_FILE'})
+    if(file.size>128*1024*1024)throw Object.assign(new Error(),{code:'LIMIT_EXCEEDED'})
+    const bytes=new Uint8Array(await file.arrayBuffer())
+    const info=await rpc('bundles.dropInspect',{name:file.name,type:file.type,bytes})
+    await acceptInspection(info)
+  },'正在校验签名并解压解析压缩包…')
 }
 function change(method, params, success) {
   return run(async () => {
@@ -122,7 +157,7 @@ function save() {
 </script>
 
 <template>
-  <section class="studio-card bundles" aria-labelledby="bundles-title" :aria-busy="busy">
+  <section class="studio-card bundles" :class="{ 'is-dragging': dragging, 'is-dropping': busy && !!workLabel }" aria-labelledby="bundles-title" :aria-busy="busy" @dragenter.prevent.stop="onDragEnter" @dragover.prevent.stop="onDragOver" @dragleave.prevent.stop="onDragLeave" @drop.prevent.stop="onDrop">
     <header class="spread">
       <div>
         <div class="line"><h3 id="bundles-title">智能体捆绑包</h3><span class="count">已安装 {{ items.length }} · 启用 {{ enabledCount }}</span></div>
@@ -140,10 +175,10 @@ function save() {
       </div>
     </div>
     <p v-if="!page && error" class="danger" role="alert">{{ error }}</p>
-    <p v-if="!page && (busy || notice)" role="status">{{ busy ? '正在处理…' : notice }}</p>
+    <p v-if="!page && (busy || notice)" role="status">{{ busy ? (workLabel || '正在处理…') : notice }}</p>
     <div v-if="!visible.length && !busy && !error" class="empty">
       <strong>{{ items.length ? '没有匹配的捆绑包' : '还没有安装捆绑包' }}</strong>
-      <p v-if="!items.length">选择已签名的 .wlplugin 文件，核对发布者和权限后再安装。</p>
+      <p v-if="!items.length">将已签名的 .wlplugin 或插件压缩包拖到此处，自动校验签名、解压解析，核对发布者和权限后再安装。</p>
       <button v-else type="button" @click="query = ''; filter = 'all'">清除筛选</button>
     </div>
     <article v-for="item in visible" :key="item.bundleId" class="entry">
@@ -163,6 +198,12 @@ function save() {
       </div>
     </article>
     <footer class="spread"><span>停用或卸载后，已有节点保留为只读预览，项目资产和历史成果仍可导出。</span><button type="button" :disabled="busy" @click="run(reload)">刷新列表</button></footer>
+
+    <div v-if="dragging && !busy && !page" class="bundle-drop-overlay" aria-hidden="true">
+      <span class="bundle-drop-icon"><svg viewBox="0 0 32 32"><path d="m4 10 12-6 12 6-12 6zM4 16l12 6 12-6M4 22l12 6 12-6M16 4v10"/><path d="M12 9h8"/></svg></span>
+      <strong>松开导入插件压缩包</strong>
+      <p>.wlplugin / .zip · 自动校验签名、解压解析并进入安装确认</p>
+    </div>
 
     <dialog ref="modal" aria-labelledby="bundle-dialog-title" @cancel.stop.prevent="!busy && close()" @keydown.esc.stop>
       <div v-if="page" class="sheet">
@@ -234,7 +275,15 @@ function save() {
 </template>
 
 <style scoped>
-.bundles { container-type:inline-size; margin-top:16px; min-width:0; overflow-wrap:anywhere; color:var(--ink); font-size:13px; line-height:1.55; }
+.bundles { position:relative; container-type:inline-size; margin-top:16px; min-width:0; overflow-wrap:anywhere; color:var(--ink); font-size:13px; line-height:1.55; border-radius:14px; transition:box-shadow .16s ease; }
+.bundles.is-dragging { box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 68%,transparent),0 0 32px color-mix(in srgb,var(--accent) 18%,transparent); }
+.bundle-drop-overlay { position:absolute; z-index:20; inset:0; display:grid; place-items:center; align-content:center; gap:8px; padding:24px; text-align:center; pointer-events:none; border:1.5px dashed color-mix(in srgb,var(--accent) 75%,transparent); border-radius:14px; background:radial-gradient(120% 120% at 50% 0,color-mix(in srgb,var(--accent) 20%,transparent),transparent 62%),color-mix(in srgb,var(--panel) 92%,transparent); color:var(--ink); backdrop-filter:blur(5px); box-shadow:inset 0 0 36px color-mix(in srgb,var(--accent) 10%,transparent); animation:bundle-drop-in .16s ease-out; }
+.bundle-drop-icon { display:grid; place-items:center; width:52px; height:52px; border-radius:15px; color:var(--on-primary,#fff); background:linear-gradient(145deg,var(--accent),color-mix(in srgb,var(--accent) 68%,#6f8cff)); box-shadow:0 10px 26px color-mix(in srgb,var(--accent) 32%,transparent),inset 0 1px 0 rgba(255,255,255,.25); }
+.bundle-drop-icon svg { width:29px; height:29px; stroke-width:1.55; }
+.bundle-drop-overlay strong { font-size:16px; font-weight:700; letter-spacing:.02em; }
+.bundle-drop-overlay p { margin:0; color:var(--muted); font-size:12px; }
+.bundles.is-dropping { opacity:.82; }
+@keyframes bundle-drop-in { from { opacity:0; transform:scale(.985); } to { opacity:1; transform:scale(1); } }
 .bundles * { box-sizing:border-box; min-width:0; }
 .bundles h3,.bundles p { margin:0; }
 .bundles h3 { font-size:15px; }

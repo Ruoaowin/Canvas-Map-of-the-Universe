@@ -718,6 +718,21 @@ function registerIpc() {
     const requestId=randomBytes(16).toString('hex')
     try {
       const plugins=workbenchService.plugins
+      if(method==='bundles.dropInspect'){
+        const name=String(params?.name||'').slice(0,260)
+        if(!/\.(wlplugin|zip)$/i.test(name))throw Object.assign(new Error(),{code:'UNSUPPORTED_FILE'})
+        const raw=params?.bytes
+        let bytes
+        if(raw instanceof ArrayBuffer)bytes=Buffer.from(new Uint8Array(raw))
+        else if(ArrayBuffer.isView(raw))bytes=Buffer.from(new Uint8Array(raw.buffer,raw.byteOffset,raw.byteLength))
+        else throw Object.assign(new Error(),{code:'PACKAGE_INVALID'})
+        if(bytes.length<22||bytes.length>128*1024*1024)throw Object.assign(new Error(),{code:'LIMIT_EXCEEDED'})
+        pickedBundle=null
+        const info=await plugins.manage('bundles.inspect',{buffer:bytes})
+        const packageRef=randomBytes(24).toString('hex')
+        if(info.compatible&&info.signatureValid)pickedBundle={buffer:bytes,packageRef,info,expires:Date.now()+300000}
+        return {requestId,data:{...info,cancelled:false,packageRef,fileName:name,dropped:true}}
+      }
       if(method==='bundles.pick'){
         pickedBundle=null
         const {canceled,filePaths}=await dialog.showOpenDialog(window,{title:'选择智能体捆绑包',properties:['openFile'],filters:[{name:'工作台插件',extensions:['wlplugin']}]})
