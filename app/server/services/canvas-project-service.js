@@ -133,6 +133,9 @@ export function collectCanvasProjectAssetIds(document = {}) {
   };
   for (const node of document.nodes || []) {
     addAsset(node);
+    if (node?.kind === 'plugin' && Array.isArray(node.plugin?.assetRefs)) {
+      for (const ref of node.plugin.assetRefs) if (typeof ref === 'string' && ref) ids.add(ref);
+    }
     addAsset(node?._aiEdit?.previous);
     for (const historyItem of Array.isArray(node?._aiEdit?.history) ? node._aiEdit.history : []) addAsset(historyItem);
   }
@@ -197,7 +200,11 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
   }
 
   function readLocalJson(userId, name, fallback) {
-    try { return JSON.parse(fs.readFileSync(localPath(userId, name), "utf8")); } catch { return plainClone(fallback); }
+    try { return JSON.parse(fs.readFileSync(localPath(userId, name), "utf8")); } catch (error) {
+      // An unreadable index must not be mistaken for a deleted project during recovery.
+      if (error.code !== 'ENOENT') throw error;
+      return plainClone(fallback);
+    }
   }
 
   function writeLocalJson(userId, name, value) {
@@ -205,7 +212,7 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
     const target = localPath(userId, name);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const temp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, payload);
+    fs.writeFileSync(temp, payload, { flush: true });
     fs.renameSync(temp, target);
   }
 
@@ -226,7 +233,19 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
   }
 
   async function readIndex(userId) {
-    const value = await readJson(userId, "index.json", { schemaVersion: 1, projects: [] });
+    const value = readLocalJson(userId, "index.json", { schemaVersion: 1, projects: [] });
+    // The project file is authoritative if we crashed between the two renames.
+    const pending = readLocalJson(userId, 'pending-index.json', null);
+    if (pending) {
+      const position = value.projects.findIndex(item => item.id === pending.id);
+      const stored = readLocalJson(userId, `projects/${pending.id}.json`, null);
+      if (position < 0 || !stored) throw new Error('项目索引恢复失败');
+      if (stored.revision === pending.revision && value.projects[position].revision < pending.revision) {
+        value.projects[position] = pending;
+        writeLocalJson(userId, 'index.json', value);
+      }
+      fs.unlinkSync(localPath(userId, 'pending-index.json'));
+    }
     return {
       schemaVersion: 1,
       projects: Array.isArray(value?.projects) ? value.projects : [],
@@ -246,7 +265,7 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
       name: String(name || DEFAULT_PROJECT_NAME).trim().slice(0, 60) || DEFAULT_PROJECT_NAME,
       status,
       revision,
-      coverAssetId: assetIds[0] || "",
+      coverAssetId: assetIds.find(id => !id.startsWith('pa_')) || "",
       nodeCount: normalized.nodes.length,
       assetCount: assetIds.length,
       assetIds,
@@ -260,42 +279,64 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
     };
   }
 
-  async function persistRecord(userId, record, index) {
-    await writeJson(userId, `projects/${record.id}.json`, {
+  async function persistRecord(userId, record, index, ledger) {
+    const metadata = { ...record };
+    delete metadata.document;
+    const position = index.projects.findIndex((item) => item.id === record.id);
+    const file = `projects/${record.id}.json`;
+    // Private host data is never taken from a renderer document or copied to another project.
+    if (position >= 0) ledger ??= readLocalJson(userId, file, null)?.ledger;
+    if (ledger && position >= 0) writeLocalJson(userId, 'pending-index.json', metadata);
+    writeLocalJson(userId, file, {
       schemaVersion: 1,
+      ledger,
       projectId: record.id,
       revision: record.revision,
       updatedAt: record.updatedAt,
       document: record.document,
     });
-    const metadata = { ...record };
-    delete metadata.document;
-    const position = index.projects.findIndex((item) => item.id === record.id);
     if (position >= 0) index.projects[position] = metadata;
     else index.projects.unshift(metadata);
-    await writeIndex(userId, index);
+    writeLocalJson(userId, 'index.json', index);
+    if (ledger) removeLocalJson(userId, 'pending-index.json');
     return record;
   }
 
   function checkDesktopAssets(userId, document) {
     if (!Object.hasOwn(document || {}, "desktopConversations") || typeof ownsAsset !== "function") return;
     const normalized = normalizeCanvasProjectDocument(document);
-    if (collectCanvasProjectAssetIds(normalized).some((id) => !ownsAsset(userId, id))) {
+    if (collectCanvasProjectAssetIds(normalized).some((id) => !id.startsWith('pa_') && !ownsAsset(userId, id))) {
       const error = new Error("同步素材缺失或不属于当前账号，请先补传项目使用的素材");
       error.code = "PROJECT_SYNC_ASSET_UNAVAILABLE";
       throw error;
     }
   }
 
-  async function preserveDesktopConversations(userId, projectId, incoming) {
-    if (Object.hasOwn(incoming || {}, "desktopConversations")) return incoming;
+  async function preserveHostState(userId, projectId, incoming) {
     const stored = await readJson(userId, `projects/${projectId}.json`, null);
     if (!stored?.document) throw new Error("项目正文缺失，已停止覆盖");
-    if (!Object.hasOwn(stored.document, "desktopConversations")) return incoming;
+    const plugins = (stored.document.nodes || []).filter(node => node.kind === 'plugin');
+    if (plugins.length) {
+      // Legacy canvas saves own geometry, not the registered business snapshot.
+      const nodes = [...(incoming?.nodes || incoming?.cards || [])];
+      for (const old of plugins) {
+        const i = nodes.findIndex(n => String(n?.id) === String(old.id));
+        if (i < 0) nodes.push(old);
+        else nodes[i] = { ...old, ...nodes[i], kind: 'plugin', plugin: old.plugin };
+      }
+      const previous = new Map((stored.document.links || []).map(link => [link.id, link]));
+      const links = (incoming?.links ?? stored.document.links ?? []).map(link => {
+        const old = previous.get(link?.id || `lnk_${link?.from}_${link?.to}`);
+        if (!old || old.from !== link.from || old.to !== link.to) return link;
+        return { ...link, fromPort: link.fromPort ?? old.fromPort, toPort: link.toPort ?? old.toPort };
+      });
+      incoming = { ...incoming, nodes, links };
+    }
+    if (Object.hasOwn(incoming || {}, 'desktopConversations') || !Object.hasOwn(stored.document, "desktopConversations")) return incoming;
     return { ...(incoming || {}), desktopConversations: stored.document.desktopConversations };
   }
 
-  async function createUnlocked(userId, input = {}, index = null) {
+  async function createUnlocked(userId, input = {}, index = null, copiedLedger) {
     const targetIndex = index || await readIndex(userId);
     checkDesktopAssets(userId, input.document);
     const recoveryKey = String(input.recoveryKey || "").trim();
@@ -314,7 +355,7 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
           revision: Number(existing.revision || 1) + 1,
           recoveryKey,
           recoveryOf: input.recoveryOf || existing.recoveryOf,
-          document: await preserveDesktopConversations(userId, existing.id, input.document),
+          document: await preserveHostState(userId, existing.id, input.document),
         });
         await persistRecord(userId, refreshed, targetIndex);
         return refreshed;
@@ -323,7 +364,9 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
     const record = buildRecord({ name: input.name, document: input.document });
     record.recoveryKey = recoveryKey.slice(0, 180);
     record.recoveryOf = String(input.recoveryOf || "").trim().slice(0, 120);
-    await persistRecord(userId, record, targetIndex);
+    // Only explicit duplication grants a second project access to immutable objects.
+    for (const receipt of copiedLedger?.receipts || []) receipt.projectId = record.id;
+    await persistRecord(userId, record, targetIndex, copiedLedger);
     return record;
   }
 
@@ -352,6 +395,28 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
     return { ...projectSummary(metadata), document: normalizeCanvasProjectDocument(stored.document) };
   }
 
+  // Internal only. Unlike get/save this never accepts serialized ledger state from clients.
+  async function pluginProject(userId, projectId, revision, mutate) {
+    return withLock(userId, async () => {
+      const index = await readIndex(userId);
+      const metadata = index.projects.find(item => item.id === projectId);
+      if (!metadata) return null;
+      const stored = readLocalJson(userId, `projects/${projectId}.json`, null);
+      if (!stored?.document) throw new Error('项目正文缺失，已停止覆盖');
+      const ledger = stored.ledger ?? { receipts: [], bindings: [] };
+      const document = normalizeCanvasProjectDocument(stored.document);
+      if (!mutate) return { document, ledger, revision: metadata.revision };
+      if (metadata.revision !== revision || stored.revision !== revision || metadata.status === 'archived') {
+        throw Object.assign(new Error('项目已变更'), { code: 'REVISION_CONFLICT' });
+      }
+      const result = await mutate(document, ledger);
+      checkDesktopAssets(userId, document);
+      const record = buildRecord({ ...metadata, document, revision: revision + 1 });
+      await persistRecord(userId, record, index, ledger);
+      return result;
+    });
+  }
+
   async function save(userId, projectId, { name, revision, updatedAt, document } = {}) {
     return withLock(userId, async () => {
       const index = await readIndex(userId);
@@ -374,7 +439,7 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
         status: metadata.status,
         createdAt: metadata.createdAt,
         revision: expected + 1,
-        document: await preserveDesktopConversations(userId, projectId, document),
+        document: await preserveHostState(userId, projectId, document),
       });
       await persistRecord(userId, record, index);
       const referenced = new Set(index.projects.flatMap((item) => item.assetIds || []));
@@ -401,10 +466,11 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
     return withLock(userId, async () => {
       const source = await get(userId, projectId);
       if (!source) return null;
+      const stored = readLocalJson(userId, `projects/${projectId}.json`, null);
       const record = await createUnlocked(userId, {
         name: String(name || `${source.name} 副本`).slice(0, 60),
         document: source.document,
-      });
+      }, null, stored?.ledger);
       return projectSummary(record);
     });
   }
@@ -477,7 +543,7 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
   }
 
   return {
-    list, create, get, save, rename, duplicate, archive, remove, removeMany,
+    list, create, get, save, rename, duplicate, archive, remove, removeMany, pluginProject,
     getStorageStatus: storageStatus,
   };
 }

@@ -2,7 +2,7 @@
   "name": "walangx-studio",
   "productName": "Walangx Studio",
   "author": "Walangx Studio",
-  "version": "2.1.223",
+  "version": "2.1.227",
   "private": true,
   "type": "module",
   "main": "main.mjs",
@@ -11,6 +11,9 @@
     "version:bump": "node scripts/bump-version.mjs",
     "start": "electron .",
     "test:shell": "node --test scripts/shell.test.mjs scripts/version-policy.test.mjs",
+    "test:plugins": "node --test service/plugins/*.test.mjs plugin-sdk/*.test.mjs service/plugin-task-guard.test.mjs",
+    "plugin:pack": "node scripts/plugin-pack.mjs",
+    "plugin:lab": "node scripts/plugin-lab.mjs",
     "test:desktop": "node --test scripts/shell.test.mjs scripts/live-release.test.mjs scripts/installer-update.test.mjs scripts/updater-route.integration.test.mjs scripts/updater-revision.test.mjs scripts/update-feed.test.mjs scripts/release-guard.test.mjs scripts/context-budget.test.mjs service/service.test.mjs service/reference-images.test.mjs service/call-scripts.test.mjs service/asset-catalog.test.mjs service/asset-analysis.test.mjs service/local-path-materials.test.mjs service/turn-asset-resolver.test.mjs service/batch-image.test.mjs service/compat-video-adapters.test.mjs service/vendor-video-adapters.test.mjs service/delivery-receipt.test.mjs ../shared/canvas-model-change.test.mjs",
     "test:agent:real": "node scripts/agent-real-e2e.mjs",
     "dev:usage": "node scripts/usage-fixture.mjs",
@@ -25,6 +28,7 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
+    "ajv": "8.20.0",
     "express": "5.2.1",
     "quickjs-emscripten": "0.32.0",
     "sax": "1.6.1",
@@ -45,6 +49,8 @@
     },
     "files": [
       "main.mjs",
+      "plugin-trust.json",
+      "plugin-policies.json",
       "preload.cjs",
       "host.mjs",
       "usage.mjs",
@@ -59,6 +65,10 @@
       "runtime/**/*"
     ],
     "asarUnpack": [
+      "runtime/worker.cjs",
+      "node_modules/quickjs-emscripten/**",
+      "node_modules/quickjs-emscripten-core/**",
+      "node_modules/@jitl/**",
       "node_modules/sharp/**",
       "node_modules/@img/**",
       "node_modules/@jitl/**/dist/*.wasm"

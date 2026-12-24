@@ -1,0 +1,23 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"urn:walangx:plugin:manifest:1.0.0",
+  "type":"object","additionalProperties":false,
+  "required":["manifestVersion","bundleId","publisherId","name","version","hostApi","stateVersion","fallback","permissions","optionalPermissions","dependencies","contributes","runtime","migrations"],
+  "$defs":{
+    "reverse":{"type":"string","maxLength":128,"pattern":"^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"},
+    "id":{"type":"string","maxLength":64,"pattern":"^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*$"},
+    "path":{"type":"string","maxLength":200,"pattern":"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$"},
+    "refs":{"type":"array","maxItems":256,"uniqueItems":true,"items":{"type":"object","additionalProperties":false,"required":["id","path"],"properties":{"id":{"$ref":"#/$defs/id"},"path":{"$ref":"#/$defs/path"}}}},
+    "grants":{"type":"array","uniqueItems":true,"items":{"enum":["assets.readSelected","canvas.ownNode","jobs.local","artifacts.createInProject","connector.photoshop","model.restoreWithConfirmation"]}}
+  },
+  "properties":{
+    "manifestVersion":{"const":1},"bundleId":{"$ref":"#/$defs/reverse"},"publisherId":{"$ref":"#/$defs/reverse"},
+    "name":{"type":"string","minLength":1,"maxLength":80},"version":{"type":"string","pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "hostApi":{"const":"^1.0.0"},"stateVersion":{"type":"integer","minimum":1},"fallback":{"const":"readonly-preview"},
+    "permissions":{"$ref":"#/$defs/grants"},"optionalPermissions":{"$ref":"#/$defs/grants"},
+    "dependencies":{"type":"array","uniqueItems":true,"items":{"type":"object","additionalProperties":false,"required":["id","range","optional"],"properties":{"id":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_.-]*$"},"range":{"type":"string","pattern":"^\\^[0-9]+\\.[0-9]+\\.[0-9]+$"},"optional":{"type":"boolean"}}}},
+    "contributes":{"type":"object","additionalProperties":false,"required":["agents","tools","prompts","nodes","resources","config"],"properties":{"agents":{"$ref":"#/$defs/refs"},"tools":{"$ref":"#/$defs/refs"},"nodes":{"$ref":"#/$defs/refs"},"resources":{"$ref":"#/$defs/refs"},"prompts":{"$ref":"#/$defs/refs"},"config":{"$ref":"#/$defs/path"}}},
+    "runtime":{"type":"object","additionalProperties":false,"required":["kind","memoryMiB","timeoutMs"],"properties":{"kind":{"const":"quickjs-worker-v1"},"memoryMiB":{"type":"integer","minimum":16,"maximum":128},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}}},
+    "migrations":{"type":"array","maxItems":0}
+  }
+}

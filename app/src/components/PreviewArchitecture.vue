@@ -455,6 +455,9 @@
               @remove-frame="removeCanvasFrame"
               @remove-frame-tree="(frameId) => removeCanvasFrame(frameId, true)"
             />
+            <PluginNodeEditor v-if="pluginCard" :key="`${activeProjectId}:${pluginCard.id}`"
+              :node="pluginCard" :descriptor="pluginDescriptor(pluginCard)" :project-id="activeProjectId"
+              :revision="activeProjectRevision" :write="pluginWrite" @close="pluginCardId = null" />
             <CanvasNodeMenu
               v-if="canvasNodeMenu"
               :menu="canvasNodeMenu"
@@ -610,6 +613,8 @@
                 >{{ canvasResultLabel(c) }}{{ imageResolutionLabel(c._pixelW, c._pixelH) }}</span>
                 <span v-if="resultStackCount(c) > 1" class="canvas-result-stack-badge" :title="`${resultStackCount(c)} 层同源结果叠放；取消选中后仅显示最上层，可在控制条拆分`">{{ resultStackCount(c) }} 层</span>
                 <DirectorCard v-if="c.kind === 'directorStage'" :card="c" @open="openDirector(c)" />
+                <PluginNodeShell v-else-if="c.kind === 'plugin'" :node="c" :project-id="activeProjectId"
+                  :available="!!pluginDescriptor(c)" @open="pluginCardId = c.id" />
                 <template v-else-if="isImportTextCard(c)">
                   <div class="canvas-import-text" :style="canvasImportTextStyle(c)">{{ c._importPayload?.text || '' }}</div>
                 </template>
@@ -1208,6 +1213,10 @@
                    <CanvasNodeAction icon="director" label="进入导演台" tone="primary" @click.stop="openDirector(activeCard)" />
                    <CanvasNodeAction icon="trash" label="删除导演台" tone="danger" @click.stop="removeCard(activeCard.id)" />
                  </template>
+                 <template v-else-if="activeCard.kind === 'plugin'">
+                   <CanvasNodeAction icon="layers" label="打开插件节点" tone="primary" @click.stop="pluginCardId = activeCard.id" />
+                   <CanvasNodeAction icon="trash" label="删除插件节点" tone="danger" @click.stop="removeCard(activeCard.id)" />
+                 </template>
                  <template v-else-if="isPromptCard(activeCard)">
                    <template v-if="!mediaDescriptionTaskRunning(activeCard) && !mediaDescriptionTaskFailed(activeCard)">
                      <CanvasNodeAction icon="image" label="图片模式" :aria-pressed="!isVideoPromptCard(activeCard)" @click.stop="setPromptCardOutputKind(activeCard, 'image')" />
@@ -1255,6 +1264,9 @@
                    <CanvasNodeAction icon="trash" label="删除视频节点" tone="danger" @click.stop="removeCard(activeCard.id)" />
                  </template>
                  <template v-else-if="isImageNode(activeCard)">
+                   <CanvasNodeAction v-for="entry in pluginEntries" :key="entry.type" icon="layers" :label="entry.title"
+                     :detail="entry.description" :disabled="!activeCard.url || activeCard.loading || pluginCreating"
+                     @click.stop="createPluginCard(entry.definition, activeCard)" />
                    <CanvasNodeAction v-if="isDesktopStudio" icon="info" label="信息" tone="primary" aria-haspopup="dialog" :disabled="!activeCard.url || activeCard.loading" @click.stop="openCanvasImageInfo(activeCard)" />
                     <CanvasNodeAction v-else icon="play" label="从此生成" tone="primary" @click.stop="generateFromCard(activeCard)" />
                    <CanvasNodeAction
@@ -2963,6 +2975,9 @@
 </template>
 
 <script setup>
+import PluginNodeShell from './PluginNodeShell.vue'
+import PluginNodeEditor from './PluginNodeEditor.vue'
+import { pluginCall } from '../utils/pluginSdk.js'
 import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, nextTick, watch, defineComponent, defineAsyncComponent, h, useId } from 'vue'
 import { normalizeReasoningLevels, reasoningLevelLabel } from '../../shared/reasoning-levels.js'
 import { feedback, soundSettings, setSound, beginPortal, revealPortal, stopPortal } from '../utils/feedbackSound.js'
@@ -4588,7 +4603,33 @@ const contextNodeExpanded = ref(false)
 const canvasNodeImageInput = ref(null)
 const canvasWorkflowFileInput = ref(null)
 const canvasNodeInputAccept = ref('image/*,video/mp4,video/webm,video/ogg')
-const canvasNodeMenuEntries = computed(() => canvasNodeRegistry.list().map((node) => ({ ...node, iconClass: canvasNodeMenuIconClass(node) })))
+const pluginEntries = shallowRef([])
+const pluginCreating = ref(false)
+const pluginCardId = ref(null)
+const pluginCard = computed(() => pluginCardId.value && findCardById(pluginCardId.value))
+let pluginRequest = 0
+async function refreshPluginEntries() {
+  const request = ++pluginRequest
+  try {
+    const { items } = await pluginCall('nodes.list')
+    if (request !== pluginRequest) return
+    pluginEntries.value = items.filter(d => d.available !== false).map(definition => ({
+      type: `plugin:${JSON.stringify([definition.bundleId, definition.type])}`, title: definition.title,
+      description: definition.bundleId, icon: 'layers', iconClass: 'info', definition,
+    }))
+  } catch { if (request === pluginRequest) pluginEntries.value = [] }
+}
+function pluginDescriptor(card) {
+  return pluginEntries.value.find(({ definition }) =>
+    ['bundleId', 'publisherId', 'type', 'stateVersion'].every(key => definition[key] === card.plugin?.[key]))?.definition
+}
+onMounted(() => {
+  if (!isDesktopStudio) return
+  refreshPluginEntries()
+  window.addEventListener('walangx:plugins-changed', refreshPluginEntries)
+})
+onUnmounted(() => window.removeEventListener('walangx:plugins-changed', refreshPluginEntries))
+const canvasNodeMenuEntries = computed(() => canvasNodeRegistry.list().map((node) => ({ ...node, iconClass: canvasNodeMenuIconClass(node) })).concat(pluginEntries.value))
 function canvasNodeMenuIconClass(node) {
   if (node?.type === 'seedream-operation') return 'seedream'
   if (node?.type === 'frame') return 'frame'
@@ -5212,6 +5253,7 @@ function isVideoCard(c) {
   return mediaCardType(c) === 'video' || isVideoMediaItem(c)
 }
 function isImageNode(c) {
+  if (c?.kind === 'plugin') return false
   if (!c || c.kind === 'directorStage' || isPromptCard(c) || isSeedreamOperationCard(c) || isInfoCard(c) || isVideoReportCard(c) || isVideoCard(c) || isImportTextCard(c) || isImportShapeCard(c) || isCanvasImportToolCard(c)) return false
   if (isMediaCard(c)) return mediaCardType(c) === 'image'
   return true
@@ -7603,6 +7645,7 @@ function closeDirector() {
   nextTick(() => document.querySelector(`[data-card-id="${CSS.escape(String(id))}"] .director-open`)?.focus({ preventScroll: true }))
 }
 function handleCanvasCardDoubleClick(card) {
+  if (card?.kind === 'plugin') { pluginCardId.value = card.id; return }
   if (!card) return
   if (card.kind === 'directorStage') return openDirector(card)
   if (isPromptCard(card)) {
@@ -8345,6 +8388,7 @@ function normalizeStoredCanvasCards(list) {
       !isStalePersistedChatRef(card)
     ))
   return storedCards.map((card) => {
+      if (card.kind === 'plugin') return card
       const resumeVideoTask = isRecoverableVideoGenerationCard(card)
       const loaded = normalizeCanvasNodeMetadata({ ...card, loading: resumeVideoTask, error: card.error || '' })
       if (loaded.workflowKind === 'image_output' && !loaded.url && loaded._taskId && !loaded.error) {
@@ -8468,6 +8512,7 @@ let linkDragCleanup = null
 // Only the legacy preview cache is coalesced. Project writes, emergency
 // drafts and pending uploads retain independent durability guarantees.
 let previewCacheTimer = null
+let pluginAppliedSnapshot = null
 function flushPreviewCache() {
   if (previewCacheTimer === null) return
   clearTimeout(previewCacheTimer)
@@ -8478,6 +8523,7 @@ watch(cards, () => {
   if (previewCacheTimer === null) previewCacheTimer = setTimeout(flushPreviewCache, 140)
   if (projectHydrating || !activeProjectId.value || !projectUserId()) flushPreviewCache()
   scheduleCanvasPendingMediaSync()
+  if (pluginAppliedSnapshot && pluginAppliedSnapshot === JSON.stringify(cards.value)) return
   scheduleCanvasProjectSave()
 }, { deep: true })
 
@@ -8546,6 +8592,7 @@ let projectSavePromise = null
 let projectEpoch = 0
 let projectEditSequence = 0
 function invalidateProjectWrites() {
+  pluginCardId.value = null
   if (canvasPointer) cancelCanvasSinglePointerGesture()
   flushPreviewCache()
   projectEpoch++
@@ -8958,6 +9005,58 @@ function persistEmergencyProjectDraft() {
 
 function newCanvasWriteId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+// Serialize host commits with ordinary PUTs. Only merge business state; geometry
+// and other changes made while the RPC was running still belong to the canvas.
+async function pluginWrite(operation, nodeId) {
+  const epoch = projectEpoch, projectId = activeProjectId.value
+  const current = () => projectId && epoch === projectEpoch && projectId === activeProjectId.value && !projectHydrating
+  await nextTick()
+  if (!current() || !await flushCanvasProjectSave() || !current() || projectSavePromise || projectDirty.value) {
+    throw new Error(projectError.value || '项目尚未就绪，请稍后重试')
+  }
+  let release
+  const lock = projectSavePromise = new Promise(resolve => { release = resolve })
+  try {
+    const result = await operation({ projectId, revision: activeProjectRevision.value })
+    if (!current()) throw new Error('项目已切换')
+    const { node, revision } = result
+    if (!node || revision <= activeProjectRevision.value) return result
+    if (node.kind !== 'plugin' || !Number.isSafeInteger(revision) || (nodeId && node.id !== nodeId)) throw new Error('节点回执不匹配')
+    const existing = findCardById(node.id)
+    if (existing && existing.kind === 'plugin') existing.plugin = node.plugin
+    else if (!nodeId) cards.value.push(node)
+    pluginAppliedSnapshot = JSON.stringify(cards.value)
+    activeProjectRevision.value = revision
+    updateProjectSummary({ id: projectId, revision })
+    await nextTick()
+    bumpLinkGeom()
+    return result
+  } finally {
+    pluginAppliedSnapshot = null
+    if (projectSavePromise === lock) projectSavePromise = null
+    release(current())
+  }
+}
+
+async function createPluginCard(definition, source, menu) {
+  if (pluginCreating.value) return
+  pluginCreating.value = true
+  try {
+    const { bundleId, bundleVersion, type, initialState, ports } = definition
+    const { node } = await pluginWrite(async project => {
+      const context = { ...project, bundleId, bundleVersion }
+      const assetId = source?.assetId || extractStoredImageId(source)
+      if (!assetId && ports.some(p => p.direction === 'in' && p.dataType === 'image')) throw new Error('请选中已保存的图片，从图片工具栏添加插件')
+      const selection = assetId && await pluginCall('assets.bindSelection', { assetIds: [assetId] }, context)
+      const { x, y } = findOpenCanvasNodeCenter(menu?.worldX ?? source.cx + source.cw + 208, menu?.worldY ?? source.cy + 140, 360, 280)
+      return pluginCall('nodes.create', { type, state: initialState, selectionRef: selection?.selectionRef,
+        geometry: { cx: x - 180, cy: y - 140, cw: 360, ch: 280 } }, context)
+    })
+    pluginCardId.value = node.id
+  } catch (error) { window.$toast?.(error.message, 'error') }
+  finally { pluginCreating.value = false }
 }
 
 async function flushCanvasProjectSave() {
@@ -19907,7 +20006,7 @@ function compactCanvasCards(list = cards.value, { persist = true } = {}) {
   const out = []
   for (const c of list || []) {
     if (!c) continue
-    if (c.kind === 'directorStage' || isImportTextCard(c) || isImportShapeCard(c)) {
+    if (c.kind === 'plugin' || c.kind === 'directorStage' || isImportTextCard(c) || isImportShapeCard(c)) {
       out.push(c)
       continue
     }
@@ -25276,6 +25375,11 @@ function onCanvasViewportScroll() {
 function chooseCanvasNode(kind) {
   const menu = canvasNodeMenu.value
   if (!menu) return
+  const entry = pluginEntries.value.find(item => item.type === kind)
+  if (entry) {
+    canvasNodeMenu.value = null
+    return createPluginCard(entry.definition, isImageNode(activeCard.value) ? activeCard.value : null, menu)
+  }
   const legacyVideoPrompt = kind === 'video-prompt'
   if (kind === 'blank-image' || kind === 'blank-video') kind = 'media'
   if (legacyVideoPrompt) kind = 'prompt'

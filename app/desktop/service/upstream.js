@@ -165,8 +165,9 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     let response;
     const send = async (selection, url, options) => {
       response = undefined;
-      const headers = task.batchProposalId ? new Headers(options.headers) : options.headers;
-      if (task.batchProposalId) headers.set('Idempotency-Key', taskRequestId(task));
+      const keyed = task.batchProposalId || task.pluginMedia;
+      const headers = keyed ? new Headers(options.headers) : options.headers;
+      if (keyed) headers.set('Idempotency-Key', taskRequestId(task));
       task.onSubmission?.({ state:'sent' });
       response = await guardedSend(selection, url, { ...options, headers, deadline });
       task.onSubmission?.({ state:response.ok ? 'http_ok' : 'http_error', httpStatus:response.status });
@@ -288,6 +289,17 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
 
   async function generateMedia(task, signal, send, timeout) {
     const { selection, parameters, kind, feature } = task;
+    // Only the original bytes checked at queue admission may cross this boundary.
+    // Skip reference preferences, hosting, user scripts and prompt fallbacks.
+    if (task.pluginMedia) {
+      if (kind !== 'image' || feature !== 'image-to-image' || selection.source !== 'custom' || selection.callScript ||
+          selection.model?.adapter !== 'openai-images' || imageBackgroundMode('openai-images', selection.model.model) !== 'images' ||
+          task.pluginMedia.modelId !== `desktop:${selection.modelId}` || !task.pluginOriginal || parameters.acceptSvg ||
+          parameters.background !== 'transparent' || parameters.output_format !== 'png' || parameters.count !== 1) {
+        throw desktopError('当前路由不支持原生透明 PNG 图生图', 'DESKTOP_PLUGIN_MEDIA_ROUTE', 409);
+      }
+      return generateBuiltin(task, signal, [task.pluginOriginal], send);
+    }
     let prompt = task.prompt;
     const extraVideo = kind === 'video' && isExtraVideoAdapter(selection.model.adapter);
     const refs = kind === 'video' ? videoReferences(task) : null;
@@ -404,7 +416,7 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
         body = new FormData();
         for (const [name, value] of Object.entries(fields)) body.set(name, String(value));
         for (const [index, value] of imageUrls.entries()) {
-          const { bytes, mime } = dataMedia(value);
+          const { bytes, mime } = task.pluginMedia ? value : dataMedia(value);
           const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[mime];
           if (!extension) throw desktopError('OpenAI Images 编辑模板支持 PNG、JPEG 和 WebP');
           body.append('image[]', new Blob([bytes], { type: mime }), `reference-${index}.${extension}`);

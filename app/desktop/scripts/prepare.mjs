@@ -93,6 +93,7 @@ await bundleService({
   banner: { js: "import { createRequire as requireFrom } from 'node:module'; const require = requireFrom(import.meta.url);" },
 })
 await writeFile(join(runtimeDir, 'release-config.json'), JSON.stringify(config, null, 2), 'utf8')
+await copyFile(join(root, 'service','plugins','worker.cjs'),join(runtimeDir,'worker.cjs'))
 if (isRelease && process.platform === 'win32') {
   const compiler = join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
   execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/codepage:65001', '/reference:System.Windows.Forms.dll',

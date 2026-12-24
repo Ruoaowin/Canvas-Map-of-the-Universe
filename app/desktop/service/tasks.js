@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { pluginRouteDigest } from './plugins/media-routes.mjs';
 import { dataMedia, mediaId } from './assets.js';
 import { formatFromBytes, readRemoteMediaResponse } from './media-proxy.js';
 import { validateSvg } from './svg-result.js';
@@ -158,13 +159,64 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     if (!prompt || prompt.length > 32000) throw desktopError('提示词需为 1 到 32000 字符');
     return prompt;
   }
-  async function create(kind, body = {}, { canvas = false } = {}) {
+  const pluginLocked = () => desktopError('请在原项目的插件生图确认卡上操作', 'DESKTOP_PLUGIN_MEDIA_REQUIRED', 409);
+  function guardPlugin(task, scopeKey) {
+    if (!task.pluginMedia || !scopeKey || scopeKey !== task.pluginMedia.scopeKey) throw pluginLocked();
+  }
+  function checkRoute(selection, media) {
+    if (selection.source !== 'custom' || selection.callScript || selection.model?.adapter !== 'openai-images' ||
+        `desktop:${selection.modelId}` !== media.modelId || !media.routeDigest || pluginRouteDigest(selection) !== media.routeDigest) {
+      throw desktopError('所选路由已变化或不支持原生透明 PNG 图生图，请重新核对', 'DESKTOP_PLUGIN_MEDIA_ROUTE', 409);
+    }
+  }
+  async function verifyPlugin(task, assertCurrent) {
+    const { pluginMedia: media, references, parameters } = task;
+    if (task.revision || task.feature !== 'image-to-image' || references.length !== 1 || parameters.count !== 1 ||
+        parameters.background !== 'transparent' || parameters.output_format !== 'png' || parameters.acceptSvg) throw pluginLocked();
+    checkRoute(task.selection, media);
+    const source = await upstream.readMedia(references[0], undefined, 'image');
+    if (!['image/jpeg','image/png','image/webp'].includes(source.mime) || formatFromBytes(source.bytes) !== source.mime ||
+        createHash('sha256').update(source.bytes).digest('hex') !== media.sourceSha256) {
+      throw desktopError('参考原件已变化或格式不支持', 'DESKTOP_PLUGIN_MEDIA_SOURCE', 409);
+    }
+    checkRoute(await models.select(task.feature, media.modelId), media);
+    if (await assertCurrent(task) === false) throw pluginLocked();
+    return source;
+  }
+  async function create(kind, body = {}, { canvas = false, pluginMedia } = {}) {
     if (!['image', 'edit', 'video'].includes(kind)) throw desktopError('未知任务类型');
+    if (Object.hasOwn(body, 'pluginMedia')) throw pluginLocked();
+    if (pluginMedia) {
+      const { scopeKey, modelId, sourceSha256, routeDigest } = pluginMedia;
+      const { references, feature } = classify(kind, body);
+      const assetId = references[0]?.assetId;
+      if (!canvas || kind !== 'image' || feature !== 'image-to-image' || references.length !== 1 || !assetId ||
+          mediaId(assetId) !== assetId || assetId.startsWith('temp-') || !/^[a-f0-9]{64}$/.test(sourceSha256) ||
+          !scopeKey || typeof scopeKey !== 'string' || !modelId || modelId !== body.modelId) throw pluginLocked();
+      pluginMedia = { scopeKey, modelId, sourceSha256, routeDigest };
+      body = { ...body, referenceImages:[{ assetId, expectedOriginalSha256:sourceSha256 }], imageIds:[], count:1, background:'transparent', acceptSvg:false };
+    }
     const keyed = String(body._taskId || body.idempotencyKey || '');
     if (keyed && !keyPattern.test(keyed)) throw desktopError('请求标识无效');
-    if (keyed && get(keyed)) { const existing = get(keyed); lockBatchMutation(existing); return existing; }
+    const checkExisting = existing => {
+      if (pluginMedia) {
+        guardPlugin(existing, pluginMedia.scopeKey);
+        if (Object.keys(pluginMedia).some(key => existing.pluginMedia[key] !== pluginMedia[key]) ||
+            existing.references[0]?.assetId !== body.referenceImages[0].assetId || existing.prompt !== promptText(body.prompt) ||
+            existing.parameters.ratio !== (body.ratio || body.aspectRatio || body.aspect_ratio || '1:1') ||
+            existing.parameters.resolution !== (body.resolution || '1K')) throw pluginLocked();
+      } else lockBatchMutation(existing);
+      return existing;
+    };
+    const existing = keyed && get(keyed);
+    if (existing) return checkExisting(existing);
     const task = await prepare(kind, body, keyed || randomUUID(), canvas);
-    return store.once('task', keyed, task.id, () => store.write('task', task.id, task)).value || requireTask(task.id);
+    if (pluginMedia) {
+      checkRoute(task.selection, pluginMedia);
+      task.pluginMedia = pluginMedia;
+      task.parameters.output_format = 'png';
+    }
+    return checkExisting(store.once('task', keyed, task.id, () => store.write('task', task.id, task)).value || requireTask(task.id));
   }
   async function prepare(kind, body, id, canvas, useAgentOriginals = false) {
     const operation = classify(kind, body);
@@ -203,6 +255,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   // the immutable asset-library records produced by its prerequisite tasks.
   function bindDependencyOutputs(id, dependencyOutputs) {
     const row = requireTask(id);
+    if (row.pluginMedia) throw pluginLocked();
     if (!['confirmation_required','failed','cancelled'].includes(row.status)) throw desktopError('任务已提交，不能更改依赖素材', 'DESKTOP_TASK_ALREADY_STARTED', 409);
     const references = [];
     for (const input of row.references || []) {
@@ -227,10 +280,12 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     assertCurrent();
   }
   function lockBatchMutation(task) {
+    if (task.pluginMedia) throw pluginLocked();
     if (task.batchProposalId) throw desktopError('请在当前批量任务总卡上操作', 'DESKTOP_BATCH_REQUIRED', 409);
   }
   function failBatchAdmission(id, batchProposalId, error) {
     const task = requireTask(id);
+    if (task.pluginMedia) throw pluginLocked();
     if (task.batchProposalId === batchProposalId && ['confirmation_required', 'processing'].includes(task.status)) {
       return update(task, { status: 'failed', error: errorFields(error) });
     }
@@ -238,6 +293,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   }
   async function retryBatchImage(id, batchProposalId, attempt, assertCurrent) {
     const task = requireTask(id);
+    if (task.pluginMedia) throw pluginLocked();
     guardBatch(task, batchProposalId, assertCurrent);
     if (task.status !== 'failed' || task.batchAttempt !== attempt) return task;
     if (task.submission?.outcome === 'unknown') {
@@ -391,6 +447,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       submission:{ ...(current.submission||{operationId:taskRequestId(current)}), state:result.status==='completed'?'completed':accepted?'accepted':result.status, outcome:result.status==='completed'?'completed':accepted?'accepted':'failed_after_accept', updatedAt:Date.now() } };
     if (result.status !== 'completed') return update(current, fields);
     const inputs = result.outputs || result.urls || [];
+    if (task.pluginMedia && inputs.length !== 1) throw desktopError('生图渠道必须只返回一张 PNG', 'DESKTOP_PLUGIN_MEDIA_COUNT', 502);
     if (!inputs.length) throw desktopError('上游未返回可保存的文件', 'DESKTOP_OUTPUT_EMPTY', 502);
     const layered = task.kind === 'image' && task.selection.source === 'custom' && task.selection.model?.adapter === 'gemini-image' &&
       geminiSvgLayering(task.selection.model.model, task.parameters.acceptSvg);
@@ -416,6 +473,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       if (task.kind === 'image') {
         // b64_json may label every file as PNG regardless of its actual encoding.
         const format = resultFormat(formatFromBytes(data.bytes));
+        if (task.pluginMedia && format?.id !== 'png') throw desktopError('渠道未返回原始 PNG，已停止接收', 'DESKTOP_PLUGIN_MEDIA_FORMAT', 415);
         if (!format) throw desktopError('渠道未返回可识别的图片格式。', 'DESKTOP_IMAGE_FORMAT', 415);
         if (format.id === 'svg') {
           let info;
@@ -490,6 +548,8 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   const errorFields = error => ({ code: error?.code || 'DESKTOP_GENERATION_FAILED', message: error?.status || error?.httpStatus ? error.message : '处理生成任务失败，请检查模型和参数' });
   function submissionOutcome(task,error) {
     const state=task.submission?.state, code=error?.code || '';
+    if (task.pluginMedia && ['DESKTOP_PLUGIN_MEDIA_FORMAT','DESKTOP_PLUGIN_MEDIA_COUNT'].includes(code)) return 'failed_after_accept';
+    if (task.pluginMedia && ['DESKTOP_IMAGE_TIMEOUT','DESKTOP_IMAGE_INTERRUPTED'].includes(code)) return 'unknown';
     // The HTTP response itself is authoritative for an explicit rejection.
     if (state==='http_error' && /^CUSTOM_API_UPSTREAM_\d+$/.test(code)) {
       const status=Number(code.slice('CUSTOM_API_UPSTREAM_'.length));
@@ -537,8 +597,17 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   }
   const busy = () => desktopError('执行任务过多，请稍后重试', 'DESKTOP_TASK_LIMIT', 429);
   const serviceStopping = () => desktopError('本地服务正在停止，尚未提交的任务已保留等待恢复', 'DESKTOP_SERVER_STOPPING', 503);
-  async function confirm(id, wait = false, { waitForImageSlot = false, batchProposalId, assertCurrent, gate } = {}) {
+  async function confirm(id, wait, options) {
+    return admit(id, wait, options);
+  }
+  async function confirmPlugin(id, scopeKey, assertCurrent) {
+    guardPlugin(requireTask(id), scopeKey);
+    if (typeof assertCurrent !== 'function') throw pluginLocked();
+    return admit(id, false, { waitForImageSlot:true }, assertCurrent);
+  }
+  async function admit(id, wait = false, { waitForImageSlot = false, batchProposalId, assertCurrent, gate } = {}, verifyCurrent) {
     const before = requireTask(id);
+    if (Boolean(before.pluginMedia) !== Boolean(verifyCurrent)) throw pluginLocked();
     guardBatch(before,batchProposalId,assertCurrent);
     if (before.status !== 'confirmation_required') return wait && submissions.has(id) ? submissions.get(id) : before;
     if (stopping) throw serviceStopping();
@@ -573,7 +642,7 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     // Plans may be much larger than the worker pool. Queue overflow waits for
     // a worker instead of rejecting the plan or asking the user to split it.
     const backlogLimit = waitForImageSlot ? Math.max(256, submissionLimit * 4) : Math.max(16, submissionLimit * 4);
-    if (!capacity()) {
+    if (verifyCurrent || !capacity()) {
       if (!waitForImageSlot) throw busy();
       const existing = imageAdmission.get(id);
       if (existing) return existing;
@@ -582,10 +651,20 @@ export function createTaskService({ store, assets, models, upstream, platform, r
         try {
           while (!stopping && requireTask(id).status === 'confirmation_required') {
             if (gate && !gate.isOpen()) { await gate.waitUntilOpen(); continue; }
-            if (capacity()) break;
+            if (capacity()) {
+              if (!verifyCurrent) break;
+              const source = await verifyPlugin(task, verifyCurrent);
+              if (stopping) throw serviceStopping();
+              const latest = requireTask(id);
+              if (latest.status !== 'confirmation_required') return latest;
+              if (latest.updatedAt !== task.updatedAt || latest.revision !== task.revision) throw pluginLocked();
+              // Another admission can win the slot while async checks run.
+              if (capacity()) return submit(task, recordAdmission, { pluginOriginal:source }, false);
+            }
             await Promise.race([...submissions.values(), ...(gate ? [gate.waitUntilClosed()] : []), new Promise(resolve=>setTimeout(resolve,250))]);
           }
           if(stopping)return null;
+          if (verifyCurrent) return requireTask(id);
           assertAttachmentAccount?.();
           return await confirm(id, wait, {batchProposalId,assertCurrent,gate});
         } finally { imageAdmission.delete(id); }
@@ -593,8 +672,13 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       imageAdmission.set(id, admission);
       return admission;
     }
+    return submit(task, recordAdmission, { assertAttachmentAccount, assertCurrent }, wait);
+  }
+  function submit(task, recordAdmission, runtime, wait) {
     const submitted = { status: 'submitting', counted: true, submission:{ operationId:taskRequestId(task), state:'pending', outcome:'pending', attempt:task.batchAttempt||1, updatedAt:Date.now() } };
-    if (task.kind === 'image') {
+    if (task.pluginMedia) {
+      submitted.imagePreferences = { timeoutSeconds:resultPreferences().timeoutSeconds, formats:['png'], transport:'auto' };
+    } else if (task.kind === 'image') {
       const { formats, timeoutSeconds, transport } = resultPreferences();
       submitted.imagePreferences = task.batchAttempt > 1 && task.imagePreferences ? task.imagePreferences : { timeoutSeconds, ...(task.canvasResult ? { formats, transport } : {}) };
       // Freeze the preference at confirmation. Mask coordinates require the original source pixels.
@@ -612,12 +696,23 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     const row = update(task, submitted);
     recordAdmission();
     if (!task.counted) queueUsage(row.id);
-    const promise = launch({ ...row, assertAttachmentAccount, assertCurrent });
+    const promise = launch({ ...row, ...runtime });
     return wait ? promise : row;
   }
   function cancel(id) {
     const task = requireTask(id);
     lockBatchMutation(task);
+    return cancelTask(task);
+  }
+  function cancelPlugin(id, scopeKey) {
+    const task = requireTask(id);
+    guardPlugin(task, scopeKey);
+    // Once handed to a provider, cancellation cannot prove it was not billed.
+    if (task.status !== 'confirmation_required') return task;
+    return cancelTask(task);
+  }
+  function cancelTask(task) {
+    const id = task.id;
     if (task.status === 'confirmation_required' || active.has(task.status)) {
       const result = update(task, { status: 'cancelled', modelSelection:null, error: { message: '本地任务已停止。已提交的上游任务由服务商处理。' } });
       controllers.get(id)?.abort();
@@ -629,13 +724,24 @@ export function createTaskService({ store, assets, models, upstream, platform, r
   // boundary. Already dispatched tasks remain owned by their real receipts.
   function cancelQueued(id, batchProposalId) {
     const task = requireTask(id);
+    if (task.pluginMedia) throw pluginLocked();
     if (task.batchProposalId !== batchProposalId) throw desktopError('任务不属于该计划', 'DESKTOP_BATCH_TARGET', 409);
     if (task.status !== 'confirmation_required' || submissions.has(id)) return task;
     return update(task, {status:'cancelled',modelSelection:null,error:{message:'已取消尚未提交的任务。'}});
   }
   async function status(id, { batchProposalId, assertCurrent } = {}) {
     const task = requireTask(id);
+    if (task.pluginMedia) throw pluginLocked();
     guardBatch(task, batchProposalId, assertCurrent);
+    return pollStatus(task, assertCurrent);
+  }
+  async function statusPlugin(id, scopeKey) {
+    const task = requireTask(id);
+    guardPlugin(task, scopeKey);
+    return pollStatus(task);
+  }
+  async function pollStatus(task, assertCurrent) {
+    const id = task.id;
     const row = assertCurrent ? { ...task, assertCurrent } : task;
     if (row.status !== 'processing' || !row.upstreamTaskId || stopping) return row;
     if (polls.has(id)) return polls.get(id);
@@ -661,5 +767,5 @@ export function createTaskService({ store, assets, models, upstream, platform, r
     await Promise.allSettled([...submissions.values(), ...imageAdmission.values(), ...polls.values()]);
   }
   const runtimeInfo = () => ({ ...taskRuntimeConfig(runtimePreferences()), active: submissions.size, queued: imageAdmission.size, cooldowns:Object.fromEntries([...resourceCooldowns].filter(([,until])=>until>Date.now())) });
-  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, status, get, cancel, cancelQueued, view, close, queueUsage, runtimeInfo, getCreativeTarget, adoptOutput };
+  return { create, draftBatch, prepareBatchImages, verifyBatchSources, bindDependencyOutputs, retryBatchImage, failBatchAdmission, edit, confirm, confirmPlugin, statusPlugin, cancelPlugin, status, get, cancel, cancelQueued, view, close, queueUsage, runtimeInfo, getCreativeTarget, adoptOutput };
 }

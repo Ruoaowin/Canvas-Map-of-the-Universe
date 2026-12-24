@@ -544,7 +544,7 @@ function visibleAnalysis(material,jobId) {
   return job;
 }
 
-export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection,awareness,material,trace,resolvePendingPlan}) {
+export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection,awareness,material,trace,resolvePendingPlan,invokePlugin}) {
   function queryAssets(args, text='') {
     if (material.resolver) return material.resolver.query({text,kind:args.kind,state:args.state,offset:args.offset,limit:args.limit});
     const page = material.catalog.query(material.collectionId, material.scope, {
@@ -721,6 +721,13 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       for(const c of calls) {
         check(c && tools.some(t=>t.name===c.name) && c.args && typeof c.args==='object' && !Array.isArray(c.args),'工具不在本次目录内或参数无效');
         check(!['assetId','url','modelId','autoRun','confirm','path','sessionId','taskId'].some(key=>Object.hasOwn(c.args,key)),'请仅使用本次提供的素材编号和工具参数');
+      }
+      if(calls.some(c=>c.name.startsWith('wp_'))){
+        check(calls.length===1 && invokePlugin && !organize,'请单独调用当前智能体的一个工具');
+        startWrite(calls[0]);
+        const pluginJob=await invokePlugin(calls[0]);
+        finishWrite();
+        return {pluginJob,tasks:[],needsHumanAction:true,content:'插件作业已受理。请在对应画布节点核对标注与确认请求；实际交付以回执为准。'};
       }
       const keepProse=()=>{if(!reply.native && proseText.trim())prose.push(proseText);};
       if (calls.some(c=>intermediateTools.has(c.name))) {

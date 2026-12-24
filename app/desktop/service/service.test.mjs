@@ -396,6 +396,9 @@ test('an explicit batch of six canvas images waits for native capacity without r
   try {
     service = await openService(dataDir, new Set());
     const req = service.request;
+    // The product default is now 20. This test intentionally fills four
+    // slots, so pin the fixture rather than relying on the old default.
+    await req('/api/desktop/settings/runtime', {maxConcurrentTasks:4}, 'PUT');
     await req('/api/desktop/connections/batch', {
       protocol: 'openai', baseUrl: `http://127.0.0.1:${provider.address().port}/v1`,
       models: [{ id: 'batch-model', model: 'test-images', adapter: 'openai-images', capabilities: ['text-to-image'] }],

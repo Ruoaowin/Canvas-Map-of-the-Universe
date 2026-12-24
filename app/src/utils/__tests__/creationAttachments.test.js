@@ -6,6 +6,9 @@ import {
   CREATION_IMAGE_MAX_BYTES,
   CREATION_VIDEO_MAX_BYTES,
   CREATION_VIDEO_MAX_SECONDS,
+  CREATION_ATTACHMENT_TOTAL_BYTES,
+  creationAttachmentTotalBytes,
+  creationTotalBudgetIssue,
   assetSelectionHint,
   assetToCreationAttachment,
   attachmentKey,
@@ -153,5 +156,16 @@ describe('资产库选择提示', () => {
     expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, publicVideoRequired: true, items: [videoAsset()] })).toMatch(/需要公开链接/)
     expect(assetSelectionHint({ ...base, items: [imageAsset({ mime: 'image/svg+xml', name: 'a.svg' })] })).toMatch(/PNG、JPG、WebP、GIF/)
     expect(assetSelectionHint({ ...base, items: [imageAsset({ size: CREATION_IMAGE_MAX_BYTES + 1 })] })).toMatch(/48 MB/)
+  })
+})
+describe('附件总体积预算', () => {
+  it('按60 MB汇总并明确拒绝超出的增量', () => {
+    expect(CREATION_ATTACHMENT_TOTAL_BYTES).toBe(60 * 1024 * 1024)
+    const first = { size: 20 * 1024 * 1024 }
+    const second = { size: 30 * 1024 * 1024 }
+    const third = { size: 11 * 1024 * 1024 }
+    expect(creationAttachmentTotalBytes([first, second])).toBe(50 * 1024 * 1024)
+    expect(creationTotalBudgetIssue([first, second], [third])).toMatch(/60 MB/)
+    expect(creationTotalBudgetIssue([first], [second])).toBe('')
   })
 })

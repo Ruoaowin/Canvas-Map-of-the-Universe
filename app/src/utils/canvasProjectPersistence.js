@@ -46,6 +46,11 @@ function stableAssetId(node) {
 }
 
 function sanitizeNode(node) {
+  if (node?.kind === 'plugin' && node.plugin) {
+    // The host validates plugin state. Its schema may have keys like `loading`.
+    const { id, kind, cx, cy, cw, ch, groupId, frameId, z, plugin } = node
+    return JSON.parse(JSON.stringify({ id, kind, cx, cy, cw, ch, groupId, frameId, z, plugin }))
+  }
   const cleaned = cleanValue(node)
   if (!cleaned || typeof cleaned !== 'object') return null
   const assetId = stableAssetId(cleaned)

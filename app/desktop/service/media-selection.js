@@ -37,6 +37,7 @@ export function createMediaSelectionService({ store, models }) {
       return { kind: 'batch', id, plan: batch, tasks, scope: batch.key, locked: Boolean(batch.confirmed) };
     }
     const task = store.read('task', id);
+    if(task?.pluginMedia)throw fail('插件任务请通过原确认卡操作','PERMISSION_DENIED',403);
     if (task) return { kind: 'single', id, plan: task, tasks: [task], scope: task.batchProposalId || '', locked: task.status !== 'confirmation_required' };
     throw fail('生成计划不存在', 'DESKTOP_PLAN_MISSING', 404);
   };

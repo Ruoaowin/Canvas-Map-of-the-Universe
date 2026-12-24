@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import DesktopRouteSettings from './DesktopRouteSettings.vue'
 import { soundSettings, setSound } from '../utils/feedbackSound.js'
 import StudioSoundManager from './StudioSoundManager.vue'
+import StudioBundles from './StudioBundles.vue'
 import { defaultResultPreferences, resultPreferenceError, IMAGE_TIMEOUT_DEFAULT, IMAGE_TIMEOUT_MAX, RESULT_FORMATS, RESULT_TRANSPORTS } from '../../shared/canvas-result-preferences.js'
 import { studioRequest } from '../utils/desktopStudio.js'
 import { REASONING_LABELS } from '../../shared/reasoning-levels.js'
@@ -571,6 +572,7 @@ onUnmounted(() => { destroyed = true; clearTimeout(pollId) })
                 </label>
               </div>
             </section>
+            <StudioBundles />
           </template>
           <template v-else-if="section === 'appearance'">
             <div class="studio-theme-grid" role="radiogroup" aria-label="主题">

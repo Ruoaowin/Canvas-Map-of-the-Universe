@@ -75,6 +75,8 @@ export function normalizeLink(raw) {
     id: raw.id || makeLinkId(from, to),
     from,
     to,
+    ...(typeof raw.fromPort === 'string' && raw.fromPort && { fromPort: raw.fromPort }),
+    ...(typeof raw.toPort === 'string' && raw.toPort && { toPort: raw.toPort }),
     kind,
     role,
     label: canvasLinkRoleLabel(role, kind),
@@ -121,10 +123,11 @@ function reindexInbound(links, toId) {
 
 export function addCanvasLink(links, from, to, opts = {}) {
   const maxInbound = Number.isFinite(Number(opts.maxInbound)) ? Number(opts.maxInbound) : CANVAS_MAX_INBOUND
-  const n = normalizeLink({ from, to, kind: opts.kind || 'ref', role: opts.role })
+  const n = normalizeLink({ from, to, kind: opts.kind || 'ref', role: opts.role, fromPort: opts.fromPort, toPort: opts.toPort })
   if (!n) return { links: links || [], link: null, error: 'invalid' }
   let list = (links || []).slice()
-  const existing = list.find((l) => String(l.from) === String(n.from) && String(l.to) === String(n.to))
+  const existing = list.find((l) => String(l.from) === String(n.from) && String(l.to) === String(n.to)
+    && l.fromPort === n.fromPort && l.toPort === n.toPort)
   if (existing) return { links: list, link: existing, error: null }
   const inbound = inboundLinks(list, n.to)
   if (inbound.length >= maxInbound) return { links: list, link: null, error: 'max_inbound' }
@@ -139,7 +142,7 @@ export function batchAddCanvasLinks(links, sourceIds, toId, opts = {}) {
   let list = links || []
   const maxInbound = Number.isFinite(Number(opts.maxInbound)) ? Number(opts.maxInbound) : CANVAS_MAX_INBOUND
   for (const s of sourceIds || []) {
-    const r = addCanvasLink(list, s, toId, { maxInbound, kind: opts.kind || 'ref', role: opts.role })
+    const r = addCanvasLink(list, s, toId, { ...opts, maxInbound })
     if (r.error === 'max_inbound') return { links: list, error: 'max_inbound' }
     list = r.links
   }
@@ -176,7 +179,7 @@ export function pruneDuplicateLinks(links) {
   const best = new Map()
   for (const l of links || []) {
     if (!l) continue
-    const k = String(l.from) + '=>' + String(l.to)
+    const k = JSON.stringify([String(l.from), String(l.to), l.fromPort, l.toPort])
     const prev = best.get(k)
     if (!prev || (Number(l.order) || 0) < (Number(prev.order) || 0)) best.set(k, l)
   }

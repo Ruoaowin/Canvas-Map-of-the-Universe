@@ -306,6 +306,10 @@ async function ensureWorkbenchService() {
       .then(({ startDesktopService }) => startDesktopService({
         dataDir,
         sessionToken,
+        pluginTrust: JSON.parse(readFileSync(join(root,'plugin-trust.json'),'utf8')).filter(k=>k.fingerprint&&k.bundleIds?.length&&!k.publisherId.startsWith('local.')),
+        pluginPolicies:JSON.parse(readFileSync(join(root,'plugin-policies.json'),'utf8')),
+        pluginWorkerPath: join(runtimeDir,'worker.cjs').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'),
+        appVersion: app.getVersion(),
         sealSecret,
         openSecret,
         recordCreativeTask: id => usage.recordCreativeTask(id),
@@ -665,6 +669,81 @@ function registerIpc() {
   const readProgramSpace = createProgramSpaceReader(process.execPath)
   register('get-program-space', () => readProgramSpace(), WORKBENCH_URL)
   register('get-storage', storageCommand(storageSnapshot), WORKBENCH_URL)
+  register('plugin-studio',storageCommand(async (_storage,_session,r)=>{
+    const {requestId,method}=r
+    const local={}
+    try{
+      if(method==='media.confirm')local.confirmFee=async row=>{
+        const result=await dialog.showMessageBox(window,{type:'question',title:'确认单项生图费用',
+          message:`${row.title} · ${row.model} · 1 张透明 PNG`,
+          detail:`${row.estimate.display}\n模型：${row.modelId} · ${row.ratio} · ${row.resolution}\n将向此模型发送以下提示词和 1 张完整参考原件（SHA-256 ${row.sourceSha256}）。\n${row.prompt}\n仅授权本次请求，重试需另行确认。`,
+          buttons:['取消','确认费用并生成 1 张'],defaultId:0,cancelId:0})
+        return result.response===1
+      }
+      if(method==='attachments.import'||method==='attachments.export'){
+        const importing=method==='attachments.import'
+        const {canceled,filePaths}=await dialog.showOpenDialog(window,importing?
+          {title:'选择独立生产附件',properties:['openFile'],filters:[{name:'分层、校样及核验',extensions:['psd','tif','tiff','png','json']}]}:
+          {title:'选择导出目录',properties:['openDirectory','createDirectory']})
+        if(canceled||!filePaths.length)return {requestId,data:{cancelled:true}}
+        if(importing){
+          const file=await open(filePaths[0],'r')
+          try{
+            const stat=await file.stat(),filename=basename(filePaths[0])
+            if(!stat.isFile()||stat.size>128*1024**2)throw Error('SIZE_LIMIT')
+            const mime=({psd:'image/vnd.adobe.photoshop',tif:'image/tiff',tiff:'image/tiff',png:'image/png',json:'application/json'})[filename.split('.').pop().toLowerCase()]
+            local.file={filename,mime,buffer:await file.readFile()}
+          }finally{await file.close()}
+        }else local.directory=filePaths[0]
+      }
+      if(['documents.start','delivery.resolve'].includes(method)){
+        const production=method==='delivery.resolve'
+        const reply=await dialog.showMessageBox(window,{type:'question',title:production?'核对生产审批':'连接本机 Photoshop',message:production?'确认本次生产决定？':'在空闲 Photoshop 中新建副本文档？',detail:production?`${r.params.decision} · ${r.params.bindingDigest}`:`${r.params.width} × ${r.params.height} · ${r.params.layers?.length} 层 · ${r.params.format}`,buttons:['取消','确认'],defaultId:0,cancelId:0})
+        if(reply.response!==1)return {requestId,data:{cancelled:true}}
+      }
+      return {requestId,data:await workbenchService.plugins.studio(r,local)}
+    }catch(e){const code=e.code||'STUDIO_FAILED';return {requestId,ok:false,error:{code,message:code,retryable:code==='BUSY'}}}
+  }),WORKBENCH_URL)
+  // Only these fixed operations cross the privileged boundary. The renderer
+  // never chooses a filesystem path for package loading, signing or export.
+  let pickedBundle
+  register('plugin-manage',storageCommand(async (_storage,_session,method,params={})=>{
+    const requestId=randomBytes(16).toString('hex')
+    try {
+      const plugins=workbenchService.plugins
+      if(method==='bundles.pick'){
+        pickedBundle=null
+        const {canceled,filePaths}=await dialog.showOpenDialog(window,{title:'选择智能体捆绑包',properties:['openFile'],filters:[{name:'工作台插件',extensions:['wlplugin']}]})
+        if(canceled||!filePaths[0])return {requestId,data:{cancelled:true}}
+        const file=await open(filePaths[0],'r')
+        try {
+          const stat=await file.stat()
+          if(!stat.isFile()||stat.size>128*1024*1024)throw Object.assign(new Error(),{code:'LIMIT_EXCEEDED'})
+          const buffer=await file.readFile()
+          const info=await plugins.manage('bundles.inspect',{buffer})
+          const packageRef=randomBytes(24).toString('hex')
+          if(info.compatible&&info.signatureValid)pickedBundle={buffer,packageRef,info,expires:Date.now()+300000}
+          return {requestId,data:{...info,cancelled:false,packageRef}}
+        }finally{await file.close()}
+      }
+      const clean={...params};delete clean.buffer
+      if(['bundles.inspect','bundles.install','bundles.upgrade'].includes(method)){
+        if(!pickedBundle||pickedBundle.packageRef!==clean.packageRef||pickedBundle.expires<Date.now())throw Object.assign(new Error(),{code:'STALE_HANDLE'})
+        clean.buffer=pickedBundle.buffer
+        if(method!=='bundles.inspect')pickedBundle=null
+      }
+      return {requestId,data:await plugins.manage(method,clean)}
+    }catch(e){return {ok:false,requestId,error:{code:e.code||'PACKAGE_INVALID',message:e.code||'捆绑包检查失败'}}}
+  }),WORKBENCH_URL)
+  register('plugin-review',storageCommand(async (_storage,_session,envelope)=>{
+    if(envelope?.method!=='reviews.resolve')return {ok:false,error:{code:'PERMISSION_DENIED'}}
+    return workbenchService.plugins.rpc(envelope,{human:true})
+  }),WORKBENCH_URL)
+  register('plugin-export',storageCommand(async (_storage,_session,request)=>{
+    const {canceled,filePaths}=await dialog.showOpenDialog(window,{title:'导出项目插件文件',properties:['openDirectory','createDirectory']})
+    if(canceled||!filePaths[0])return {cancelled:true,items:[]}
+    return workbenchService.plugins.ledger.exportFiles(request,filePaths[0])
+  }),WORKBENCH_URL)
   register('export-assets', storageCommand(async (storage, _studioSession, ids) => {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) {
       return { ok: false, error: '请选择有效的素材。' }

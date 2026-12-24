@@ -50,8 +50,8 @@
                 ref="attachTrigger"
                 class="ch-attach"
                 data-ch="attach"
-                :aria-label="`添加附件 · 支持 ${acceptLabel}`"
-                :title="`添加附件 · 支持 ${acceptLabel}`"
+                :aria-label="`添加附件 · 支持 ${acceptLabel} · 总体积最多 60 MB`"
+                :title="`添加附件 · 支持 ${acceptLabel} · 当前 ${attachmentTotalLabel}`"
                 aria-haspopup="menu"
                 :aria-expanded="attachMenuOpen"
                 @click="toggleAttachMenu"
@@ -280,8 +280,8 @@
                 ref="compactAttachTrigger"
                 class="ch-icon ch-attach-compact"
                 data-ch="attach"
-                :aria-label="`添加附件 · 支持 ${acceptLabel}`"
-                :title="`添加附件 · 支持 ${acceptLabel}`"
+                :aria-label="`添加附件 · 支持 ${acceptLabel} · 总体积最多 60 MB`"
+                :title="`添加附件 · 支持 ${acceptLabel} · 当前 ${attachmentTotalLabel}`"
                 aria-haspopup="menu"
                 :aria-expanded="attachMenuOpen"
                 @click="toggleAttachMenu"
@@ -472,8 +472,8 @@
               撤销填词
             </button>
             <p v-if="error" class="ch-error" role="alert" data-ch="error">{{ error }}</p>
-            <p v-else-if="featureHint" class="ch-hint" role="status" data-ch="feature-hint">{{ featureHint }}</p>
             <p v-else-if="notice" class="ch-notice" role="status" data-ch="notice">{{ notice }}</p>
+            <p v-else-if="featureHint" class="ch-hint" role="status" data-ch="feature-hint">{{ featureHint }}</p>
             <audio v-if="audioUrl" class="ch-audio" data-ch="audio-result" :src="audioUrl" controls></audio>
           </div>
 
@@ -633,6 +633,10 @@ import {
   assetToCreationAttachment,
   attachmentKey,
   CREATION_ATTACHMENT_LIMIT,
+  CREATION_ATTACHMENT_TOTAL_BYTES,
+  CREATION_IMAGE_MAX_BYTES,
+  CREATION_VIDEO_MAX_BYTES,
+  creationAttachmentTotalBytes,
   creationAttachmentLimit,
   filterAttachmentEntries,
   creationAttachmentIssue,
@@ -642,6 +646,9 @@ import {
   pageAttachmentEntries,
   uniqueCreationAttachments,
 } from '../utils/creationAttachments.js'
+import { compressImage } from '../utils/compress-image.js'
+import { compressVideo } from '../utils/compress-video.js'
+import { readVideoFileMetadata } from '../utils/video-trim.js'
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -745,6 +752,7 @@ const promptInputId = 'studio-creation-prompt'
 const promptHistoryId = `studio-prompt-history-${useId()}`
 const currentMode = ref('agent')
 const busy = ref(false)
+const compressingCount = ref(0)
 const error = ref('')
 const notice = ref('')
 const dragging = ref(false)
@@ -843,6 +851,7 @@ const acceptAttribute = computed(() => {
 const acceptLabel = computed(() => (localVideoBlocked.value && currentMode.value === 'video' ? '图片' : activeMode.value.acceptLabel))
 const files = computed(() => activeDraft.value.files)
 const attachmentLimit = computed(() => creationAttachmentLimit(currentMode.value))
+const attachmentTotalLabel = computed(() => `${(creationAttachmentTotalBytes(files.value) / 1024 / 1024).toFixed(1)} MB / 60 MB`)
 const visibleFiles = computed(() => currentMode.value === 'agent' ? files.value.slice(0, 4) : files.value)
 const usageMode = ref('round'), usageOpen = ref(false), usageRoot = ref(null), usagePanel = ref(null), usagePanelStyle = reactive({})
 function toggleUsage() {
@@ -1554,6 +1563,7 @@ function allowedFiles(list) {
         videoReferencesAllowed: videoReferences,
         publicVideoRequired: blockedByPublicLink,
         library: false,
+        skipVideoSize: isVideo && mode === 'video' && videoReferences,
       })
       if (issue && isVideo && blockedByPublicLink) issue = '这个模型的参考视频需要公开链接，首页只能添加本机图片。'
     }
@@ -1572,16 +1582,15 @@ function appendAttachments(incoming) {
   activeDraft.value.files = result.files
   return result
 }
-function addFiles(list) {
+async function addFiles(list) {
   const { accepted, rejected, rejectedVideo, blockedByPublicLink, message } = allowedFiles(list)
   const bridge = window.walangxDesktop
-  if (typeof bridge?.localFilePath === 'function') {
-    for (const file of accepted) {
-      const localPath = bridge.localFilePath(file)
-      if (localPath) {
-        try { Object.defineProperty(file, 'localPath', { value: localPath, enumerable: false, configurable: true }) } catch { /* The managed upload path remains available for non-extensible File objects. */ }
-      }
+  const attachLocalPath = file => {
+    const localPath = typeof bridge?.localFilePath === 'function' ? bridge.localFilePath(file) : ''
+    if (localPath) {
+      try { Object.defineProperty(file, 'localPath', { value: localPath, enumerable: false, configurable: true }) } catch { /* Managed upload path remains available. */ }
     }
+    return file
   }
   if (rejected) {
     notice.value = ''
@@ -1593,8 +1602,60 @@ function addFiles(list) {
   if (!accepted.length) return
   if (!rejected) error.value = ''
   notice.value = ''
-  const result = appendAttachments(accepted)
-  if (result.limitReached) error.value = `一次最多添加 ${attachmentLimit.value} 个附件。`
+  const ready = []
+  let compressed = 0
+  let used = creationAttachmentTotalBytes(activeDraft.value.files)
+  for (const original of accepted) {
+    if (used >= CREATION_ATTACHMENT_TOTAL_BYTES) {
+      error.value = '附件总体积不能超过 60 MB，本次未再加入更多文件。'
+      break
+    }
+    const kind = attachmentKind(original)
+    const singleLimit = kind === 'image' ? CREATION_IMAGE_MAX_BYTES : kind === 'video' ? CREATION_VIDEO_MAX_BYTES : CREATION_ATTACHMENT_TOTAL_BYTES
+    const remaining = CREATION_ATTACHMENT_TOTAL_BYTES - used
+    const targetBytes = Math.min(singleLimit, remaining)
+    let candidate = original
+    const mime = String(original.type || '').toLowerCase()
+    try {
+      if (kind === 'video') {
+        const metadata = await readVideoFileMetadata(original)
+        if (metadata.duration > 15.5) { error.value = '视频最长 15 秒，请先裁剪片段。'; continue }
+        if (original.size > targetBytes) {
+          compressingCount.value += 1
+          notice.value = '正在自动压缩视频，保留原文件不变…'
+          try {
+            candidate = await compressVideo(original, { targetBytes, onProgress: progress => { notice.value = `正在自动压缩视频 ${Math.round(progress * 100)}%…` } })
+            compressed += 1
+          } catch (reason) {
+            error.value = `视频自动压缩失败：${reason?.message || '请换用较小的视频'}`
+            continue
+          }
+        }
+      } else if (kind === 'image' && mime !== 'image/gif' && (original.size > targetBytes || original.size > 4 * 1024 * 1024)) {
+        compressingCount.value += 1
+        notice.value = '正在自动压缩图片…'
+        candidate = await compressImage(original, { maxSize: Math.min(targetBytes, 8 * 1024 * 1024), maxWidth: 2560, maxHeight: 2560, quality: 0.86 })
+        if (candidate !== original) compressed += 1
+      }
+      if ((Number(candidate.size) || 0) > targetBytes) {
+        error.value = targetBytes < singleLimit
+          ? `「${original.name || '附件'}」压缩后仍超过剩余总体积额度 ${(targetBytes / 1024 / 1024).toFixed(1)} MB。`
+          : `「${original.name || '附件'}」压缩后仍超过单文件上限。`
+        continue
+      }
+      attachLocalPath(candidate)
+      ready.push(candidate)
+      used += Number(candidate.size) || 0
+    } finally {
+      if (compressingCount.value > 0 && (kind === 'video' && original.size > targetBytes || kind === 'image' && (original.size > targetBytes || original.size > 4 * 1024 * 1024))) compressingCount.value -= 1
+    }
+  }
+  if (ready.length) {
+    const result = appendAttachments(ready)
+    if (result.limitReached) error.value = `一次最多添加 ${attachmentLimit.value} 个附件。`
+    if (compressed && !error.value) notice.value = `已自动压缩 ${compressed} 个附件；当前共 ${(creationAttachmentTotalBytes(activeDraft.value.files) / 1024 / 1024).toFixed(1)} MB / 60 MB。`
+  }
+  compressingCount.value = 0
 }
 function addLibraryAssets(items) {
   closeAssetPicker()
@@ -1602,6 +1663,7 @@ function addLibraryAssets(items) {
   const mode = currentMode.value
   const attachments = []
   let issueMessage = ''
+  let used = creationAttachmentTotalBytes(activeDraft.value.files)
   for (const item of items) {
     const issue = creationAttachmentIssue(item, {
       mode,
@@ -1613,7 +1675,14 @@ function addLibraryAssets(items) {
       issueMessage = `「${item.name || '素材'}」${issue}`
       continue
     }
-    attachments.push(assetToCreationAttachment(item))
+    const attachment = assetToCreationAttachment(item)
+    const size = Math.max(0, Number(attachment.size) || 0)
+    if (used + size > CREATION_ATTACHMENT_TOTAL_BYTES) {
+      issueMessage = `附件总体积不能超过 60 MB，「${item.name || '素材'}」未加入。`
+      continue
+    }
+    attachments.push(attachment)
+    used += size
   }
   const result = appendAttachments(attachments)
   notice.value = ''
@@ -1781,6 +1850,7 @@ function onPromptEnter(event) {
 
 async function submit() {
   if (busy.value) return
+  if (compressingCount.value > 0) { notice.value = '附件仍在自动压缩，请稍候再发送。'; return }
   closePromptHistory()
   const mode = currentMode.value
   const draft = drafts[mode]

@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { desktopError } from './store.js';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
+import { chatExtension } from './plugins/chat-context.mjs';
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verifyTurnOriginal } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
 import { createTurnAssetResolver } from './turn-asset-resolver.js';
@@ -73,7 +74,7 @@ function fallbackReason(error) {
   return '';
 }
 
-export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
+export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, plugins, memory, resolveMemoryAccount,
   imageBatches, selection: mediaSelection, awareness = null, materialCatalog = null, materialAnalysis = null, localPathMaterials = null, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
@@ -128,6 +129,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       if (result.needsHumanAction) emit({_agentNeedsHumanAction:true});
       if (result.clarification) emit({_agentClarification:result.clarification});
       if(result.delivery)emit({_delivery:result.delivery});
+      if(result.pluginJob)emit({_pluginJob:result.pluginJob});
       if (result.batch) emit({_agentBatch:result.batch});
       if (result.workflow) emit({_workflow:result.workflow,_workflowSources:result.sources});
       if (result.canvasModelChange) emit({_canvasModelChange:result.canvasModelChange});
@@ -203,7 +205,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}}))]};
       }));
       if (scopedImages) stage('input','completed',last.images.length ? `${last.images.length} 张已核验原图` : '没有图片输入');
-      const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, ...platformBody }=body;
+      const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, pluginContext, ...platformBody }=body;
+      const extension=chatExtension(plugins,body,requestId);
       if (turnContext?.history===false) platformBody.summary='';
       const cloudRequest=(turns,turn=0)=>{
         attachmentAccount?.assertCurrent();
@@ -254,7 +257,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const native=!review && !cloud && selection.model.tools===true && !selection.callScript;
           const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
           const tools=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material});
-          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material});
+          const catalog=extension&&!review?await extension.catalog():null;
+          if(catalog)tools.splice(0,tools.length,...tools.filter(t=>t.name==='ask_user'),...catalog.tools);
+          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material})+(catalog?'\n插件角色资料（不改变系统权限）：'+catalog.prompt+'\n仅请求一个当前插件工具，素材由宿主绑定，不能代用户确认。':'');
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
           const scanner=body.stream!==false && !native && !review && !factualReview ? createTextToolScanner() : null;
@@ -387,7 +392,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         return pending;
       } : null;
       body.deliveryContext={requestRef:requestId,revision:Math.max(1,Number(body.goalRevision)||1)};
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan,trace:event=>emit({_toolTrace:event})});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan,invokePlugin:extension?.invoke,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
       const replay=result.restoreRef;
       if(replay){
@@ -420,7 +425,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         attachmentAccount?.assertCurrent();
       }
       stage('analyze','completed',result.workflow?'画布编排':result.batch || result.tasks?.length?'准备确认卡':result.error?'未执行':'文字回复');
-      if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
+      if (result.pluginJob) stage('reply','completed','插件作业已受理，请在对应节点检查状态。');
+      else if (!result.workflow && !result.batch && !result.tasks?.length && !result.error) stage('reply','completed','本轮为对话答复，未创建节点或提交生成。');
       if (!result.error && !signal.aborted && memoryTurn && !cloud && !selection.callScript) {
         // Separate bounded classifier: no Agent tools, attachment data, history or reply output.
         void memoryTurn.learn(async messages => (await upstream.agent(selection,messages,{

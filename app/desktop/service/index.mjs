@@ -34,6 +34,7 @@ import { prepareReferences } from './reference-images.js';
 import { referencePreferences, referencePreferenceError } from '../../shared/reference-preferences.js';
 import { createMemoryService } from './memory.js';
 import { registerMemoryRoutes } from './memory-routes.js';
+import { createPluginHost } from './plugins/host.mjs';
 
 const localUser = Object.freeze({ id: 'desktop', name: '本机用户', username: '本机用户', roles: [], desktop: true });
 const json = response => response.ok ? response.json() : response.body?.cancel().then(() => ({})) || {};
@@ -47,7 +48,7 @@ function openVault(store, sealSecret, openSecret) {
   };
 }
 
-export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages }) {
+export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages, pluginTrust = [], pluginWorkerPath, pluginPolicies=[], appVersion }) {
   if (!dataDir || typeof sessionToken !== 'string' || sessionToken.length < 24 || typeof sealSecret !== 'function' || typeof openSecret !== 'function') throw new Error('Desktop service configuration incomplete');
   dataDir = resolve(dataDir);
   const store = openStore(dataDir);
@@ -55,6 +56,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const assets = openAssets(dataDir, store);
   const platform = providedPlatform || createDesktopPlatform({ vault: credentials, openExternal, cloudOrigin });
   const projects = createCanvasProjectService({ dataDir, ownsAsset: (_userId, id) => Boolean(assets.get(id)) });
+  const plugins = await createPluginHost({dir:join(dataDir,'plugins-v1'),projects,assets,userId:localUser.id,trust:pluginTrust,policies:pluginPolicies,workerPath:pluginWorkerPath,appVersion});
   const prompts = createPromptLibrary({ file: promptLibraryFile });
   const covers = createPromptCovers({ dir: join(dataDir, 'prompt-covers'), allowedHosts: prompts.coverHosts });
   function originalRecord(id) {
@@ -97,7 +99,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   let activeWrites = 0;
   let restartHeld = false;
   function liveUpdateBlockReason() {
-    if (imageBatches?.hasWork() || store.hasActiveGeneration()) return 'generation';
+    if (imageBatches?.hasWork() || store.hasActiveGeneration() || plugins.busy()) return 'generation';
     return activeWrites > 0 ? 'busy' : '';
   }
   app.use((req, res, next) => {
@@ -113,6 +115,15 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const memory = createMemoryService(store);
   const resolveMemoryAccount = epoch => platform.memoryAccount ? platform.memoryAccount(epoch) : null;
   registerMemoryRoutes(app, { memory, resolveAccount:resolveMemoryAccount });
+  app.post('/api/desktop/plugins/v1/rpc',express.json({limit:'1mb'}),async(req,res)=>{
+    res.set('Cache-Control','no-store').json(await plugins.rpc(req.body));
+  });
+  app.get('/api/desktop/plugins/v1/preview/:projectId/:ref',async(req,res)=>{
+    try {
+      const bytes=await plugins.preview(req.params.projectId,req.params.ref);
+      res.set('Cache-Control','no-store').type('image/png').send(bytes);
+    }catch{res.status(404).end()}
+  });
   app.use(express.json({ limit: '125mb' }));
   let cachedCatalog;
   let inFlightCatalog;
@@ -160,6 +171,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
   const mediaSelection = createMediaSelectionService({ store, models });
   const modelAwareness = createModelAwareness({ models });
+  plugins.attachMedia({tasks,models,awareness:modelAwareness,platform,store});
   const assetCatalog = createAssetCatalog({ store, assets });
   const localPathMaterials = createLocalPathMaterials({ store });
   // Drop only the obsolete body-copy records created by the retired API.
@@ -378,7 +390,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   });
   app.get('/api/desktop/tasks/:id/models',async (req,res)=>{
     const task=tasks.get(req.params.id);
-    if(!task || task.status!=='confirmation_required')return res.json({ok:true,options:[]});
+    if(!task || task.pluginMedia || task.status!=='confirmation_required')return res.json({ok:true,options:[]});
     res.json({ok:true,options:await models.generationOptions(task.feature)});
   });
   app.put(taskBases.map(path => `${path}/:id`), async (req, res) => res.json({ ok: true, task: tasks.view(await tasks.edit(req.params.id, req.body || {})) }));
@@ -465,7 +477,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   app.post(`${batchPath}/confirm`, async (req, res) => { await mediaSelection.validateForConfirm(req.params.id,req.body?.revision); res.json({ batch: await imageBatches.confirm(req.params.id, req.body?.scope) }); });
   app.post(`${batchPath}/control`, async (req, res) => res.json({ batch: await imageBatches.control(req.params.id, req.body?.scope, req.body?.action) }));
   app.post(`${batchPath}/retry`, async (req, res) => res.json({ batch: await imageBatches.retry(req.params.id, req.body?.scope, req.body?.targetId, req.body?.attempt) }));
-  registerChat(app, { store, models, upstream, platform, tasks, assets, projects, memory, resolveMemoryAccount,
+  registerChat(app, { store, models, upstream, platform, tasks, assets, projects, plugins, memory, resolveMemoryAccount,
     selection:mediaSelection,
     awareness:modelAwareness,
     materialCatalog:assetCatalog,
@@ -538,7 +550,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
 
   const server = app.listen(0, '127.0.0.1');
   server.requestTimeout = 300_000;
-  try { await once(server, 'listening'); } catch (reason) { clearInterval(janitor); await sync.close(); media.close(); store.close(); throw reason; }
+  try { await once(server, 'listening'); } catch (reason) { clearInterval(janitor); await sync.close(); await plugins.close(); media.close(); store.close(); throw reason; }
   // A busy optional image-host port must not prevent the desktop from starting.
   await referenceHost.configure(readReferencePrefs()).catch(() => {});
   void sync.retry();
@@ -546,7 +558,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   let closing;
   const channelSettings = { export: models.exportChannels, import: models.importChannels };
   const { callScripts } = models;
-  return { origin: `http://127.0.0.1:${port}`, port, storage, channelSettings, callScripts, liveUpdateBlockReason, holdForLiveRestart() {
+  return { origin: `http://127.0.0.1:${port}`, port, storage, plugins, channelSettings, callScripts, liveUpdateBlockReason, holdForLiveRestart() {
     if (restartHeld) return 'busy';
     const reason = liveUpdateBlockReason();
     if (!reason) restartHeld = true;
@@ -563,6 +575,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
       await sync.close();
       await assetAnalysis.close();
       await tasks.close();
+      await plugins.close();
       await imageBatches.close();
       await closed;
       await assets.wait();
