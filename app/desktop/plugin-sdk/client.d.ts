@@ -66,6 +66,10 @@ type Revision = { revision:number; nodeRevision:number };
 type NodeView = Revision & { mode:'editable'|'readonly-preview'; editor?: Fields; node: Fields; reason?:string };
 type Install = { bundleId:string; packageRef:string; digest:string; grants:string[] };
 export interface Client {
+  objects:Record<'selection'|'propose'|'preview',Call<Fields,Fields>>;
+  project:{readSnapshot:Read<Fields>;history:Read<List<Fields>>;commitPatch:Call<Fields,Fields>;restore:Call<Fields,Fields>};
+  vision:{capabilities:Read<Fields>;prepare:Call<Fields,Fields>;confirm:Call<{id:string},Fields>;get:Call<{id:string},Fields>;reject:Call<{id:string},Fields>};
+  memory:{list:Read<Fields>;export:Read<Fields>;propose:Call<{kind:'preference'|'convention'|'case';text:string},Fields>;confirm:Call<{id:string},Fields>;remove:Call<{id:string},Fields>};
   withContext(updates: Context): Client;
   exportFiles(options: Partial<Context> & {refs:string[]}): Promise<ExportResult>;
   host: { capabilities: Read<{ hostApi:string; appVersion:string; platform:string; limits:Fields;

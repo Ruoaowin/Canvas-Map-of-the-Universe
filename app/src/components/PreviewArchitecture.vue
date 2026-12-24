@@ -467,7 +467,7 @@
               @remove-frame="removeCanvasFrame"
               @remove-frame-tree="(frameId) => removeCanvasFrame(frameId, true)"
             />
-            <PluginNodeEditor v-if="pluginCard" :key="`${activeProjectId}:${pluginCard.id}`"
+            <PluginNodeEditor v-if="pluginCard" :key="`${activeProjectId}:${pluginCard.id}:${desktopPlatformConnected}`" :modes="pluginModes(pluginCard)" @mode="openPluginMode"
               :node="pluginCard" :descriptor="pluginDescriptor(pluginCard)" :project-id="activeProjectId"
               :revision="activeProjectRevision" :write="pluginWrite" @close="pluginCardId = null" />
             <CanvasNodeMenu
@@ -1276,7 +1276,7 @@
                    <CanvasNodeAction icon="trash" label="删除视频节点" tone="danger" @click.stop="removeCard(activeCard.id)" />
                  </template>
                  <template v-else-if="isImageNode(activeCard)">
-                   <CanvasNodeAction v-for="entry in pluginEntries" :key="entry.type" icon="layers" :label="entry.title"
+                   <CanvasNodeAction v-for="entry in pluginLaunchers" :key="entry.type" icon="layers" :label="entry.title"
                      :detail="entry.description" :disabled="!activeCard.url || activeCard.loading || pluginCreating"
                      @click.stop="createPluginCard(entry.definition, activeCard)" />
                    <CanvasNodeAction v-if="isDesktopStudio" icon="info" label="信息" tone="primary" aria-haspopup="dialog" :disabled="!activeCard.url || activeCard.loading" @click.stop="openCanvasImageInfo(activeCard)" />
@@ -4658,7 +4658,23 @@ onMounted(() => {
   window.addEventListener('walangx:plugins-changed', refreshPluginEntries)
 })
 onUnmounted(() => window.removeEventListener('walangx:plugins-changed', refreshPluginEntries))
-const canvasNodeMenuEntries = computed(() => canvasNodeRegistry.list().map((node) => ({ ...node, iconClass: canvasNodeMenuIconClass(node) })).concat(pluginEntries.value))
+const pluginLaunchers=computed(()=>{
+  const primary=new Map(pluginEntries.value.filter(e=>e.definition.tools.some(t=>t.outputSchema?.properties?.resume)).map(e=>[e.definition.bundleId,e]))
+  return pluginEntries.value.filter(e=>!primary.has(e.definition.bundleId)||primary.get(e.definition.bundleId)===e)
+})
+function pluginModes(card){
+  const modes=pluginEntries.value.map(e=>e.definition).filter(d=>d.bundleId===card.plugin?.bundleId)
+  return modes.some(d=>d.tools.some(t=>t.outputSchema?.properties?.resume))?modes:[]
+}
+function openPluginMode(type){
+  const origin=pluginCard.value,definition=pluginModes(origin).find(d=>d.type===type)
+  if(!definition)return
+  const assetId=origin.plugin.assetRefs[0]
+  const existing=cards.value.find(c=>c.kind==='plugin'&&c.plugin?.bundleId===definition.bundleId&&c.plugin.type===type&&c.plugin.assetRefs?.[0]===assetId)
+  if(existing){pluginCardId.value=existing.id;return}
+  return createPluginCard(definition,{...origin,assetId})
+}
+const canvasNodeMenuEntries = computed(() => canvasNodeRegistry.list().map((node) => ({ ...node, iconClass: canvasNodeMenuIconClass(node) })).concat(pluginLaunchers.value))
 function canvasNodeMenuIconClass(node) {
   if (node?.type === 'seedream-operation') return 'seedream'
   if (node?.type === 'frame') return 'frame'

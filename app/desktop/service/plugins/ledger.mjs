@@ -126,7 +126,7 @@ export function createLedger({ dir, projects, assets, userId }) {
     return state.ledger.receipts.find(r => (!jobId || r.jobId === jobId) && (!receiptId || r.receiptId === receiptId)) || null;
   }
 
-  async function commit({ jobId, requestId, projectId, nodeId, revision, nodeRevision, bundleId, bundleVersion, reviewIds, output, stages, bindingDigest, digest, config, master, snapshot:inputSnapshot }) {
+  async function commit({ jobId, requestId, projectId, nodeId, revision, nodeRevision, bundleId, bundleVersion, reviewIds, output, stages, bindingDigest, digest, config, master, objectVersion, snapshot:inputSnapshot }) {
     const commitId = id('c_');
     const file = join(journal, `${commitId}.json`);
     const tmp = join(journal, `${commitId}.tmp`);
@@ -160,6 +160,11 @@ export function createLedger({ dir, projects, assets, userId }) {
           productionReady: false, reviewIds, output, committedAt: new Date().toISOString(),
           ...(inputSnapshot?{inputStateDigest:inputSnapshot.stateDigest}:{}),
           ...(bindingDigest ? {bindingDigest,bundleDigest:digest,configRevision:config.configRevision} : {}) };
+        if(objectVersion){
+          const stateRef=artifacts[objectVersion.index]?.ref
+          requireValue(stateRef)
+          plugin.objectVersion=receipt.objectVersion={...objectVersion,stateRef}
+        }
         const refs = artifacts.map(a => a.ref);
         const plan = { projectId, commitId, refs };
         await writeFile(tmp, JSON.stringify(plan), { flag: 'wx', flush: true });

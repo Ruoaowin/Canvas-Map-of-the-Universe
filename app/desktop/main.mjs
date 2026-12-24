@@ -673,6 +673,13 @@ function registerIpc() {
     const {requestId,method}=r
     const local={}
     try{
+      if(method==='vision.confirm')local.confirmVision=async card=>(await dialog.showMessageBox(window,{
+        type:'question',title:'确认独立视觉模型费用',message:`${card.model} · ${card.purpose}`,
+        detail:`${card.estimate.display}\n本次将向 ${card.provider} 发送 ${card.images.length} 张图片：\n${card.images.map(i=>`${i.kind} · ${i.width}×${i.height} · ${i.sha256}`).join('\n')}\n仅授权本次，不授权生产。`,
+        buttons:['取消','确认费用并提交视觉分析'],defaultId:0,cancelId:0})).response===1
+      if(method==='memory.confirm')local.confirmMemory=async card=>(await dialog.showMessageBox(window,{
+        type:'question',title:'确认保存项目经验',message:`${card.bundleId} · ${card.kind}`,detail:card.text,
+        buttons:['取消','确认记录'],defaultId:0,cancelId:0})).response===1
       if(method==='media.confirm')local.confirmFee=async row=>{
         const result=await dialog.showMessageBox(window,{type:'question',title:'确认单项生图费用',
           message:`${row.title} · ${row.model} · 1 张透明 PNG`,

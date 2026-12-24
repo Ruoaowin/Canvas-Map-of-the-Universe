@@ -79,14 +79,16 @@
               </div>
             </div>
             <div v-if="files.length || showSupplementChip" class="ch-files" aria-label="待发送附件">
-              <span v-for="(file, index) in visibleFiles" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-image': attachmentKind(file) === 'image', 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
+              <span v-for="(file, index) in visibleFiles" :key="`${attachmentKey(file)}-${index}`" class="ch-file" :class="{ 'is-image': attachmentKind(file) === 'image', 'is-video': attachmentKind(file) === 'video', 'is-library': file.fromAssetLibrary }" data-ch="file-chip">
                 <button type="button" class="ch-file-open" :aria-label="`预览 ${file.name}`" :title="file.fromAssetLibrary ? `来自资产库 · ${assetNumberLabel(file.assetNumber)} · ${file.name}` : file.name" @click="openAttachmentPreview(file)">
                   <span class="ch-file-thumb" :class="{ 'is-video': attachmentKind(file) === 'video', 'is-doc': !attachmentKind(file) }">
                     <img v-if="attachmentKind(file) === 'image' && attachmentThumb(file)" :src="attachmentThumb(file)" alt="" @error="markThumbFailed(file)" />
+                    <video v-else-if="attachmentKind(file) === 'video' && attachmentThumb(file)" :src="attachmentThumb(file)" muted playsinline preload="auto" disablepictureinpicture aria-hidden="true" @loadeddata="$event.currentTarget.currentTime = Math.min(0.1, Math.max(0, $event.currentTarget.duration || 0))" @error="markThumbFailed(file)"></video>
                     <svg v-else-if="attachmentKind(file) === 'video'" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5.5v9l7-4.5z" /></svg>
                     <svg v-else viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h6l4 4v9H5zM11 3.5v4h4M7.5 11h5m-5 2.5h5" /></svg>
                   </span>
-                  <template v-if="attachmentKind(file) !== 'image'">
+                  <span v-if="attachmentKind(file) === 'video' && attachmentThumb(file)" class="ch-file-video-play" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M5.2 3.3v9.4L12.4 8z" /></svg></span>
+                  <template v-if="attachmentKind(file) !== 'image' && attachmentKind(file) !== 'video'">
                     <span class="ch-file-name">{{ file.name }}</span>
                     <span v-if="file.fromAssetLibrary && file.assetNumber" class="ch-file-number">{{ assetNumberLabel(file.assetNumber) }}</span>
                     <span v-if="file.fromAssetLibrary" class="ch-file-tag">库</span>
@@ -1490,7 +1492,8 @@ function localObjectUrl(file) {
   return localPreviewUrls.get(file) || ''
 }
 function attachmentThumb(file) {
-  if (!file || attachmentKind(file) !== 'image') return ''
+  const kind = attachmentKind(file)
+  if (!file || (kind !== 'image' && kind !== 'video')) return ''
   if (thumbFailures.has(attachmentKey(file))) return ''
   if (file.fromAssetLibrary || file.assetId) return file.previewUrl || file.url || ''
   return localObjectUrl(file)
@@ -2372,7 +2375,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file-remove svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-file-remove:hover { background: var(--ch-chip-hover); color: var(--ch-text); }
 /* 图片附件直接展示画面：细流光勾出矩形卡，名称和编号仅留在预览/移除的无障碍标签与悬停标题中。 */
-.ch-file.is-image {
+.ch-file:is(.is-image,.is-video) {
   position: relative;
   display: block;
   isolation: isolate;
@@ -2386,7 +2389,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   background: color-mix(in srgb, var(--ch-edge-b) 10%, var(--ch-bg));
   box-shadow: 0 0 7px color-mix(in srgb, var(--ch-edge-b) 24%, transparent);
 }
-.ch-file.is-image::before {
+.ch-file:is(.is-image,.is-video)::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -2402,8 +2405,8 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   mask-composite: exclude;
   animation: ch-thumb-edge-flow 4.8s linear infinite;
 }
-.ch-file.is-image:hover { box-shadow: 0 0 11px color-mix(in srgb, var(--ch-edge-b) 36%, transparent); }
-.ch-file.is-image .ch-file-open {
+.ch-file:is(.is-image,.is-video):hover { box-shadow: 0 0 11px color-mix(in srgb, var(--ch-edge-b) 36%, transparent); }
+.ch-file:is(.is-image,.is-video) .ch-file-open {
   position: relative;
   z-index: 1;
   display: block;
@@ -2413,17 +2416,21 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   border: 0;
   border-radius: 0;
 }
-.ch-file.is-image .ch-file-open:focus-visible { outline: none; }
-.ch-file.is-image:has(:focus-visible) { outline: 2px solid var(--ch-text); outline-offset: 2px; }
-.ch-file.is-image .ch-file-thumb {
+.ch-file:is(.is-image,.is-video) .ch-file-open:focus-visible { outline: none; }
+.ch-file:is(.is-image,.is-video):has(:focus-visible) { outline: 2px solid var(--ch-text); outline-offset: 2px; }
+.ch-file:is(.is-image,.is-video) .ch-file-thumb {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 0;
   background: transparent;
 }
-.ch-file.is-image .ch-file-thumb img { object-fit: cover; }
-.ch-file.is-image .ch-file-remove {
+.ch-file:is(.is-image,.is-video) .ch-file-thumb img { object-fit: cover; }
+.ch-file:is(.is-image,.is-video) .ch-file-thumb video { display:block; width:100%; height:100%; object-fit:cover; pointer-events:none; background:#172034; }
+.ch-file:is(.is-image,.is-video) .ch-file-thumb > svg { width:25px; height:25px; color:#edf4ff; }
+.ch-file-video-play { position:absolute; z-index:2; left:50%; top:50%; width:25px; height:25px; display:grid; place-items:center; transform:translate(-50%,-50%); border:1px solid rgba(255,255,255,.52); border-radius:50%; background:rgba(12,18,30,.66); color:#fff; box-shadow:0 2px 9px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.16); backdrop-filter:blur(4px); pointer-events:none; }
+.ch-file-video-play svg { width:12px; height:12px; margin-left:1px; fill:currentColor; filter:drop-shadow(0 1px 1px rgba(0,0,0,.3)); }
+.ch-file:is(.is-image,.is-video) .ch-file-remove {
   position: absolute;
   z-index: 3;
   top: 3px;
@@ -2437,11 +2444,11 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   pointer-events: none;
   transition: opacity .14s ease, background-color .14s ease;
 }
-.ch-file.is-image:hover .ch-file-remove,
-.ch-file.is-image:focus-within .ch-file-remove { opacity: 1; pointer-events: auto; }
-.ch-file.is-image .ch-file-remove:hover,
-.ch-file.is-image .ch-file-remove:focus-visible { background: #172c50; }
-.ch-file.is-image .ch-file-remove:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: 1px; }
+.ch-file:is(.is-image,.is-video):hover .ch-file-remove,
+.ch-file:is(.is-image,.is-video):focus-within .ch-file-remove { opacity: 1; pointer-events: auto; }
+.ch-file:is(.is-image,.is-video) .ch-file-remove:hover,
+.ch-file:is(.is-image,.is-video) .ch-file-remove:focus-visible { background: #172c50; }
+.ch-file:is(.is-image,.is-video) .ch-file-remove:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: 1px; }
 .ch-file-add {
   display: inline-flex;
   align-items: center;
@@ -2465,7 +2472,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-file-add:hover { background: var(--ch-chip-hover); color: var(--ch-text); border-color: color-mix(in srgb, var(--ch-text) 45%, transparent); }
 .ch-file-add[aria-expanded="true"] { background: var(--ch-selected); color: var(--ch-text); border-color: var(--ch-accent); }
 @media (hover: none) {
-  .ch-file.is-image .ch-file-remove { opacity: 1; pointer-events: auto; }
+  .ch-file:is(.is-image,.is-video) .ch-file-remove { opacity: 1; pointer-events: auto; }
 }
 @keyframes ch-thumb-edge-flow {
   to { --ch-thumb-flow-angle: 360deg; }

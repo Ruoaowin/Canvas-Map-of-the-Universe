@@ -6,6 +6,9 @@ import {createLedger} from './ledger.mjs'
 import {runWorker} from './runner.mjs'
 import {createWorkBridge} from './work-bridge.mjs'
 import {createStudioTools} from './studio-tools.mjs'
+import {createWorkspace} from './workspace.mjs'
+import {createVision} from './vision.mjs'
+import {createKnowledge} from './knowledge.mjs'
 import {createPluginMedia} from './media.mjs'
 import {createMediaRoutes} from './media-routes.mjs'
 import {allowed,check,checkAnnotations,digest,hash,mapPrevious,object,publicTool,safeJson,stateSource,uid,usable,validate} from './contracts.mjs'
@@ -54,9 +57,24 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
   const bundleJobs=id=>[...jobs.values()].filter(j=>j.bundleId===id&&!terminal.has(j.state))
   const packages=createPackages({dir,trust,canChange:id=>!studio.busy(id)&&!bundleJobs(id).some(j=>j.state!=='paused'||running.has(j.jobId))})
   const studio=createStudioTools({dir,ledger,policies,psAdapter,nodeFor,definition,active,saveNode})
-  let media
+  let media,vision,identity=async()=>userId
+  const account=async()=>digest([userId,await identity()])
+  const workspace=createWorkspace({db,ledger,nodeFor,active,definition,account})
+  async function getSnapshot(r){
+    check(r.accountId===await account(),'SCOPE_DENIED')
+    const data=await workspace.snapshot(r)
+    check(r.accountId===await account(),'SCOPE_DENIED')
+    return data
+  }
+  const knowledge=createKnowledge({dir:join(dir,'knowledge'),getSnapshot})
   function attachMedia(deps){
     check(!media,'HOST_BUSY')
+    if(deps.platform?.status)identity=async()=>{
+      const status=await deps.platform.status()
+      check(!status.connected||status.account?.id,'SCOPE_DENIED')
+      return status.connected?'account:'+status.account.id:'local'
+    }
+    if(deps.upstream)vision=createVision({dir:join(dir,'vision'),models:deps.models,awareness:deps.awareness,upstream:deps.upstream,ledger,getSnapshot})
     media=createPluginMedia({db,ledger,assets,tasks:deps.tasks,routes:createMediaRoutes(deps),active,nodeFor,definition,config})
   }
   const enabled=()=>packages.list().filter(b=>b.state==='enabled'&&!draining.has(b.bundleId)).map(b=>packages.get(b.bundleId))
@@ -295,7 +313,8 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     const bindingDigest=digest({jobId:j.jobId,request:j.requestHash,checkpoint:j.checkpoint,review:j.review?.bindingDigest,
       config:j.config,subjects:j.assets,outputs:ordered.map(a=>[a.sha256,a.role,a.parentRefs])})
     state(j,'committing')
-    const {receipt}=await ledger.commit({...j,stages:ordered,bindingDigest,reviewIds:result.reviewIds,output:result.output})
+    const objectVersion=await workspace.fromWorker(j,result,ordered)
+    const {receipt}=await ledger.commit({...j,stages:ordered,bindingDigest,reviewIds:result.reviewIds,output:result.output,objectVersion})
     complete(j,receipt)
   }
   function sessionFor(r,b){
@@ -313,6 +332,11 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
       const {agent}=sessionFor(r,b);check(agent.toolIds.includes(tool.id)&&agent.nodeTypes.includes(def.id),'SCOPE_DENIED')
     }
     check(bundleJobs(r.bundleId).length<32,'QUEUE_FULL')
+    const schema=tool.inputSchema.properties?.options?.properties
+    if(node.plugin.objectVersion&&schema?.spec&&tool.outputSchema.properties?.resume){
+      check(!p.options?.command&&!p.options?.targets,'USE_OBJECT_PROPOSAL')
+      p.options={...p.options,spec:await workspace.resume(r,node)}
+    }
     const {input,options}=await mapPrevious(ledger,r,node,tool,p)
     if(p.previousReceiptId){
       const previous=await ledger.receipt(r.projectId,{receiptId:p.previousReceiptId})
@@ -389,11 +413,12 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
   }
   async function dispatch(r){
     const {method,bundleId:id,params:p}=r
-    if(method==='host.capabilities')return {hostApi:'1.2.0',appVersion,platform:process.platform,capabilities:['quickjs-worker-v1','image.warpPerspective','image.detectBounds','image.compare','image.composeLayers','image.instances','assets.readPixels','artifacts.layered'].map(id=>({id,version:'1.0.0',available:true})).concat({id:'media.prepare',version:'1.0.0',available:!!media},{id:'connector.photoshop',version:'1.0.0',available:process.platform==='win32',reason:'requires-local-photoshop'}),limits:{concurrency:2,chunkBytes:1048576,maxPixels:32000000,maxAxis:8192,maxBindings:64}}
+    if(method==='host.capabilities')return {hostApi:'1.3.0',appVersion,platform:process.platform,capabilities:['objects.propose','project.commitPatch','memory.propose','quickjs-worker-v1','image.warpPerspective','image.detectBounds','image.compare','image.composeLayers','image.instances','assets.readPixels','artifacts.layered'].map(id=>({id,version:'1.0.0',available:true})).concat({id:'vision.prepare',version:'1.0.0',available:!!vision},{id:'media.prepare',version:'1.0.0',available:!!media},{id:'connector.photoshop',version:'1.0.0',available:process.platform==='win32',reason:'requires-local-photoshop'}),limits:{concurrency:2,chunkBytes:1048576,maxPixels:32000000,maxAxis:8192,maxBindings:64}}
     if(method==='nodes.list')return {items:nodeCatalog()}
     if(method==='agents.list')return {items:enabled().flatMap(b=>b.agents.map(a=>({bundleId:b.manifest.bundleId,agentId:a.id,title:a.title,version:b.manifest.version,generation:b.generation})))}
     if(method.startsWith('events.'))return events(r)
     check(shortId(r.projectId),'INVALID_ARGUMENT')
+    if(['objects.selection','objects.propose','objects.preview','project.readSnapshot','project.history'].includes(method))return workspace.call(r)
     if(method==='artifacts.receipt'){
       const receipt=await ledger.receipt(r.projectId,p)
       check(receipt&&receipt.bundleId===id&&(!r.nodeId||receipt.nodeId===r.nodeId),'NOT_FOUND');return receipt
@@ -483,7 +508,7 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     const requestId=raw?.requestId
     try{
       check(!closing,'HOST_BUSY');check(raw?.apiVersion==='1.0'&&shortId(raw.bundleId)&&typeof requestId==='string'&&/^[\w.:-]{1,96}$/.test(requestId)&&object(raw.params))
-      check(publicMethods.has(raw.method)&&(human||raw.method!=='reviews.resolve'),'PERMISSION_DENIED')
+      check((publicMethods.has(raw.method)||['objects.selection','objects.propose','objects.preview','project.readSnapshot','project.history'].includes(raw.method))&&(human||raw.method!=='reviews.resolve'),'PERMISSION_DENIED')
       const r=JSON.parse(safeJson(raw))
       const reply=await serial(()=>dispatch(r))
       return reply.replayed?{ok:true,requestId,data:reply.result,replayed:true}:{ok:true,requestId,data:structuredClone(reply)}
@@ -502,7 +527,8 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     check(s.agent.nodeTypes.includes(def.id),'SCOPE_DENIED')
     const tools=b.tools.filter(t=>s.agent.toolIds.includes(t.id)&&def.toolIds.includes(t.id)&&t.nodeTypes.includes(def.id)&&usable(b,t)).map(t=>publicTool(b,t))
     const prompt=s.agent.promptIds.map(id=>b.files.get(b.prompts.find(p=>p.id===id).path).toString('utf8')).join('\n').slice(0,12000)
-    return {tools,prompt,projectId:s.projectId,nodeId:s.nodeId,bundleId:s.bundleId,bundleVersion:b.manifest.version,generation:b.generation}
+    const snapshot=node.plugin.objectVersion?await workspace.snapshot({...s,bundleVersion:b.manifest.version}):null
+    return {tools,prompt,projectId:s.projectId,nodeId:s.nodeId,bundleId:s.bundleId,bundleVersion:b.manifest.version,generation:b.generation,snapshot}
   }
   for(const row of db.prepare('SELECT body FROM jobs WHERE owner=? ORDER BY rowid').all(userId)){
     const j=JSON.parse(row.body);jobs.set(j.jobId,j)
@@ -514,14 +540,24 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     }
   }
   async function close(){
-    closing=true;await tail;await media?.close();await studio.close()
+    closing=true;await tail;await media?.close();await studio.close();knowledge.close();vision?.close()
     for(const j of jobs.values())if(['running','queued'].includes(j.state))interrupt(j,j.checkpoint?'paused':'cancelled','INTERRUPTED')
     await Promise.allSettled([...running.values()].map(t=>t.task));db.close()
   }
   const preview=(projectId,ref)=>ref.startsWith('pmout_')&&media?media.preview(projectId,ref):ledger.preview(projectId,ref)
   return {rpc,manage,ledger,agentContext,agentRole,close,attachMedia,preview,studio:(r,local)=>{
     check(!closing,'HOST_BUSY')
+    if(['project.commitPatch','project.restore'].includes(r?.method))return serial(()=>workspace.call(JSON.parse(safeJson(r))))
+    if(r?.method?.startsWith('vision.')||r?.method?.startsWith('memory.'))return serial(async()=>{
+      check(r.apiVersion==='1.0'&&shortId(r.projectId)&&shortId(r.nodeId),'INVALID_ARGUMENT')
+      const ctx={...JSON.parse(safeJson(r)),accountId:await account()}
+      const b=active(ctx.bundleId,ctx.bundleVersion),{node}=await nodeFor(ctx)
+      definition(b,node);check(node.plugin.bundleVersion===ctx.bundleVersion,'STATE_INCOMPATIBLE')
+      if(ctx.method.startsWith('memory.'))return knowledge.call(ctx,local)
+      check(vision,'DEPENDENCY_MISSING');allowed(b,'assets.readSelected')
+      return vision.call(ctx,local)
+    })
     if(r?.method?.startsWith('media.')){check(media&&r.apiVersion==='1.0','DEPENDENCY_MISSING');return serial(()=>media.call(r,local))}
     return serial(()=>studio.call(r,local))
-  },busy:()=>media?.busy()||studio.busy()||activeWrites>0||running.size>0||[...jobs.values()].some(j=>j.state==='queued')}
+  },busy:()=>vision?.busy()||media?.busy()||studio.busy()||activeWrites>0||running.size>0||[...jobs.values()].some(j=>j.state==='queued')}
 }

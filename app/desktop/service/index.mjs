@@ -171,7 +171,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const tasks = createTaskService({ store, assets, models, upstream, platform, recordUsage: recordCreativeTask, resultPreferences, referencePreferences: readReferencePrefs, runtimePreferences });
   const mediaSelection = createMediaSelectionService({ store, models });
   const modelAwareness = createModelAwareness({ models });
-  plugins.attachMedia({tasks,models,awareness:modelAwareness,platform,store});
+  plugins.attachMedia({tasks,models,awareness:modelAwareness,platform,store,upstream});
   const assetCatalog = createAssetCatalog({ store, assets });
   const localPathMaterials = createLocalPathMaterials({ store });
   // Drop only the obsolete body-copy records created by the retired API.

@@ -6,9 +6,12 @@ import PluginFields from './PluginFields.vue'
 import PluginInstances from './PluginInstances.vue'
 import PluginStudioTools from './PluginStudioTools.vue'
 import PluginMediaPanel from './PluginMediaPanel.vue'
+import PluginObjectEditor from './PluginObjectEditor.vue'
+import PluginVision from './PluginVision.vue'
+import PluginKnowledge from './PluginKnowledge.vue'
 
-const props = defineProps({ node: Object, projectId: String, revision: Number, descriptor: Object, write: Function })
-const emit = defineEmits(['close'])
+const props = defineProps({ node: Object, projectId: String, revision: Number, descriptor: Object, write: Function, modes:Array })
+const emit = defineEmits(['close','mode'])
 const dialog = ref(null)
 const plugin = computed(() => props.node.plugin)
 const source = computed(() => (plugin.value.sourceRefs ?? plugin.value.assetRefs)?.[0])
@@ -31,7 +34,29 @@ const agent = ref(null)
 const masterKey=ref('')
 const tools = computed(() => props.descriptor?.tools?.filter(t => !agent.value || agent.value.toolIds.includes(t.id)) || [])
 const tool = ref(null)
-const fields = computed(() => Object.fromEntries(Object.entries(tool.value?.inputSchema?.properties?.options?.properties || {}).filter(([key]) => key !== 'phase')))
+const resumable = t => !!t?.outputSchema?.properties?.resume
+const objectMode = computed(() => props.descriptor?.tools?.some(resumable) || !!plugin.value.objectVersion)
+const objectBusy = ref(false)
+const initialized = ref(false)
+const commandLimit = computed(() => props.descriptor?.tools?.find(resumable)?.inputSchema?.properties?.options?.properties?.command?.maxLength)
+const fields = computed(() => {
+  const result = { ...tool.value?.inputSchema?.properties?.options?.properties }
+  delete result.phase
+  if (resumable(tool.value)) {
+    delete result.resume
+    delete result.command
+    delete result.targets
+    if (initialized.value || plugin.value.objectVersion) delete result.spec
+    else if (result.spec) result.spec = { ...result.spec, title:'首次建档 · 已确认清单 JSON' }
+  }
+  return result
+})
+function visibleOutput(output) {
+  if (!objectMode.value || !output?.resume) return output
+  const result = { ...output }
+  delete result.resume
+  return result
+}
 const options = ref({})
 watch(tools, list => { tool.value = list[0] }, { immediate: true })
 watch([fields, previous, derived], () => {
@@ -133,6 +158,13 @@ async function execute(start) {
 }
 async function start(project) {
   const params = pluginJob(props.descriptor, tool.value, source.value, layer.value, options.value, previous.value?.receiptId)
+  if (resumable(tool.value) && params.options.spec) {
+    let spec
+    try { spec = JSON.parse(params.options.spec) } catch { throw new Error('请检查首次建档清单的 JSON 格式') }
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || 'resume' in spec || ('base' in spec && 'log' in spec)) {
+      throw new Error('请输入首次建档清单，恢复凭单由宿主管理')
+    }
+  }
   if(masterKey.value){params.masterKey=masterKey.value;params.input.assetRef=plugin.value.masters.find(m=>m.key===masterKey.value).ref}
   if (!agent.value) return rpc('jobs.start', params, project)
   const { contextRef, generation } = await rpc('agents.open', { agentId: agent.value.id, conversationId: props.node.id }, project)
@@ -172,7 +204,7 @@ async function exportFiles() {
   if (failed.length) error.value = `${failed.length} 个文件导出失败：${[...new Set(failed.map(i => i.code === 'EEXIST' ? '文件已存在，请选择其他目录' : i.code))].join('、')}`
 }
 function close() {
-  if (!busy.value && !mediaBusy.value && (!dirty.value || window.confirm('放弃未保存的节点修改？'))) emit('close')
+  if (!busy.value && !mediaBusy.value && !objectBusy.value && (!dirty.value || window.confirm('放弃未保存的节点修改？'))) emit('close')
 }
 onMounted(() => { dialog.value.showModal(); run(restore) })
 onUnmounted(() => { disposed = true })
@@ -181,9 +213,13 @@ onUnmounted(() => { disposed = true })
 <template>
   <Teleport to="body">
     <dialog ref="dialog" aria-labelledby="plugin-title" @cancel.prevent="close" @keydown.stop @pointerdown.stop @wheel.stop>
-      <header><strong id="plugin-title">{{ plugin.title }} · v{{ plugin.bundleVersion }}</strong><button :disabled="busy || mediaBusy" @click="close">关闭</button></header>
+      <header><strong id="plugin-title">{{ plugin.title }} · v{{ plugin.bundleVersion }}</strong><button :disabled="busy || mediaBusy || objectBusy" @click="close">关闭</button></header>
       <small>{{ plugin.publisherId }} / {{ plugin.bundleId }} · 节点修订 {{ plugin.nodeRevision }}</small>
-      <div class="columns">
+      <label v-if="canEdit && modes?.length>1">工作模式 <select :disabled="dirty||busy||mediaBusy||objectBusy||!!review" :value="plugin.type" @change="emit('mode',$event.target.value);$event.target.value=plugin.type"><option v-for="d in modes" :key="d.type" :value="d.type">{{d.title}}</option></select></label>
+      <PluginObjectEditor v-if="objectMode && canEdit && !versionChanged" :context="context()" :write="write" :command-limit="commandLimit"
+        :disabled="dirty || busy || mediaBusy || !!review || job?.state === 'paused'" @busy="objectBusy=$event" @initialized="initialized=$event"
+        @saved="draft=plugin.state;history=[];readReceipts()" />
+      <div class="columns" :inert="objectBusy">
         <main v-if="canEdit && layer">
           <button v-for="(l,i) in layers" :key="l.key" :aria-pressed="index === i" :disabled="locked || (l.space === 'derived' && (!previous || dirty || plugin.previewStale))" @click="index = i">
             {{ l.space === 'derived' ? '预览' : '原图' }} · {{ l.key }} {{ draft[l.key]?.length }}/{{ l.max }}
@@ -234,15 +270,20 @@ onUnmounted(() => { disposed = true })
           <p v-if="plugin.previewStale">历史预览已失效，请使用原图重新生成。</p>
           <details v-for="r in receipts" :key="r.receiptId"><summary>回执 · {{ r.receiptId }}</summary>
             <template v-for="a in r.artifacts" :key="a.ref"><img v-if="a.preview" loading="lazy" :src="pluginPreview(projectId,a.ref)" alt="历史预览" /></template>
-            <pre>{{ r.output }}</pre>
+            <pre>{{ visibleOutput(r.output) }}</pre>
           </details>
           <button :disabled="busy || mediaBusy || !refs.length" @click="run(exportFiles)">导出原件与产物 ({{ refs.length }})</button>
           <PluginStudioTools v-if="!busy && !dirty && !review && job?.state!=='paused'" :inert="mediaBusy" :context="context()" :plugin="plugin" :write="write" :editable="canEdit && !versionChanged" :descriptor="descriptor" :layer="layer" @saved="draft=plugin.state;history=[];readReceipts()" />
         </aside>
       </div>
-      <PluginMediaPanel v-if="canEdit && !versionChanged && !dirty && !busy && !review && job?.state !== 'paused'"
+      <!-- H8 / H11: 独立视觉复核与项目经验面板 -->
+      <section v-if="canEdit && initialized && !dirty && !busy && !review && !versionChanged" :inert="mediaBusy||objectBusy" :key="plugin.nodeRevision">
+        <PluginVision :context="context()" />
+        <PluginKnowledge :context="context()" />
+      </section>
+      <PluginMediaPanel v-if="canEdit && !versionChanged && !dirty && !busy && !review && job?.state !== 'paused'" :inert="objectBusy"
         :context="context()" :receipts="receipts" :write="write" @busy="mediaBusy = $event" @saved="draft=plugin.state;history=[];readReceipts()" />
-      <PluginInstances v-if="plugin.masters?.length && canEdit && !versionChanged && !dirty && !busy && !review && job?.state !== 'paused'" :inert="mediaBusy" :context="context()" :masters="plugin.masters" :receipts="receipts" :write="write" @saved="draft=plugin.state;history=[];readReceipts()" />
+      <PluginInstances v-if="plugin.masters?.length && canEdit && !versionChanged && !dirty && !busy && !review && job?.state !== 'paused'" :inert="mediaBusy || objectBusy" :context="context()" :masters="plugin.masters" :receipts="receipts" :write="write" @saved="draft=plugin.state;history=[];readReceipts()" />
     </dialog>
   </Teleport>
 </template>

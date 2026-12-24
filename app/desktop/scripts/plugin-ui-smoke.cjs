@@ -73,6 +73,10 @@ async function run() {
   report.version = bundleVersion
   const descriptor=JSON.parse(fs.readFileSync(join(bundle,'payload',node.path),'utf8'))
   const phases=descriptor.editor.layers?.map(l=>l.key)||[]
+  if(scenario.scene)ipcMain.handle('studio:plugin-studio',async(event,data)=>{
+    assert(event.sender===win.webContents&&['project.commitPatch','project.restore','memory.list'].includes(data.method))
+    try{return {ok:true,requestId:data.requestId,data:await host.studio(data)}}catch(e){return {ok:false,requestId:data.requestId,error:{code:e.code}}}
+  })
   if(scenario.mediaKey)ipcMain.handle('studio:plugin-studio',async(event,data)=>{
     assert(event.sender===win.webContents&&['media.get','media.draft','media.prepare','media.capabilities'].includes(data.method))
     const result=await host.studio(data)
@@ -147,6 +151,25 @@ async function run() {
   report.selected = await wait(`$('${card}').className.includes('selected')`)
   console.log('selected')
   await wait(`(()=>{const button=[...document.querySelectorAll('button[aria-label]')].find(b=>b.getAttribute('aria-label')===${JSON.stringify(descriptor.title)});if(!button||button.disabled)return false;button.click();return true})()`)
+  if(scenario.scene){
+    await wait(`!!btn('运行当前命令')`)
+    await js(`(()=>{const e=Array.from(document.querySelectorAll('dialog aside select')).find(x=>Array.from(x.options).some(o=>o.value==='工程编辑'));e.value='工程编辑';e.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+    await js(`(()=>{const e=$('dialog aside input[maxlength="40000"]');e.value=${JSON.stringify(JSON.stringify(scenario.scene))};e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+    await click('运行当前命令');await click('确认并继续')
+    await wait(`!!$('.objects [data-object="E-001"]')`)
+    await click('E-001');await wait(`$('.objects').innerText.includes('已选 1')`)
+    for(const command of scenario.commands){
+      await js(`(()=>{const e=$('.objects form input');e.value=${JSON.stringify(command)};e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+      await click('预览修改');await click('采用提案');await wait(`!!$('.objects form input:not(:disabled)')`)
+    }
+    await click('撤销');await wait(`!!$('.objects form input:not(:disabled)') && $('.objects').innerText.includes('(220, 1702)')`)
+    await js(`$('.objects').scrollIntoView({block:'start'})`);await capture('object-editor')
+    const current=(await host.ledger.project(project.id)).document.nodes.find(n=>n.kind==='plugin')
+    const state=JSON.parse(await host.ledger.read(project.id,current.plugin.objectVersion.stateRef))
+    report.positions=state.project.instances.map(({id,cx,cy,locked})=>({id,cx,cy,locked}))
+    assert.equal(report.positions[0].cy,1702);assert.equal(report.positions[0].cx,220);assert(report.positions[2].locked)
+    report.passed=true;return
+  }
   if(scenario.mediaKey){
     const offline=openStore(dataDir)
     offline.write('connection','local',{id:'local',baseUrl:'https://offline.invalid',credential:'fixture',models:[{id:'test-image',label:'离线测试渠道',adapter:'openai-images',model:'gpt-image-1',capabilities:['image-to-image']}]})

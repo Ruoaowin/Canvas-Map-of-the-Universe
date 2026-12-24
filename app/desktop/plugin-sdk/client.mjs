@@ -1,5 +1,6 @@
 // RC.1 trusted host client. No worker, filesystem or plugin code is loaded here.
 const rpc = {
+  objects:['selection','propose','preview'],project:['readSnapshot','history'],
   host: ['capabilities'], config: ['get', 'update'],
   agents: ['list', 'open', 'close'], tools: ['list', 'invoke'],
   nodes: ['list', 'create', 'openEditor', 'saveState', 'restore'],
@@ -10,6 +11,7 @@ const rpc = {
 const management = ['pick', 'inspect', 'install', 'list', 'enable', 'disable', 'upgrade', 'rollback', 'uninstall'];
 const studioMethods={media:['capabilities','draft','prepare','get','cancel','reject','retry','bindOutput','confirm'],assets:['readPixels'],images:['prepare','preview','resolve'],documents:['start','get','cancel','collect'],attachments:['import','begin','write','seal','list','export','revoke'],delivery:['request','resolve','receipt']};
 const fields = ['bundleId', 'bundleVersion', 'projectId', 'nodeId', 'revision'];
+Object.assign(studioMethods,{project:['commitPatch','restore'],vision:['capabilities','prepare','confirm','get','reject'],memory:['list','propose','confirm','remove','export']});
 
 function scope(base, updates) {
   const next = { ...base };
@@ -34,7 +36,8 @@ export function createClient(transport, context = {}) {
       return channel(transport, 'exportFiles')({ projectId, nodeId, refs });
     },
   };
-  for (const [group, names] of Object.entries({...rpc,...studioMethods,assets:[...rpc.assets,...studioMethods.assets]})) {
+  for (const group of new Set([...Object.keys(rpc),...Object.keys(studioMethods)])) {
+    const names=[...(rpc[group]||[]),...(studioMethods[group]||[])];
     const methods = {};
     for (const name of names) {
       const method = `${group}.${name}`;
