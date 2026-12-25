@@ -62,7 +62,7 @@ export async function compressVideo(file,{targetBytes=24*1024*1024,onProgress}={
       }catch(error){finish(error)}
     })
     const base=String(file.name||'video').replace(/\.[^.]+$/,'')
-    return new File([result.blob],`${base}-compressed.webm`,{type:result.type,lastModified:Date.now()})
+    return new File([result.blob],`${base}-compressed.${result.type.includes('mp4')?'mp4':'webm'}`,{type:result.type,lastModified:Date.now()})
   } finally {
     URL.revokeObjectURL(objectUrl)
   }

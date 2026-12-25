@@ -174,7 +174,7 @@ async function confirm() {
     const result = await recordVideoElementSegment(videoRef.value, { start: start.value, length: length.value }, {
       onProgress: (value) => { progress.value = value },
     })
-    const file = new File([result.blob], trimmedVideoFileName(sourceFile.name), {
+    const file = new File([result.blob], trimmedVideoFileName(sourceFile.name, result.mime), {
       type: result.mime,
       lastModified: Date.now(),
     })

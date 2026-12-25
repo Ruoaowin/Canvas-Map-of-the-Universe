@@ -48,6 +48,9 @@ export function normalizeVideoTrimSelection({ duration, start = 0, length = VIDE
 export function preferredVideoRecorderMime(MediaRecorderClass = globalThis.MediaRecorder) {
   if (!MediaRecorderClass) return ''
   const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1',
+    'video/mp4',
     'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
     'video/webm',
@@ -233,7 +236,7 @@ export async function recordVideoElementSegment(video, selection, { onProgress }
   })
 }
 
-export function trimmedVideoFileName(name = 'video') {
+export function trimmedVideoFileName(name = 'video', mime = 'video/webm') {
   const base = String(name).replace(/\.[^.]+$/, '') || 'video'
-  return `${base}-clip.webm`
+  return `${base}-clip.${String(mime).includes('mp4') ? 'mp4' : 'webm'}`
 }

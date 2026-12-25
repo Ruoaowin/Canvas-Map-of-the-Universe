@@ -21,5 +21,6 @@ describe('三分钟视频裁剪', () => {
   })
   it('输出名不再误标15秒', () => {
     expect(trimmedVideoFileName('demo.mp4')).toBe('demo-clip.webm')
+    expect(trimmedVideoFileName('demo.mp4', 'video/mp4;codecs=avc1')).toBe('demo-clip.mp4')
   })
 })

@@ -1631,7 +1631,7 @@ async function addFiles(list) {
       break
     }
     const kind = attachmentKind(original)
-    const singleLimit = kind === 'image' ? CREATION_IMAGE_MAX_BYTES : kind === 'video' ? CREATION_VIDEO_MAX_BYTES : CREATION_ATTACHMENT_TOTAL_BYTES
+    const singleLimit = kind === 'image' ? CREATION_IMAGE_MAX_BYTES : kind === 'video' ? (currentMode.value === 'agent' ? Math.min(CREATION_VIDEO_MAX_BYTES, 12 * 1024 * 1024) : CREATION_VIDEO_MAX_BYTES) : CREATION_ATTACHMENT_TOTAL_BYTES
     const remaining = CREATION_ATTACHMENT_TOTAL_BYTES - used
     const targetBytes = Math.min(singleLimit, remaining)
     let candidate = original

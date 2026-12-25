@@ -230,7 +230,9 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       const response = await requestFor(selection, request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal, assertAttachmentAccount });
       return { response, collector: createCustomAgentCollector(config.protocol, endpointMode, onEvent, { completedReply:true }) };
     };
-    const mode = config.agent.endpointMode;
+    // Multimodal relays reliably pass native video through Chat Completions
+    // video_url parts; several Responses translators silently drop input_video.
+    const mode = config.protocol === 'openai' && hasNativeVideo ? 'chat_completions' : config.agent.endpointMode;
     const route = JSON.stringify([selection.connection.id, config.baseUrl, mode, config.agent.model]);
     const withSummary = requestSummary && (mode === 'responses' || mode === 'generate_content') &&
       (summaryCooldown.get(route) || 0) <= Date.now();
