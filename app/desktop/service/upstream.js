@@ -18,6 +18,7 @@ import { generateAudioPreview } from './audio-adapters.js';
 import { generateExtraImage, isExtraImageAdapter } from './extra-image-adapters.js';
 import { desktopError } from './store.js';
 import { taskRequestId } from './tasks.js';
+import { runVideoRead, usesVideoRead } from './video-read.mjs';
 import { prepareReferences } from './reference-images.js';
 import { isExtraVideoAdapter, runExtraVideo, videoReferences, videoResultAuthScheme, videoTaskId } from './video-adapters.js';
 
@@ -212,6 +213,12 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
     const hasNativeVideo = messages.some(message => Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url'));
     if (hasNativeVideo && config.protocol === 'anthropic') throw desktopError('当前 Anthropic 消息协议不接受原生视频输入', 'DESKTOP_VIDEO_INPUT_UNSUPPORTED', 400);
     const key = await getKey(selection);
+    if(hasNativeVideo&&config.protocol==='openai'&&usesVideoRead(config.agent.model)){
+      const url=joinCustomApiUrl(config.baseUrl,'/v1/responses');
+      const headers={'Content-Type':'application/json',...(key?{Authorization:`Bearer ${key}`}:{})};
+      return runVideoRead({model:config.agent.model,messages,reasoningLevel,signal,onEvent,
+        send:(body,deadline)=>requestFor(selection,url,{method:'POST',headers,body,signal:deadline,assertAttachmentAccount})});
+    }
     const build = (endpointMode, withSummary) => {
       const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens, requestSummary:withSummary, reasoningLevel });
       if (!tools.length) delete request.body.tools;

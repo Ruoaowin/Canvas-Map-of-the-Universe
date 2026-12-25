@@ -608,6 +608,21 @@ test('Responses 端点不可用时自动降级到 chat/completions，并保留�
   }
 });
 
+test('隔离环境凭据不可读时明确报告本地故障，视频不外发',async()=>{
+  const dataDir=await mkdtemp(join(tmpdir(),'video-vault-'));
+  let hits=0,service;
+  const provider=createServer((req,res)=>{hits++;res.writeHead(500).end()});
+  provider.listen(0,'127.0.0.1');await once(provider,'listening');
+  try{
+    service=await startDesktopService({dataDir,sessionToken:token,platform:offline,sealSecret:()=> 'fixture',openSecret:()=>{throw Error('private failure detail')}});
+    const send=(path,body,method='POST')=>fetch(service.origin+path,{method,headers:{'x-walangx-desktop-session':token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const setup=await send('/api/desktop/connections/fixture',{protocol:'openai',baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,key:'fixture-only',models:[{id:'test-video',model:'gpt-6.3-astra',adapter:'chat_completions',capabilities:['agent','vision']}]},'PUT');
+    assert.equal(setup.status,200);
+    const res=await send('/api/chat',{modelId:'desktop:test-video',nativeVideoTurn:true,stream:false,messages:[{role:'user',content:'分析脚本',media:{kind:'video',mime:'video/mp4',base64:mp4.toString('base64')}}]});
+    const body=await res.json();assert.equal(body.code,'DESKTOP_VAULT_UNAVAILABLE');assert.equal(res.status,409);assert.doesNotMatch(JSON.stringify(body),/private failure detail/);assert.equal(hits,0);
+  }finally{await service?.close();provider.close();await rm(dataDir,{recursive:true,force:true})}
+});
+
 test('Agent 分析脚本：当前视频直传且不走工具，拒绝索取文字稿的空答复',async()=>{
   const dataDir=await mkdtemp(join(tmpdir(),'studio-native-video-'));
   const requests=[];
@@ -620,7 +635,7 @@ test('Agent 分析脚本：当前视频直传且不走工具，拒绝索取文�
   provider.listen(0,'127.0.0.1');await once(provider,'listening');let service;
   try{
     service=await openService(dataDir,new Set());const req=service.request;
-    await req('/api/desktop/connections/media',{protocol:'openai',baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,models:[{id:'video-agent',model:'gpt-6.3-astra',adapter:'responses',capabilities:['agent','vision']}]},'PUT');
+    await req('/api/desktop/connections/media',{protocol:'openai',baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,models:[{id:'video-agent',model:'native-video-fixture',adapter:'responses',capabilities:['agent','vision']}]},'PUT');
     const media={kind:'video',mime:'video/mp4',base64:mp4.toString('base64')};
     const body={modelId:'desktop:video-agent',nativeVideoTurn:true,stream:false,messages:[{role:'user',content:'旧请求'},{role:'user',content:'分析脚本',media}]};
     const result=await req('/api/chat',body);assert.match(result.content,/镜头推进/);

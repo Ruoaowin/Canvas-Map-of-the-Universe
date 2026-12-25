@@ -310,6 +310,7 @@ async function ensureWorkbenchService() {
         pluginPolicies:JSON.parse(readFileSync(join(root,'plugin-policies.json'),'utf8')),
         pluginWorkerPath: join(runtimeDir,'worker.cjs').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'),
         appVersion: app.getVersion(),
+        modelRegistry:true,
         sealSecret,
         openSecret,
         recordCreativeTask: id => usage.recordCreativeTask(id),

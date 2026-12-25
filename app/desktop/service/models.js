@@ -148,7 +148,7 @@ function platformSupports(model, feature, routes) {
   return effectiveCapabilities(model).operations.includes(platformOperations[feature] || feature);
 }
 
-export function createModelService({ store, credentials, getPlatformCatalog }) {
+export function createModelService({ store, credentials, getPlatformCatalog,registry }) {
   const scriptLibrary = createCallScriptLibrary(store);
   // Only extend the former full native preset. Explicit subsets and later opt-outs stay intact.
   const withMask = row => row && ({ ...row, models: row.models.map(model => {
@@ -247,6 +247,7 @@ export function createModelService({ store, credentials, getPlatformCatalog }) {
         if (previous) pruneRoutes();
       });
       await clearUnusedCredentials();
+      registry?.schedule(next.models.map(m=>m.model));
       return publicConnection(next);
     });
   }
@@ -379,6 +380,7 @@ export function createModelService({ store, credentials, getPlatformCatalog }) {
           });
         }
       });
+      registry?.schedule([...imported.values()].map(m=>m.model));
       return snapshot.length;
     });
   }
@@ -522,7 +524,17 @@ export function createModelService({ store, credentials, getPlatformCatalog }) {
   async function catalog() {
     const cloud = await getPlatformCatalog();
     const custom = modelRows().filter(({ model }) => ADAPTERS[model.adapter]?.kind !== 'audio')
-      .map(({ connection, model }) => customCatalog(connection, model));
+      .map(({ connection, model }) => {
+        const row=customCatalog(connection,model);
+        if(!registry)return row;
+        const {tables,parameters,...profile}=registry.lookup(model.model);
+        return {...row,modelProfile:profile,...(profile.status==='matched'?{
+          ...(profile.contextWindow&&!row.contextWindow?{contextWindow:profile.contextWindow}:{}),
+          ...(profile.maxInput&&!row.maxInputTokens?{maxInputTokens:profile.maxInput}:{}),
+          ...(profile.maxOutput&&!row.maxOutputTokens?{maxOutputTokens:profile.maxOutput}:{}),
+          ...(!model.label||model.label===model.model?{label:profile.name,name:profile.name}:{})
+        }:{})};
+      });
     const { selected } = await eligible('text-to-image');
     const platform = (cloud.models || []).map(row => ({ ...row, source: 'platform', desktopFeatures: FEATURES.filter(feature => platformSupports(row, feature, cloud.routes)) }));
     return { ...cloud, models: [...custom, ...platform], defaultModelId: selected ? optionId(selected) : '' };

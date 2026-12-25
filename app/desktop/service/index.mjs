@@ -12,6 +12,7 @@ import { createDesktopPlatform } from '../platform/platform.mjs';
 import { createSyncRouter } from '../platform/sync.mjs';
 import { createAssetsRouter, dataMedia } from './assets.js';
 import { registerChat } from './chat.js';
+import { createRegistry } from './model-registry.mjs';
 import * as agentImages from './agent-image-context.js';
 import { createImageBatchService } from './batch-image-service.js';
 import { createBatchAcceptanceReviewer } from './batch-acceptance.js';
@@ -42,13 +43,18 @@ const error = (message, code, status) => desktopError(message, code, status);
 
 function openVault(store, sealSecret, openSecret) {
   return {
-    get(id) { const sealed = store.read('encryptedSecret', id)?.sealed; return sealed ? openSecret(sealed) : ''; },
+    get(id) {
+      const sealed = store.read('encryptedSecret', id)?.sealed;
+      if (!sealed) return '';
+      try { return openSecret(sealed); }
+      catch { throw desktopError('当前工作台环境无法解密本地凭据，请在此环境重新配置对应渠道或账号。', 'DESKTOP_VAULT_UNAVAILABLE', 409); }
+    },
     set(id, value) { return store.write('encryptedSecret', id, { sealed: sealSecret(value) }); },
     delete(id) { return store.remove('encryptedSecret', id); },
   };
 }
 
-export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages, pluginTrust = [], pluginWorkerPath, pluginPolicies=[], appVersion }) {
+export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages, pluginTrust = [], pluginWorkerPath, pluginPolicies=[], appVersion, modelRegistry=false }) {
   if (!dataDir || typeof sessionToken !== 'string' || sessionToken.length < 24 || typeof sealSecret !== 'function' || typeof openSecret !== 'function') throw new Error('Desktop service configuration incomplete');
   dataDir = resolve(dataDir);
   const store = openStore(dataDir);
@@ -156,7 +162,16 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     inFlightCatalog = requested;
     try { return await requested.promise; } finally { if (inFlightCatalog === requested) inFlightCatalog = undefined; }
   }
-  const models = createModelService({ store, credentials, getPlatformCatalog: loadPlatformCatalog });
+  const registry=modelRegistry?createRegistry({store,load:typeof modelRegistry==='function'?modelRegistry:undefined}):null;
+  const models = createModelService({ store, credentials, getPlatformCatalog: loadPlatformCatalog, registry });
+  const refreshProfiles=()=>{if(registry)registry.schedule(store.list('connection').flatMap(c=>c.models.map(m=>m.model)))};
+  const profileTimer=registry?setInterval(refreshProfiles,3600000).unref():null;
+  app.post('/api/desktop/model-profile',(req,res)=>{
+    const model=req.body?.model;
+    if(typeof model!=='string'||!model.trim()||model.length>200)throw error('模型标识无效','INVALID_MODEL',400);
+    registry?.schedule([model]);
+    res.set('Cache-Control','no-store').json({ok:true,profile:registry?.lookup(model)??{status:'disabled'},registry:registry?.stats()});
+  });
   const referenceHost = createReferenceHost();
   const readReferencePrefs = () => referencePreferences(store.read('preferences', 'referenceImages'));
   const upstream = createUpstream({ assets, credentials, store, referenceHost });
@@ -345,7 +360,12 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     const matches = previous?.baseUrl === baseUrl && (previous.channelId || previous.protocol === protocol);
     const key = req.body?.key ?? (matches && previous.credential ? await credentials.get(previous.credential) : '');
     if (typeof key !== 'string' || key.length > 4096 || /[\r\n\0]/.test(key)) throw error('API Key 格式无效', 'DESKTOP_MODEL_CONFIG_INVALID', 400);
-    res.json({ ok: true, models: await upstream.discover({ baseUrl, protocol, key: key.trim() }) });
+    const discovered=await upstream.discover({ baseUrl, protocol, key: key.trim() });
+    if(registry&&discovered.length){
+      if(!registry.stats().count)await Promise.race([registry.schedule([discovered[0].id]),new Promise(resolve=>setTimeout(resolve,1200).unref())]);
+      for(const row of discovered){const hit=registry.match(row.id);if(hit.status==='matched')row.archive={name:hit.name,maker:hit.maker,type:hit.type}}
+    }
+    res.json({ ok: true, models:discovered });
   });
   app.post('/api/desktop/connections/:id/probe', async (req, res) => {
     const connection = models.get(req.params.id);
@@ -550,7 +570,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
 
   const server = app.listen(0, '127.0.0.1');
   server.requestTimeout = 300_000;
-  try { await once(server, 'listening'); } catch (reason) { clearInterval(janitor); await sync.close(); await plugins.close(); media.close(); store.close(); throw reason; }
+  try { await once(server, 'listening'); } catch (reason) { clearInterval(profileTimer);await registry?.close();clearInterval(janitor); await sync.close(); await plugins.close(); media.close(); store.close(); throw reason; }
+  refreshProfiles();
   // A busy optional image-host port must not prevent the desktop from starting.
   await referenceHost.configure(readReferencePrefs()).catch(() => {});
   void sync.retry();
@@ -576,6 +597,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
       await assetAnalysis.close();
       await tasks.close();
       await plugins.close();
+      clearInterval(profileTimer);await registry?.close();
       await imageBatches.close();
       await closed;
       await assets.wait();

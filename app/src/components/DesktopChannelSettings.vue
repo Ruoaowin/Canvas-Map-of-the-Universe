@@ -8,6 +8,7 @@ import { studioRequest } from '../utils/desktopStudio.js'
 import CustomSelect from './CustomSelect.vue'
 import DesktopCallPicker from './DesktopCallPicker.vue'
 import DesktopSettingsIcon from './DesktopSettingsIcon.vue'
+import ModelArchiveProfile from './ModelArchiveProfile.vue'
 
 const props = defineProps({ channels: Array, connections: Array, callScriptNames: Object, theme: String, busy: Boolean })
 const emit = defineEmits(['refresh', 'group-saved', 'group-removed', 'scripts-changed'])
@@ -334,7 +335,8 @@ function adapterFor(kind, protocol) {
 function suggestAdapter(name, label) {
   if (isNanoImageModel(name) || isNanoImageModel(label)) return 'gemini-image'
   const found = MODEL_CATALOG.find(row => row.id === name)
-  const kind = found?.categories.find(item => item === 'image' || item === 'video') || (
+  const declared=catalog.value.find(item=>item.id===name)?.archive?.type
+  const kind = found?.categories.find(item => item === 'image' || item === 'video') || (['image','video'].includes(declared)?declared:null) || (
     /(?:^|[-_/])(sora|veo|seedance|kling|video|wan)(?:[-_/\d]|$)/i.test(name) ? 'video'
       : gptImageProfileForName(name) || /(?:image|dall-e|imagen|seedream|seededit|banana|flux)/i.test(name) ? 'image' : 'text'
   )
@@ -525,7 +527,7 @@ function removeModels(rows) {
             <div class="found-head"><strong>拉取结果 · {{ catalog.length }}</strong><input v-model="catalogQuery" aria-label="筛选拉取结果" type="search" placeholder="筛选拉取结果" /><button class="icon-btn" aria-label="关闭拉取结果" type="button" @click="showCatalog = false"><DesktopSettingsIcon name="close" /></button></div>
             <p v-if="!catalogMatches.length">{{ catalog.length ? '没有匹配的模型。' : '可以在上方输入模型名称。' }}</p>
             <ul v-else>
-              <li v-for="row in catalogMatches.slice(0, 60)" :key="row.id"><span :title="row.id">{{ row.id }}</span><button class="action" type="button" :disabled="locked || availableNames.has(row.id)" @click="addModel(row.id, row.label)">{{ availableNames.has(row.id) ? '已添加' : '添加' }}</button></li>
+              <li v-for="row in catalogMatches.slice(0, 60)" :key="row.id"><span :title="row.id">{{ row.id }} <small v-if="row.archive">· {{row.archive.maker}} / {{row.archive.type}}</small></span><button class="action" type="button" :disabled="locked || availableNames.has(row.id)" @click="addModel(row.id, row.label)">{{ availableNames.has(row.id) ? '已添加' : '添加' }}</button></li>
             </ul>
             <p v-if="catalogMatches.length > 60">继续搜索可缩小结果范围。</p>
           </section>
@@ -541,6 +543,7 @@ function removeModels(rows) {
                 <button class="action danger remove-model" type="button" :aria-label="`移除模型 ${row.model}`" :disabled="locked" @click="removeModels([row])"><DesktopSettingsIcon name="bin" />移除</button>
               </div>
               <form v-if="modelDraft?.id === row.id" class="model-config" @submit.prevent="saveModel">
+                <ModelArchiveProfile :model="modelDraft.model" />
                 <label>上游模型名<input v-model.trim="modelDraft.model" maxlength="200" required :disabled="locked" /></label>
                 <label>显示名称<input v-model.trim="modelDraft.label" maxlength="120" :disabled="locked" /></label>
                 <div class="model-method-field">

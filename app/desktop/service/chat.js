@@ -232,11 +232,11 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         stage('input','completed','已读取本轮视频附件');
         stage('analyze','running','按时间顺序分析视频画面与脚本');
         const turns=[{role:'system',content:videoGuide},current];
-        const answer=cloud?await cloudReply(await cloudRequest(turns),()=>{}):await upstream.agent(selection,turns,{signal,tools:[],reasoningLevel,onEvent:()=>{},assertAttachmentAccount:attachmentAccount?.assertCurrent});
+        const answer=cloud?await cloudReply(await cloudRequest(turns),()=>{}):await upstream.agent(selection,turns,{signal,tools:[],reasoningLevel,onEvent:e=>{if(e._videoRead)stage('analyze','running',e._videoRead.kind==='video_metadata_call'?'正在读取视频信息':`按模型请求读取 ${e._videoRead.start}–${e._videoRead.end} 秒`)},assertAttachmentAccount:attachmentAccount?.assertCurrent});
         tasks.queueUsage(`agent-${requestId}`);
         const content=validateVideoAnswer(answer?.content);
         stage('analyze','completed','已返回视频分析');
-        return finish({content,tasks:[]});
+        return finish({content,tasks:[],...(answer.videoRead?{videoRead:answer.videoRead,usage:answer.usage}:{})});
       }
       if (cloud && (last.media || body.videoAnalysis || body.actionId)) {
         const response=await cloudRequest(clean);
