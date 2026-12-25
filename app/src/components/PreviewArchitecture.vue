@@ -349,9 +349,15 @@
                 <ChatMessageImages v-if="message.files?.some(isAgentImage)" :message="message" :scope="imageScope('home')" :original-unavailable="key => imageOriginalUnavailable('home',key)"
                   @open="(index, trigger) => viewChatMessageImage(message,index,trigger,'home')"
                   @attach="reuseChatMessageImage({ ...imageScope('home'), messageId:message.id, index:$event },'home')" />
-                <ul v-if="message.files?.some(file => !isAgentImage(file))" aria-label="附件">
-                  <li v-for="(file, index) in message.files.filter(file => !isAgentImage(file))" :key="file.attachmentId || index">{{ file.originalName || file.name || '附件' }}</li>
-                </ul>
+                <div v-if="message.files?.some(file => !isAgentImage(file))" class="studio-thread-attachments" aria-label="附件">
+                  <template v-for="(file, index) in message.files.filter(file => !isAgentImage(file))" :key="file.attachmentId || index">
+                    <button v-if="file.kind === 'video' || isChatVideoAttachment(file)" type="button" class="studio-thread-video" :title="file.originalName || file.name || '视频附件'" :aria-label="`预览视频 ${file.originalName || file.name || ''}`" @click="openAttachmentPreview({ ...file, kind: 'video', name: file.originalName || file.name || '视频附件' })">
+                      <video :src="file.previewUrl || file.url" muted playsinline preload="auto" disablepictureinpicture aria-hidden="true"></video>
+                      <span class="studio-thread-video-play" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M5.2 3.3v9.4L12.4 8z"/></svg></span>
+                    </button>
+                    <span v-else class="studio-thread-file"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h6l4 4v9H5zM11 3.5v4h4M7.5 11h5m-5 2.5h5"/></svg><span>{{ file.originalName || file.name || '附件' }}</span></span>
+                  </template>
+                </div>
               </article>
               <LalangAssistantMessage v-else-if="visibleChatAccountMessage(message)" class="studio-thread-assistant" :message="message" :can-locate-workflow="hasMessageWorkflow(message)" @locate-workflow="locateMessageWorkflow" :streaming="isLalangReplyActive(message)" :can-retry="canRetryLalangMessage(message)" :copied="chatCopiedId === message.id" @copy="copyLalangMessage" @retry="retryLalangMessage">
                 <ChatMarkdown :text="displayChatContent(message.c)" :streaming="message.status === 'streaming'" />
@@ -26445,6 +26451,16 @@ function closeCanvasToolForm() {
 }
 .studio-thread-user p{margin:0;white-space:pre-wrap}
 .studio-thread-user ul{margin:8px 0 0;padding-inline-start:16px;color:var(--ch-muted);font-size:12px}
+.studio-thread-attachments{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:9px}
+.studio-thread-video{position:relative;display:block;width:72px;height:54px;padding:0;overflow:hidden;border:1px solid rgba(150,184,255,.42);border-radius:11px;background:#10192a;cursor:pointer;box-shadow:0 0 0 1px rgba(120,157,235,.13),0 4px 12px rgba(0,0,0,.22);transition:border-color .15s,transform .15s}
+.studio-thread-video:hover{border-color:rgba(177,205,255,.8);transform:translateY(-1px)}
+.studio-thread-video:focus-visible{outline:2px solid var(--ch-accent,#8ab4ff);outline-offset:2px}
+.studio-thread-video video{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.studio-thread-video-play{position:absolute;left:50%;top:50%;width:25px;height:25px;display:grid;place-items:center;transform:translate(-50%,-50%);border:1px solid rgba(255,255,255,.55);border-radius:50%;background:rgba(10,17,31,.68);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none;backdrop-filter:blur(4px)}
+.studio-thread-video-play svg{width:12px;height:12px;margin-left:1px;fill:currentColor}
+.studio-thread-file{display:inline-flex;align-items:center;gap:5px;max-width:190px;height:28px;padding:0 9px;border:1px solid rgba(142,163,201,.22);border-radius:9px;background:rgba(138,163,208,.09);color:var(--ch-muted);font-size:11px}
+.studio-thread-file>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.studio-thread-file svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
 .studio-thread-assistant{min-width:0;overflow-wrap:anywhere;--ui-text:var(--ch-text);--ui-muted:var(--ch-muted)}
 .studio-thread-assistant .cm-md{font-size:14px;line-height:1.7}
 .studio-thread-assistant .cm-md-code{max-inline-size:100%;background:var(--ch-chip);border-color:var(--ch-card-border);overflow:visible}

@@ -60,7 +60,7 @@ export function buildCustomAgentRequest(config, apiKey, messages, { stream = tru
       const input = turns.flatMap(message => {
         if (message.role === 'tool') return [{ type: 'function_call_output', call_id: message.tool_call_id, output: textOf(message.content) }];
         const entries = [];
-        if (textOf(message.content) || blocks(message.content).some(part => part.image_url)) entries.push({ role: message.role, content: blocks(message.content).map(part => part.image_url ? { type: 'input_image', image_url: part.image_url.url } : { type: message.role === 'assistant' ? 'output_text' : 'input_text', text: part.text || '' }) });
+        if (textOf(message.content) || blocks(message.content).some(part => part.image_url || part.video_url)) entries.push({ role: message.role, content: blocks(message.content).flatMap(part => part.image_url ? [{ type: 'input_image', image_url: part.image_url.url }] : part.video_url?.url ? [{ type: 'input_video', video_url: part.video_url.url }] : [{ type: message.role === 'assistant' ? 'output_text' : 'input_text', text: part.text || '' }]) });
         for (const call of message.tool_calls || []) entries.push({ type: 'function_call', call_id: call.id, name: call.function.name, arguments: call.function.arguments });
         return entries;
       });
