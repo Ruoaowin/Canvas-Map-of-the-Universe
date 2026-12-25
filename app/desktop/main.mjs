@@ -44,6 +44,15 @@ const dataDir = (!app.isPackaged && process.env.WALANGX_DESKTOP_DEV_DATA_DIR) ||
   join(process.env.LOCALAPPDATA || app.getPath('appData'), configuration.release === true ? 'WalangxStudio' : 'WalangxStudioDev')
 mkdirSync(dataDir, { recursive: true, mode: 0o700 })
 app.setPath('userData', dataDir)
+// Outside INSTDIR: the installer replaces its entire contents during upgrades.
+const localWork=app.isPackaged&&!liveRelease?join(dirname(process.execPath),'..',`.${basename(process.execPath,'.exe')}-work`):dataDir
+if(app.isPackaged&&!liveRelease){
+  try{
+    const temp=join(localWork,'temp')
+    mkdirSync(temp,{recursive:true,mode:0o700})
+    app.setPath('temp',temp);process.env.TEMP=process.env.TMP=temp
+  }catch{console.warn('安装目录旁的临时空间不可用，请检查写入权限。')}
+}
 const primaryInstance = app.requestSingleInstanceLock()
 if (!primaryInstance) app.quit()
 
@@ -197,7 +206,7 @@ const installation = installedApp({
 const updateEndpoint = app.isPackaged ? latestEndpoint : String(process.env.WALANGX_UPDATE_ENDPOINT || latestEndpoint).trim()
 const updateCache = { at: 0, value: null, installer: null }
 const UPDATE_CACHE_MS = 30 * 60 * 1000
-const updateDirectory = join(dataDir, 'setup-updates')
+const updateDirectory = join(localWork, 'setup-updates')
 let finishInstall
 let preparingInstall = false
 const updateRequest = electronUpdateRequest({ net, session, whenReady: () => app.whenReady() })

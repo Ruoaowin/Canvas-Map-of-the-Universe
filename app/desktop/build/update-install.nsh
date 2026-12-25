@@ -35,7 +35,25 @@
       ${EndIf}
       ShowWindow $HWNDPARENT ${SW_SHOW}
     ${EndIf}
+    Call StudioCheckSpace
     Call StudioCheckTarget
+  FunctionEnd
+  Function StudioCheckSpace
+    Push $0
+    Push $2
+    SectionGetSize 0 $2
+    !ifdef APP_64_UNPACKED_SIZE
+      StrCpy $2 "${APP_64_UNPACKED_SIZE}"
+    !endif
+    StrCpy $0 112
+    ExecWait '"$PLUGINSDIR\SetupCheck.exe" v${VERSION} space "$INSTDIR" $2' $0
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION|MB_OK "安装已暂停。安装盘、临时盘和系统缓存盘需有至少两倍解压空间。请清理后重试。原版本未替换。" /SD IDOK
+      SetErrorLevel 112
+      Quit
+    ${EndIf}
+    Pop $2
+    Pop $0
   FunctionEnd
   Function StudioCheckTarget
     ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
@@ -105,6 +123,9 @@
     !insertmacro setInstallModePerAllUsers
   ${EndIf}
   Call StudioRestoreDir
+  ${If} ${Silent}
+    Call StudioCheckSpace
+  ${EndIf}
   ${If} ${FileExists} "$INSTDIR\resources\studio-links.txt"
     CopyFiles /SILENT "$INSTDIR\resources\studio-links.txt" "$PLUGINSDIR\studio-links.txt"
   ${EndIf}
@@ -113,6 +134,9 @@
 
 ; Check the actual installation, never terminate a different build with the same name.
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    Call StudioCheckSpace
+  !endif
   ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     Push $0
     studioCheckRunning:

@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, statfs, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { checkUpdateSpace } from './installer-update.mjs'
 
 export function installedApp({ packaged, release, live, executable, version, localAppData }) {
   if (!packaged || !release || live || !localAppData) return null
@@ -23,8 +24,10 @@ async function digest(path) {
 }
 
 export async function prepareHandoff({ installation, helper, installer, asset, directory }) {
-  const disk = await statfs(directory)
-  if (disk.bavail * disk.bsize < asset.size + 64 * 1024 ** 2) throw new Error('更新缓存空间不足，请清理磁盘后重试。')
+  const preflight=async()=>{
+    for(const location of new Set([directory,dirname(installation.executable),process.env.LOCALAPPDATA].filter(Boolean)))await checkUpdateSpace(location,asset.size)
+  }
+  await preflight()
   const work = await mkdtemp(join(directory, 'handoff-'))
   const previous = join(work, 'previous.exe')
   const executable = join(work, 'StudioUpdate.exe')
@@ -36,9 +39,10 @@ export async function prepareHandoff({ installation, helper, installer, asset, d
   // The helper must live outside the directory the NSIS uninstaller replaces.
   await writeFile(executable, await readFile(helper), { flag: 'wx' })
   return async () => {
+    await preflight()
     const args = [String(process.pid), installation.executable, installation.version, installation.scope,
       installation.hash, installer, asset.version, asset.hash]
-    const child = spawn(executable, args, { cwd: work, detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawn(executable, args, { cwd: work, env:{...process.env,TEMP:work,TMP:work}, detached: true, stdio: 'ignore', windowsHide: true })
     let failed = false
     child.once('error', () => { failed = true })
     child.unref()

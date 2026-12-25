@@ -157,6 +157,17 @@ internal static partial class SetupCheck {
         Application.EnableVisualStyles();
         if(args.Length>0 && args[0].StartsWith("v")) {BuildVersion=args[0];args=Array.FindAll(args,x=>x!=BuildVersion);}
         if(args.Length>4 && args[0]=="folder")exe=args[4];
+        if(args.Length>=3 && args[0]=="space") {
+            try {
+                long kb=long.Parse(args[2]);if(kb<=0)return 112;
+                long required=checked(kb*2048L);
+                foreach(var path in new[]{args[1],Path.GetTempPath(),Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)}) {
+                    var disk=new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path)));
+                    if(!disk.IsReady || disk.AvailableFreeSpace<required)return 112;
+                }
+                return 0;
+            }catch{return 112;}
+        }
         if(args.Length>0 && args[0]=="scope") {
             using(var view=ScopeForm(args[1]=="all"))return view.ShowDialog()!=DialogResult.OK?2:((bool)view.Tag?11:10);
         }

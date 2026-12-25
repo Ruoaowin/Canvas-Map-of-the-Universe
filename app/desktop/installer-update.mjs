@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, realpath, rename, unlink, writeFile, statfs } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { disposeResponse, routeDiagnostics } from './update-network.mjs'
@@ -523,6 +523,18 @@ const routeMessage = {
 }
 const controlReason = { pause: new Error('paused'), cancel: new Error('cancelled') }
 
+export async function checkUpdateSpace(directory,size,inspectDisk=statfs){
+  // The feed exposes compressed bytes only. Reserve above the current 536 MiB
+  // footprint; NSIS checks its exact expanded payload again before replacement.
+  const required=2*Math.max(size,640*1024**2)
+  let available
+  try{const disk=await inspectDisk(directory);available=disk.bavail*disk.bsize}catch{}
+  if(!Number.isFinite(available)||!Number.isSafeInteger(required)||available<required){
+    const free=Number.isFinite(available)?`${Math.floor(available/1048576)} MB`:'无法读取'
+    throw Object.assign(new Error(`已暂停更新：${directory} 可用 ${free}，需保留双倍空间（至少 ${Math.ceil(required/1048576)} MB）。清理后继续。`),{code:'UPDATE_SPACE'})
+  }
+}
+
 export function createInstallerUpdate({ directory, notify, installation = null, fetchImpl = plainRequest,
   retryMs = 700, responseMs = 8000, timeoutMs = 15000, speedPolicy = {}, trace = () => {} }) {
   const timing = { responseMs, timeoutMs }
@@ -580,6 +592,8 @@ export function createInstallerUpdate({ directory, notify, installation = null, 
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 })
       await inspect(directory, true)
+      await checkUpdateSpace(directory,asset.size)
+      if(installation&&process.env.LOCALAPPDATA)await checkUpdateSpace(process.env.LOCALAPPDATA,asset.size)
       if (await inspect(target)) {
         publish('verifying')
         if (await verified(target, asset, signal)) {
@@ -722,6 +736,8 @@ export function createInstallerUpdate({ directory, notify, installation = null, 
           resumeRoute = undefined
           publish('cancelled', { received: 0, rollback: '', reason: '', linkHealth: '' })
         } catch { publish('failed', { received, error: '未能清理此更新任务的下载缓存。' }) }
+      } else if(error.code==='UPDATE_SPACE'||error.code==='ENOSPC'){
+        publish('paused',{...retainedDetails,received,reason:'disk-space',linkHealth:'',error:error.code==='UPDATE_SPACE'?error.message:'空间不足，已暂停更新，请清理后继续。'})
       } else if (signal.reason === controlReason.pause) {
         if (!state.rollback && !received && state.targetSource) received = asset.size
         publish('paused', { ...retainedDetails, received, reason: '', linkHealth: '' })

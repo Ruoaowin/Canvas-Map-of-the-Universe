@@ -89,8 +89,8 @@ internal static partial class SetupCheck {
                 string dir=Path.GetFullPath(raw);
                 if(!String.Equals(dir,initial,StringComparison.OrdinalIgnoreCase) && !String.Equals(Path.GetFileName(dir),product,StringComparison.OrdinalIgnoreCase))dir=Path.Combine(dir,product);
                 var disk=new DriveInfo(Path.GetPathRoot(dir));if(!disk.IsReady || dir.Length>220 || File.Exists(dir))throw new IOException();
-                var free=disk.AvailableFreeSpace;ok.Enabled=free>InstallBytes;form.Tag=dir;
-                hint.Text=(ok.Enabled?"可用空间 "+(free/1073741824d).ToString("0.0")+" GB":"磁盘空间不足")+"   ·   需要约 "+Math.Ceiling(InstallBytes/1048576d)+" MB\n"+(Existing(dir)?"检测到旧版，将在原目录更新。":dir);
+                var free=disk.AvailableFreeSpace;ok.Enabled=free>=2*InstallBytes;form.Tag=dir;
+                hint.Text="可用 "+Math.Floor(free/1048576d)+" MB · 双倍预留需 "+Math.Ceiling(2*InstallBytes/1048576d)+" MB\n"+(!ok.Enabled?"安装已暂停，请清理空间或更换目录。":Existing(dir)?"检测到旧版，将在原目录更新。":dir);
             } catch {ok.Enabled=false;hint.Text="请使用可访问的本地目录，路径长度不超过 220 个字符。";}
         };
         input.TextChanged+=validate;validate(null,EventArgs.Empty);
