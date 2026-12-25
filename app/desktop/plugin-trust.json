@@ -18,5 +18,16 @@
     ],
     "version": "1.4.0",
     "archiveSha256": "323212ccd0a734a41aeb340220a2b46eaa1c8003c381cce7f80e0978f45c1de3"
+  },
+  {
+    "publisherId": "studio.tuke",
+    "keyId": "tuke-141-candidate",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAenBA2VP+MrQmPA9kjzzXw9U1lWejVlUgt9ssDXm+LcM=\n-----END PUBLIC KEY-----\n",
+    "fingerprint": "7ceab5f277bb09fafa3df8c0abe9c2f6a77d0019503167828afd478464a5fee8",
+    "bundleIds": [
+      "cn.walangx.tuke"
+    ],
+    "version": "1.4.1",
+    "archiveSha256": "ed0e46a7d1a369141ffce16eed051605b91ecbfa18a2e6377ab931f9cbc645ee"
   }
 ]

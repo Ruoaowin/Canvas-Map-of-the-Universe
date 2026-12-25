@@ -1,5 +1,6 @@
 // 离线更新记录按版本倒序排列。新增版本时在最前面补一条面向用户的简要说明。
 export const desktopUpdateHistory = [
+  { version: '2.1.245', title: '登记图壳1.4.1候选发布者公钥', summary: '信任库保留studio.tuke的1.3.2与1.4.0登记并追加tuke-141-candidate；绑定包cn.walangx.tuke、版本1.4.1、SPKI指纹7ceab5f2…与指定归档SHA-256。已复算指纹和归档摘要并成功验签实际插件包；本次只登记发布信任，不自动安装或启用插件。' },
   { version: '2.1.244', title: '修复全模态原生视频端点错误与会话附件图标丢失', summary: 'Agent原生视频发送遵循模型配置端点：Responses使用input_video携带原始视频数据，Chat Completions使用video_url，不再强制切到Chat端点导致支持全模态的模型报400。会话已发送视频恢复为72×54画面缩略卡、播放图标与点击预览，不再降级为文件名列表；文档保留文件图标。' },
   { version: '2.1.243', title: 'Agent视频改为原生多模态直传不再擅自拆帧', summary: '撤销将视频降级为3张帧图的错误实现，原视频附件不拆分、不作为图片处理。桌面自定义Agent支持时按原始视频内容直传：Gemini走inlineData，OpenAI兼容全模态模型走video_url并在带视频轮次切到Chat Completions端点；无需平台视频分析技能或额外能力库，压缩和三分钟上限保持。' },
   { version: '2.1.242', title: 'Agent视频移除不存在的技能依赖', summary: '移除Agent提交时对未提供的视频分析与脚本技能入口的依赖；该版本临时改为本地提取3张帧图，现已由2.1.243原生视频多模态直传替代。' },
