@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID, createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -357,6 +357,65 @@ test('产品默认 /api/chat 集成：未指定 modelId，真实本地分析、�
     provider?.close()
     await rm(dataDir, { recursive: true, force: true })
   }
+})
+
+test('画布选区视频：不带聊天附件，仅以选中画布素材进入同一默认智能体分析路径', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'walangx-media-agent-selected-'))
+  const token = 'desktop-media-agent-selected-token'
+  let service, provider
+  try {
+    const pre = await analyzeAttachment({ bytes: silentBytes, filename: 'canvas-selected.webm', dataDir: fixtureRoot, request: fullRequest, samples: 8 })
+    const authoring = fixtureAuthoring(pre)
+    const requests = []
+    provider = createServer(async (req, res) => {
+      const chunks = []; for await (const c of req) chunks.push(c)
+      let body = {}; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch {}
+      requests.push({ path: req.url, body })
+      let content
+      if (requests.length === 1) content = JSON.stringify({ walangx: 1, calls: [{ name: VIEW_VIDEO_FRAMES_TOOL, args: {} }] })
+      else {
+        const runId = String(body.messages?.[0]?.content || '').match(/run_id：([A-Za-z0-9_-]+)/)?.[1]
+        content = JSON.stringify({ walangx: 1, calls: [{ name: PUBLISH_TIMELINE_TOOL, args: { ...authoring, run_id: runId } }] })
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    })
+    provider.listen(0, '127.0.0.1'); await once(provider, 'listening')
+    service = await startDesktopService({ dataDir, sessionToken: token, platform: { status: async () => ({ connected: false }) }, sealSecret: text => Buffer.from(text).toString('base64'), openSecret: text => Buffer.from(text, 'base64').toString() })
+    const req = async (path, body, method = body === undefined ? 'GET' : 'POST') => {
+      const response = await fetch(service.origin + path, { method, headers: { 'x-walangx-desktop-session': token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) })
+      const data = await response.json(); assert.ok(response.ok, JSON.stringify(data)); return data
+    }
+    await req('/api/desktop/connections/media-selected', { protocol: 'openai', baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, models: [{ id: 'selected-fixture', model: 'local-fixture-text-protocol', adapter: 'chat_completions', capabilities: ['agent', 'vision'] }] }, 'PUT')
+    const candidate = { source: 'custom', modelId: 'selected-fixture' }
+    await req('/api/desktop/routes/agent', { candidates: [candidate], default: candidate }, 'PUT')
+    // Use the same desktop direct-upload boundary as the canvas media import.
+    const init = await req('/api/canvas/images/direct-upload/init', { name: 'canvas-selected.webm', mime: 'video/webm', size: silentBytes.length }, 'POST')
+    const upload = await fetch(service.origin + init.upload.original.signedUrl, { method: 'PUT', headers: { 'x-walangx-desktop-session': token, 'Content-Type': 'video/webm' }, body: silentBytes })
+    assert.ok(upload.ok)
+    const completed = await req('/api/canvas/images/direct-upload/complete', { id: init.upload.id, name: 'canvas-selected.webm', mime: 'video/webm', size: silentBytes.length, layout: { _duration: 4.8 } }, 'POST')
+    const assetId = completed.item.id
+    assert.ok(assetId)
+    const result = await req('/api/chat', {
+      stream: false, sessionId: 'canvas-session', idempotencyKey: randomUUID(),
+      assistantContext: { mode: 'agent', canvasWorkflow: true, projectId: 'canvas-selected-A', revision: 3, images: [], videos: [{ assetId, name: 'canvas-selected.webm' }], nodes: [{ kind: 'video', title: '画布中的参考视频', text: '', state: '有素材' }], workflows: [] },
+      messages: [{ role: 'user', content: fullRequest }],
+    })
+    assert.match(result.content, /视频分析与创作报告｜canvas-selected\.webm/)
+    assert.match(result.content, /当前素材：canvas-selected\.webm/)
+    assert.match(result.content, /BPM 为空/)
+    assert.equal(requests.length, 2)
+    const firstSystem = String(requests[0].body.messages?.[0]?.content || '')
+    assert.match(firstSystem, /本轮已附真实视频/)
+    assert.match(firstSystem, /canvas-selected\.webm/)
+    assert.match(JSON.stringify(requests[1].body), /data:image\/jpeg;base64,/)
+    const runsRoot = join(dataDir, 'media-agent', 'runs')
+    const runs = (await readdir(runsRoot)).filter(name => existsSync(join(runsRoot, name, 'timeline.json')))
+    assert.equal(runs.length, 1)
+    const timeline = JSON.parse(await readFile(join(runsRoot, runs[0], 'timeline.json'), 'utf8'))
+    assert.equal(timeline.source.filename, 'canvas-selected.webm')
+    assert.equal(timeline.source.sha256, sniffBytesHash(silentBytes))
+    assert.equal(timeline.validation.filter(v => v.status === 'fail').length, 0)
+  } finally { await service?.close(); provider?.closeAllConnections?.(); provider?.close(); await rm(dataDir, { recursive: true, force: true }) }
 })
 
 test('工具失败/模型沉默时保留实测产物、不伪造成功；取消信号终止后续执行', async () => {

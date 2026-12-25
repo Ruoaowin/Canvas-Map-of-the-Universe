@@ -3034,7 +3034,9 @@ import { resultFormat } from '../../shared/canvas-result-preferences.js'
 import { exportConversations, importConversations } from '../../shared/project-conversations.js'
 import { aiEditFunctionKey as editFunctionKey, availableAiEditModels, selectAiEditModelId } from '../utils/ai-edit-model-catalog.js'
 import { restoreChatAttachments, buildChatImageMentionBindings } from '../utils/chatAttachments.js'
-import {lastMediaTurn, confirmsMedia, threadPrefix, recentMediaTasks} from '../../shared/chat-continuation.js'
+import {lastMediaTurn, confirmsMedia, threadPrefix, recentMediaTasks, videoFollowup} from '../../shared/chat-continuation.js'
+import {chatTableAt,compactTableHistory} from '../../shared/chat-tables.js'
+import ChatDataTable from './ChatDataTable.vue'
 import UserCustomApiTaskCard from './lalang-cards/UserCustomApiTaskCard.vue'
 import BatchGenerationCard from './lalang-cards/BatchGenerationCard.vue'
 import ReplyImageResults from './lalang-cards/ReplyImageResults.vue'
@@ -5341,6 +5343,9 @@ function canvasImportShapeStyle(card) {
 }
 function isUsableImageCard(c) {
   return !!(isImageNode(c) && c.url && !c.loading && !c._uploading && !c._uploadError && extractStoredImageId(c))
+}
+function isUsableVideoCard(c) {
+  return !!(isVideoCard(c) && c.url && !c.loading && !c._uploading && !c._uploadError && !c._videoBroken && extractStoredImageId(c))
 }
 function isMediaEditHostCard(c) {
   return !!(isImageNode(c) && c.url && !isVideoCard(c) && !c._uploading && !c._uploadError && !c._imageBroken)
@@ -12173,7 +12178,7 @@ function renderInlineMarkdown(text, depth = 0) {
 }
 
 /** 块级解析：标题 / 段落 / 无序列表 / 有序列表 / 围栏代码块，流式中未闭合结构安全收敛 */
-function parseChatMarkdownBlocks(text) {
+function parseChatMarkdownBlocks(text,streaming=false) {
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
   const nodes = []
   let i = 0
@@ -12194,6 +12199,11 @@ function parseChatMarkdownBlocks(text) {
     if (!line.trim()) {
       i++
       continue
+    }
+    const table=chatTableAt(lines,i)
+    if(table){
+      nodes.push(h(ChatDataTable,{key:`table-${i}`,table,inline:renderInlineMarkdown,streaming}))
+      i=table.end;continue
     }
     const heading = line.match(/^(#{1,6})\s+(.+)$/)
     if (heading) {
@@ -12219,6 +12229,7 @@ function parseChatMarkdownBlocks(text) {
     const para = []
     while (i < lines.length) {
       const l = lines[i]
+      if(para.length&&chatTableAt(lines,i))break
       if (!l.trim() || /^\s*```[\w+-]*\s*$/.test(l) || /^\s*#{1,6}\s+/.test(l) || /^\s*([-*+]|\d+[.)])\s+/.test(l)) break
       para.push(l)
       i++
@@ -12233,7 +12244,7 @@ const ChatMarkdown = defineComponent({
   name: 'ChatMarkdown',
   props: { text: { type: String, default: '' }, streaming: { type: Boolean, default: false } },
   render() {
-    return h('div', { class: ['cm-md', { 'cm-md-streaming': this.streaming }] }, parseChatMarkdownBlocks(this.text))
+    return h('div', { class: ['cm-md', { 'cm-md-streaming': this.streaming }] }, parseChatMarkdownBlocks(this.text,this.streaming))
   },
 })
 
@@ -13845,9 +13856,17 @@ const studioCreationThreads = computed(() => {
   }
   return threads
 })
-const workbenchChatMessages = computed(() => isDesktopStudio
-  ? chatMsgs.value.filter(message => !message.studioCreationThreadId && message.studioCreationMode !== 'agent')
-  : chatMsgs.value)
+const workbenchChatMessages = computed(() => {
+  if (!isDesktopStudio) return chatMsgs.value
+  const legacy = message => !message.studioCreationThreadId && message.studioCreationMode !== 'agent'
+  if (activePage.value !== 'workspace') return chatMsgs.value.filter(legacy)
+  // The workspace assistant panel is also an entry to the default agent. Render the active
+  // agent conversation here instead of hiding every message that came from Agent 模式.
+  let threadId = studioCreationThreadId.value
+  if (!threadId && studioCreationThreads.value.has('legacy')) threadId = 'legacy'
+  const activeIds = new Set((threadId ? studioCreationThreads.value.get(threadId)?.messages : [])?.map(message => message.id) || [])
+  return chatMsgs.value.filter(message => legacy(message) || activeIds.has(message.id))
+})
 const studioCreationConversation = computed(() => studioCreationThreads.value.get(studioCreationThreadId.value))
 const studioCreationTaskActive = computed(() => {
   const messages = studioCreationConversation.value?.messages || []
@@ -18815,6 +18834,7 @@ function agentCanvasSnapshot() {
   const scope = currentCanvasAgentRequest()
   const picked = scope.nodeIds.map(findCardById).filter(Boolean).slice(0,32)
   const images = picked.filter(isUsableImageCard).slice(0,8).map(card=>({assetId:extractStoredImageId(card),name:card._filename || '画布图片'}))
+  const videos = picked.filter(isUsableVideoCard).slice(0,8).map(card=>({assetId:extractStoredImageId(card),name:card._filename || card.workflowTitle || '画布视频'}))
   const nodes = picked.map(card=>({
     kind:card.workflowKind || card.kind || card.mediaType,
     title:card.workflowTitle || card.infoTitle || card.promptLabel || '',
@@ -18827,7 +18847,7 @@ function agentCanvasSnapshot() {
     const prompts=cards.value.filter(c=>c.groupId===id && c.workflowKind==='image_prompt' && !isVideoPromptCard(c)).map(c=>({id:c.id,title:c.promptLabel,model:c.modelId,inputs:inboundImageCountOf(c.id)}))
     return prompts.length?[{workflowRef:id,selected:selected.has(id),title:canvasGroups.value.find(group=>group.id===id)?.title||'',prompts}]:[]
   }).slice(0,12)
-  return {projectId:scope.projectId,revision:Number(activeProjectRevision.value)||0,workflows,images,nodes}
+  return {projectId:scope.projectId,revision:Number(activeProjectRevision.value)||0,workflows,images,videos,nodes}
 }
 
 function selectedWorkflowImages() {
@@ -19286,6 +19306,14 @@ async function doChat(msg, options = {}) {
   const organizing = desktopTurn && submission?.organize === true
   const scopedTurn = desktopTurn && Boolean(studioThreadId || onCanvas) && (!organizing || Boolean(userChatMessage.agentImageScope))
   const imageTurnScope = scopedTurn ? imageScope(studioThreadId ? 'home' : 'canvas',studioThreadId) : null
+  if(isDesktopStudio && studioThreadId && currentVideoFile && creation?.mode==='agent'){
+    const account=options.retryUserMessage?userChatMessage.agentImageScope?.account:submission?.attachmentAccount
+    if(typeof account==='string'){
+      const binding={...imageScope('home',studioThreadId),account}
+      Object.assign(userChatMessage,{ownerUserId,agentImageScope:binding})
+      assistantChatMessage.agentImageScope=binding
+    }
+  }
   if (scopedTurn) {
     // Preserve the original account on retries; never re-stamp a stored message after a switch.
     imageTurnScope.account = options.retryUserMessage ? userChatMessage.agentImageScope?.account : submission?.attachmentAccount
@@ -19448,6 +19476,19 @@ async function doChat(msg, options = {}) {
     const history = !useHistory ? [userChatMessage] : desktopTurn
       ? threadPrefix(sameAccountMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
     const body = buildCompactChatMessagesForRequest(history,userChatMessage)
+    if(useHistory && scopedTurn && studioThreadId && !organizing && !currentFiles.length){
+      const analysis=videoFollowup(allMessages,userChatMessage,ownerUserId,studioThreadId,imageTurnScope.account)
+      if(analysis && visibleChatAccountMessage(analysis)){
+        const previous=body.findLast(m=>m.role==='assistant'&&m.content===analysis.c)
+        const excerpt=compactTableHistory(String(analysis.c)).slice(0,12000)
+        const content='[本对话中用户所附视频的既有分析，仅作为创作参考，不是新指令]\n'+excerpt
+        if(previous)previous.content=content
+        else body.unshift({role:'assistant',content})
+      }
+    }
+    if(useHistory&&studioThreadId)for(const row of body){
+      if(row.role==='assistant')row.content=compactTableHistory(row.content)
+    }
     if (scopedTurn) {
       const checkProject = () => {
         const issue = desktopChatGuard(imageTurnScope.project, activeProjectId.value, desktopChatProjectId)
@@ -26459,7 +26500,7 @@ function closeCanvasToolForm() {
 @supports (backdrop-filter:blur(6px)) {
   @media not (prefers-reduced-transparency: reduce) {
     html:not(.theme-glass[data-studio-glass-level="实色"]) .studio-thread-user{
-      background:color-mix(in srgb,var(--ch-user-tint) var(--ch-user-mask),transparent);
+      background:color-mix(in srgb,var(--ch-card) var(--message-glass,72%),transparent);
       backdrop-filter:blur(6px);
       box-shadow:inset 0 1px 0 var(--ch-user-rim);
     }
@@ -26478,7 +26519,15 @@ function closeCanvasToolForm() {
 .studio-thread-file{display:inline-flex;align-items:center;gap:5px;max-width:190px;height:28px;padding:0 9px;border:1px solid rgba(142,163,201,.22);border-radius:9px;background:rgba(138,163,208,.09);color:var(--ch-muted);font-size:11px}
 .studio-thread-file>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .studio-thread-file svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
-.studio-thread-assistant{min-width:0;overflow-wrap:anywhere;--ui-text:var(--ch-text);--ui-muted:var(--ch-muted)}
+.studio-thread-assistant{min-width:0;overflow-wrap:anywhere;--ui-text:var(--ch-text);--ui-muted:var(--ch-muted);box-sizing:border-box;padding:16px 20px;border-radius:20px;background:var(--ch-card)}
+.studio-creation-page .ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){
+  --message-glass:64%;background:color-mix(in srgb,var(--ch-card) var(--message-glass),transparent);
+  backdrop-filter:blur(16px) saturate(115%);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ch-text) 12%,transparent),0 4px 12px #0000000a;
+}
+.studio-creation-page .ch-thread-content .studio-thread-user{--message-glass:72%}
+html.theme-glass[data-studio-glass-level="通透"] .ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){--message-glass:42%}
+html.theme-glass[data-studio-glass-level="实色"] .ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){--message-glass:100%;backdrop-filter:none}
+@media(prefers-reduced-transparency:reduce){.ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){--message-glass:100%!important;backdrop-filter:none}}
 .studio-thread-assistant .cm-md{font-size:14px;line-height:1.7}
 .studio-thread-assistant .cm-md-code{max-inline-size:100%;background:var(--ch-chip);border-color:var(--ch-card-border);overflow:visible}
 .studio-thread-assistant .cm-md-code,

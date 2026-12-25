@@ -10,6 +10,25 @@ export function threadPrefix(history, current, owner, thread, project) {
   }), current]
 }
 
+// Only reuse the written analysis. Never reattach video bytes or tool receipts.
+export function videoFollowup(rows,current,owner,thread,account){
+  if(!thread||!owner||typeof account!=='string'||current.studioCreationUseHistory===false||current.files?.length)return null
+  const prompt=String(current.studioCreationPrompt||current.c||'')
+  if(!/之前|前面|上面|刚才|刚刚|参考|素材|原片|上个|上一|脚本|分镜|重写|改写|续写|重新输出/.test(prompt)||/不(?:要|用)参考|忽略之前|全新主题/.test(prompt))return null
+  const prefix=threadPrefix(rows,current,owner,thread,'').slice(0,-1)
+  for(let i=prefix.length-1;i>=0;i--){
+    const row=prefix[i]
+    if(row.role!=='user'||!row.files?.length)continue
+    if(!row.files.some(f=>f.kind==='video'||f.type?.startsWith('video/')||f.videoRef))return null
+    const answer=prefix[i+1]
+    if(!answer||answer.role!=='assistant'||answer.parentMessageId!==row.id||answer.ownerUserId!==owner||answer.status!=='completed'||!answer.c||answer.error)return null
+    const matches=m=>m.agentImageScope?m.agentImageScope.account===account:account===''&&m.ownerUserId===owner
+    if(!matches(answer)||(!matches(row)&&!(account===''&&!row.agentImageScope&&!row.ownerUserId&&!answer.agentImageScope)))return null
+    return answer
+  }
+  return null
+}
+
 export function recentMediaTasks(prefix, owner, project) {
   const ids = new Set()
   for (let i=prefix.length-1; i>=0 && ids.size<12; i--) {

@@ -4,7 +4,6 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const desktopRoot = resolve(here, '../..')
 
 export class MediaAgentError extends Error {
   constructor(message, code = 'DESKTOP_MEDIA_ANALYSIS_FAILED', status = 422, detail = '') {
@@ -19,13 +18,17 @@ export class MediaAgentError extends Error {
 /** Resolve the decoder that already ships with the workbench; never depend on the development machine's PATH. */
 export function ffmpegBinary({ required = true } = {}) {
   const file = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+  // Source modules live at desktop/service/media-agent; the esbuild bundle lives at desktop/runtime/service.mjs.
+  const packageRoots = [...new Set([resolve(here, '../..'), resolve(here, '..')])]
   const dirs = [
     process.env.WALANGX_MEDIA_AGENT_FFMPEG_DIR,
     process.env.WALANGX_MEDIA_AGENT_FFMPEG_BINARY ? dirname(process.env.WALANGX_MEDIA_AGENT_FFMPEG_BINARY) : null,
     process.resourcesPath ? join(process.resourcesPath, 'video-tools') : null,
-    join(desktopRoot, 'node_modules', '@seydx', 'node-av-ffmpeg-lgpl-win32-x64'),
-    join(desktopRoot, 'node_modules', '@seydx', 'node-av-ffmpeg-darwin-arm64'),
-    join(desktopRoot, 'node_modules', '@seydx', 'node-av-ffmpeg-linux-x64'),
+    ...packageRoots.flatMap(root => [
+      join(root, 'node_modules', '@seydx', 'node-av-ffmpeg-lgpl-win32-x64'),
+      join(root, 'node_modules', '@seydx', 'node-av-ffmpeg-darwin-arm64'),
+      join(root, 'node_modules', '@seydx', 'node-av-ffmpeg-linux-x64'),
+    ]),
   ].filter(Boolean)
   for (const dir of dirs) {
     const candidate = process.env.WALANGX_MEDIA_AGENT_FFMPEG_BINARY && dir === dirname(process.env.WALANGX_MEDIA_AGENT_FFMPEG_BINARY)

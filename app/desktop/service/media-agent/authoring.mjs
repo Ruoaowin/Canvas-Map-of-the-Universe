@@ -166,7 +166,7 @@ function analysisSection(timeline) {
     const tail = r.tailAnalysis
     if (tail?.probablePlatformOutro) lines.push(`- 片尾复核：frame ${tail.boundaryFrame} @ ${fmt(tail.boundaryTimeS, 3)} s 处帧差 ${fmt(tail.metrics.cutDiff, 2)}、亮度由 ${fmt(tail.metrics.previousBrightness, 1)} 降至 ${fmt(tail.metrics.tailMeanBrightness, 1)}，其后 ${fmt(tail.metrics.tailDurationS, 3)} s 平均帧差仅 ${fmt(tail.metrics.tailMeanDiff, 3)}。这是“可能平台尾页”的估算，不含 OCR/品牌识别；可用保留片尾参数重算。`)
     else lines.push(`- 片尾复核：${tail?.evidenceNote || '未发现满足保守条件的独立片尾样段落，未按固定秒数删除结尾。'}`)
-    lines.push(`- 抽帧与运动：${a.visual?.frameCount} 帧实际解码；逐帧时间戳来源 ${a.visual?.timing?.source || '—'}；共抽 ${a.visual?.sampledFrames?.length || 0} 张带时间戳画面。`)
+    lines.push(`- 抽帧与运动：${a.visual?.frameCount} 帧实际解码；逐帧时间戳来源 ${a.visual?.timing?.source || '—'}；共抽 ${a.visual?.sampleCount ?? a.visual?.sampledFrames?.length ?? 0} 张带时间戳画面。`)
     lines.push(`- 运动密度：全片节奏四分位平均帧差 ${list(a.visual?.motionProfile?.quartiles).map(q => `${q.phase} ${fmt(q.meanDiff, 2)}`).join(' / ')}；帧差峰值只作为动作/转场复核候选，不直接等同硬切。`)
     if (a.visual?.motionCandidates?.length) lines.push(`- 运动复核候选（时间/帧差）：${a.visual.motionCandidates.slice(0, 10).map(c => `${fmt(c.timeS, 3)}s/${fmt(c.meanAbsDiffFromPrevious, 1)}`).join('；')}。`)
   } else if (a.actualType === 'audio') {

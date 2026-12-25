@@ -90,7 +90,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     if (!last) throw desktopError('请输入一条消息');
     const videoTurn=last.media?.kind==='video'&&!body.videoAnalysis&&!body.actionId;
     if(body.nativeVideoTurn&&!videoTurn)throw desktopError('未收到本轮视频附件，已停止发送纯文字请求。','DESKTOP_VIDEO_INPUT_MISSING');
-    const videoGuide=videoTurn?videoAnalysisGuide(last.content):'';
+    const layoutHint='\n长篇分析、对比、分镜等有重复字段时优先用紧凑 Markdown 表格（表头、分隔行、每行列数一致），概览用两列，分镜包含时间码列；表后只写新增结论，不重复逐行展开。用户指定格式优先。';
+    const analysisGuide=videoTurn?videoAnalysisGuide(last.content):'';
+    const videoGuide=analysisGuide?analysisGuide+layoutHint:'';
     const memoryArrival=body.creationMemory===true ? memory?.markArrival() : undefined;
     const memorySession=memoryArrival ? platform.captureMemorySession?.() : undefined;
     const messages=body.turnContext?.history===false ? [last] : supplied.slice(0,supplied.lastIndexOf(last)+1);
@@ -200,24 +202,35 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       // and stay inside runAgent's read → review → validate loop. Generic legacy native-video
       // questions keep their existing direct route.
       let localVideoTurn = false, mediaTurn = null;
-      if (videoTurn && !selection.callScript && localVideoRequested(last.content)) {
+      let selectedCanvasVideo = null;
+      if (!videoTurn && !last.media && !body.pluginContext && body.assistantContext?.canvasWorkflow === true && Array.isArray(body.assistantContext.videos)) {
+        const valid = body.assistantContext.videos
+          .filter(v => typeof v?.assetId === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v.assetId))
+          .map(v => ({ v, record: assets.get(v.assetId) }))
+          .filter(({ record }) => String(record?.mime || '').startsWith('video/'));
+        if (valid.length === 1) selectedCanvasVideo = { assetId: valid[0].v.assetId, name: valid[0].record.name || valid[0].v.name || '画布视频' };
+      }
+      const localVideoSource = !selection.callScript && localVideoRequested(last.content)
+        ? (videoTurn ? last.media : selectedCanvasVideo ? { assetId: selectedCanvasVideo.assetId } : null)
+        : null;
+      if (localVideoSource) {
         localVideoTurn = true;
         signal.throwIfAborted();
-        stage('input','running','读取本轮视频附件');
+        stage('input','running',videoTurn ? '读取本轮视频附件' : '读取选中的画布视频');
         let media;
         try {
-          media = await upstream.readMedia(last.media, signal, 'video');
+          media = await upstream.readMedia(localVideoSource, signal, 'video');
         } catch (error) {
           stage('input','failed',error?.message || '视频读取失败');
           throw error;
         }
         if (!String(media?.mime || '').startsWith('video/') || !media?.bytes?.length) throw desktopError('本轮附件不是可读取的视频文件。','DESKTOP_VIDEO_INPUT_INVALID',422);
         if (media.bytes.length > 64 * 1024 * 1024) throw desktopError('视频分析附件超过 64 MB 本地上限，请压缩或裁剪后重试。','DESKTOP_MEDIA_INPUT_LIMIT',413);
-        stage('input','completed',`已读取本轮视频附件 ${(media.bytes.length / 1024 / 1024).toFixed(2)} MB`);
+        stage('input','completed',`${videoTurn ? '已读取本轮视频附件' : '已读取选中的画布视频'} ${(media.bytes.length / 1024 / 1024).toFixed(2)} MB`);
         stage('analyze','running','本地实测：解码抽帧与起音周期');
         const visionCapable = Array.isArray(selection.model?.capabilities) && selection.model.capabilities.includes('vision');
         mediaTurn = createMediaTurn({
-          bytes: media.bytes, filename: media.name || last.media?.name || '本轮视频.mp4', mime: media.mime,
+          bytes: media.bytes, filename: media.name || selectedCanvasVideo?.name || last.media?.name || '本轮视频.mp4', mime: media.mime,
           dataDir: mediaDataDir || join(tmpdir(), 'walangx-media-agent'), request: String(last.content || ''),
           keepOutro: /保留(?:片尾|尾页|品牌)|包含(?:片尾|尾页)|keep\s*outro/i.test(String(last.content || '')),
           visionCapable,
@@ -371,7 +384,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
             }
             const remembered=memoryTurn?.forReply(clean,inputLength-1,accountId) || { messages:clean, guide:'' };
             const summary=turnContext?.history===false ? '' : String(body.summary||'').trim().slice(0,16000);
-            const systemText=guide+remembered.guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'');
+            const systemText=guide+remembered.guide+(summary?'\n此前对话摘要（仅供参考）\n'+summary:'')+(/分析|对比|脚本|分镜|清单|排期|比较|汇总/.test(last.content)?layoutHint:'');
             if (cloud) {
               // Both transports receive the same budgeted dialogue, current
               // task state, source catalogue and summary. Tool receipts stay in
