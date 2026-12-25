@@ -1,0 +1,662 @@
+{
+  "schemaVersion": "1.0",
+  "authoringSchemaVersion": "1.0",
+  "runId": "20261225-194532437_fc7a4c9d97",
+  "generatedAt": "2026-12-25T19:45:33.056Z",
+  "source": {
+    "filename": "ui-smoke-clip.webm",
+    "mime": "video/webm",
+    "sizeBytes": 259588,
+    "sha256": "fc7a4c9d97fe519e85744f56136d956a42d0a546b7d917f3de4e0d6b499e3a33",
+    "actualType": "video",
+    "extensionMismatch": false
+  },
+  "task": {
+    "request": "分析这个视频，给我一个同样节奏的原创分镜脚本，再写一段梗概向我汇报。",
+    "deliverables": [
+      "analysis",
+      "storyboard",
+      "summary"
+    ],
+    "constraints": [],
+    "assumptions": []
+  },
+  "rhythm": {
+    "totalDurationS": 4.8,
+    "effectiveDurationS": 4.8,
+    "targetDurationS": 4.8,
+    "framePeriodS": 0.033,
+    "contentEndKind": "container_duration_no_drop",
+    "howEffectiveDurationChosen": "未检测到满足保守条件的独立片尾样段落，保留全片。",
+    "tailAnalysis": {
+      "status": "none_detected",
+      "probablePlatformOutro": false,
+      "boundaryFrame": null,
+      "boundaryTimeS": null,
+      "metrics": {
+        "comment": "末端没有持续低动态段可供区分。"
+      }
+    },
+    "bpmEstimate": null,
+    "bpmStatus": "no_audio_stream"
+  },
+  "analysis": {
+    "runId": "20261225-194532437_fc7a4c9d97",
+    "sourceSha256": "fc7a4c9d97fe519e85744f56136d956a42d0a546b7d917f3de4e0d6b499e3a33",
+    "source": "ui-smoke-clip.webm",
+    "actualType": "video",
+    "extensionMismatch": false,
+    "sizeBytes": 259588,
+    "deliverables": [
+      "analysis",
+      "storyboard",
+      "summary"
+    ],
+    "request": "分析这个视频，给我一个同样节奏的原创分镜脚本，再写一段梗概向我汇报。",
+    "media": {
+      "container": "matroska,webm",
+      "durationS": 4.8,
+      "video": {
+        "index": 0,
+        "type": "video",
+        "codec": "vp8",
+        "width": 320,
+        "height": 180,
+        "fps": 30,
+        "rotationDegrees": 0,
+        "details": "vp8, yuv420p(tv, progressive), 320x180, SAR 1:1 DAR 16:9, 30 fps, 30 tbr, 1k tbn"
+      },
+      "audio": null
+    },
+    "rhythm": {
+      "totalDurationS": 4.8,
+      "effectiveDurationS": 4.8,
+      "targetDurationS": 4.8,
+      "framePeriodS": 0.033,
+      "contentEndKind": "container_duration_no_drop",
+      "howEffectiveDurationChosen": "未检测到满足保守条件的独立片尾样段落，保留全片。"
+    },
+    "visual": {
+      "frameCount": 144,
+      "sampleCount": 24,
+      "timing": {
+        "source": "showinfo_pts",
+        "firstPtsS": 0,
+        "lastPtsS": 4.767,
+        "variableFrameRateHandling": "逐帧解码时间戳，不按平均帧率累计"
+      },
+      "atlas": {
+        "artifact": "evidence/atlas/overview.jpg",
+        "timestampsS": [
+          0,
+          0.2,
+          0.4,
+          0.633,
+          0.833,
+          1.033,
+          1.233,
+          1.467,
+          1.667,
+          1.867,
+          2.067,
+          2.267,
+          2.5,
+          2.7,
+          2.9,
+          3.1,
+          3.3,
+          3.533,
+          3.733,
+          3.933,
+          4.133,
+          4.367,
+          4.567,
+          4.767
+        ],
+        "frameIndexes": [
+          0,
+          6,
+          12,
+          19,
+          25,
+          31,
+          37,
+          44,
+          50,
+          56,
+          62,
+          68,
+          75,
+          81,
+          87,
+          93,
+          99,
+          106,
+          112,
+          118,
+          124,
+          131,
+          137,
+          143
+        ],
+        "evidenceIds": [
+          "ev_frame_01",
+          "ev_frame_02",
+          "ev_frame_03",
+          "ev_frame_04",
+          "ev_frame_05",
+          "ev_frame_06",
+          "ev_frame_07",
+          "ev_frame_08",
+          "ev_frame_09",
+          "ev_frame_10",
+          "ev_frame_11",
+          "ev_frame_12",
+          "ev_frame_13",
+          "ev_frame_14",
+          "ev_frame_15",
+          "ev_frame_16",
+          "ev_frame_17",
+          "ev_frame_18",
+          "ev_frame_19",
+          "ev_frame_20",
+          "ev_frame_21",
+          "ev_frame_22",
+          "ev_frame_23",
+          "ev_frame_24"
+        ]
+      },
+      "motionCandidates": [
+        {
+          "evidenceId": "ev_motion_01",
+          "frameIndex": 15,
+          "timeS": 0.5,
+          "meanAbsDiffFromPrevious": 2.8168
+        },
+        {
+          "evidenceId": "ev_motion_02",
+          "frameIndex": 30,
+          "timeS": 1,
+          "meanAbsDiffFromPrevious": 2.7357
+        },
+        {
+          "evidenceId": "ev_motion_03",
+          "frameIndex": 43,
+          "timeS": 1.433,
+          "meanAbsDiffFromPrevious": 2.7122
+        },
+        {
+          "evidenceId": "ev_motion_04",
+          "frameIndex": 72,
+          "timeS": 2.4,
+          "meanAbsDiffFromPrevious": 2.7865
+        },
+        {
+          "evidenceId": "ev_motion_05",
+          "frameIndex": 82,
+          "timeS": 2.733,
+          "meanAbsDiffFromPrevious": 2.9805
+        },
+        {
+          "evidenceId": "ev_motion_06",
+          "frameIndex": 97,
+          "timeS": 3.233,
+          "meanAbsDiffFromPrevious": 3.2448
+        },
+        {
+          "evidenceId": "ev_motion_07",
+          "frameIndex": 105,
+          "timeS": 3.5,
+          "meanAbsDiffFromPrevious": 4.0955
+        },
+        {
+          "evidenceId": "ev_motion_08",
+          "frameIndex": 114,
+          "timeS": 3.8,
+          "meanAbsDiffFromPrevious": 3.0017
+        },
+        {
+          "evidenceId": "ev_motion_09",
+          "frameIndex": 129,
+          "timeS": 4.3,
+          "meanAbsDiffFromPrevious": 3.3194
+        },
+        {
+          "evidenceId": "ev_motion_10",
+          "frameIndex": 139,
+          "timeS": 4.633,
+          "meanAbsDiffFromPrevious": 3.4718
+        }
+      ],
+      "motionProfile": {
+        "bodyMedianDiff": 2.5964,
+        "bodyP90Diff": 3.3355,
+        "activeFrameThreshold": 8,
+        "activeFrameCount": 0,
+        "perSecond": [
+          {
+            "startS": 0,
+            "endS": 1,
+            "frames": 29,
+            "meanDiff": 2.3379,
+            "maxDiff": 2.8168,
+            "meanBrightness": 123.07
+          },
+          {
+            "startS": 1,
+            "endS": 2,
+            "frames": 30,
+            "meanDiff": 2.2695,
+            "maxDiff": 2.7357,
+            "meanBrightness": 123.09
+          },
+          {
+            "startS": 2,
+            "endS": 3,
+            "frames": 30,
+            "meanDiff": 2.5769,
+            "maxDiff": 2.9805,
+            "meanBrightness": 123.15
+          },
+          {
+            "startS": 3,
+            "endS": 4,
+            "frames": 30,
+            "meanDiff": 3.0405,
+            "maxDiff": 4.0955,
+            "meanBrightness": 122.37
+          },
+          {
+            "startS": 4,
+            "endS": 4.8,
+            "frames": 24,
+            "meanDiff": 3.0183,
+            "maxDiff": 3.4718,
+            "meanBrightness": 122.68
+          }
+        ],
+        "quartiles": [
+          {
+            "phase": "opening",
+            "startS": 0,
+            "endS": 1.2,
+            "meanDiff": 2.3502,
+            "peakDiff": 2.8168
+          },
+          {
+            "phase": "early_middle",
+            "startS": 1.2,
+            "endS": 2.4,
+            "meanDiff": 2.3042,
+            "peakDiff": 2.7565
+          },
+          {
+            "phase": "late_middle",
+            "startS": 2.4,
+            "endS": 3.6,
+            "meanDiff": 2.9109,
+            "peakDiff": 4.0955
+          },
+          {
+            "phase": "ending",
+            "startS": 3.6,
+            "endS": 4.8,
+            "meanDiff": 2.9679,
+            "peakDiff": 3.5187
+          }
+        ]
+      },
+      "tailAnalysis": {
+        "status": "none_detected",
+        "probablePlatformOutro": false,
+        "boundaryFrame": null,
+        "boundaryTimeS": null,
+        "metrics": {
+          "comment": "末端没有持续低动态段可供区分。"
+        }
+      }
+    },
+    "audio": {
+      "present": false,
+      "tempo": {
+        "status": "no_audio_stream",
+        "bpmEstimate": null,
+        "reason": "源文件没有音频流；BPM 为空，仅分析画面运动。",
+        "candidates": []
+      },
+      "listening": {
+        "performed": false,
+        "transcript": null,
+        "note": "无音轨，未执行听音或转写。"
+      },
+      "stream": null
+    },
+    "evidenceIds": [
+      "ev_source",
+      "ev_media_probe",
+      "ev_atlas_overview",
+      "ev_frame_01",
+      "ev_frame_02",
+      "ev_frame_03",
+      "ev_frame_04",
+      "ev_frame_05",
+      "ev_frame_06",
+      "ev_frame_07",
+      "ev_frame_08",
+      "ev_frame_09",
+      "ev_frame_10",
+      "ev_frame_11",
+      "ev_frame_12",
+      "ev_frame_13",
+      "ev_frame_14",
+      "ev_frame_15",
+      "ev_frame_16",
+      "ev_frame_17",
+      "ev_frame_18",
+      "ev_frame_19",
+      "ev_frame_20",
+      "ev_frame_21",
+      "ev_frame_22",
+      "ev_frame_23",
+      "ev_frame_24",
+      "ev_motion_01",
+      "ev_motion_02",
+      "ev_motion_03",
+      "ev_motion_04",
+      "ev_motion_05",
+      "ev_motion_06",
+      "ev_motion_07",
+      "ev_motion_08",
+      "ev_motion_09",
+      "ev_motion_10",
+      "ev_tail_analysis",
+      "ev_audio_tempo"
+    ],
+    "limitations": [
+      "本地代码只报告可复算的测量值；画面语义、人物/道具含义、情绪与原创表达由当前产品内智能体依据抽帧证据判断。",
+      "帧差峰值是复核候选，不等同硬切；片尾候选基于低运动、突变和变暗，不做 OCR/品牌识别，可能漏掉非暗色或渐变片尾，也可能把极静的暗色正文结尾当作候选。",
+      "源文件无音轨：BPM 留空，不能推断唱词、对白或配乐。"
+    ]
+  },
+  "reference_review": {
+    "overview": "本轮送入视觉的是工作台内置 ffmpeg 抽取的合成测试图案图集（非真实演员或商业素材）；只描述可见的测试色块/几何图案随时间的运动。",
+    "observations": [
+      {
+        "id": "obs_01",
+        "start_s": 0,
+        "end_s": 4.8,
+        "description": "可见合成测试图案持续变化，具体人物、台词与音乐均不存在于该夹具。",
+        "narrative_function": "用稳定运动测试开场到收束的时间骨架",
+        "evidence_refs": [
+          "ev_frame_01"
+        ]
+      }
+    ],
+    "emotional_arc": [
+      {
+        "phase": "测试推进",
+        "start_s": 0,
+        "end_s": 4.8,
+        "description": "夹具不用于判断真实情绪，仅验证四段结构。",
+        "evidence_refs": [
+          "ev_frame_12"
+        ]
+      }
+    ]
+  },
+  "rhythm_transfer": {
+    "preserved_axes": {
+      "density": "四等分动作密度骨架，用于验证校验器与画布落点",
+      "emotion": "测试信号，不冒充实拍情绪结论"
+    },
+    "anchors": [
+      {
+        "position": "opening",
+        "ref_start_s": 0,
+        "ref_end_s": 1.2,
+        "source_action": "测试图案起始",
+        "narrative_function": "开场建立",
+        "new_action": "第一格开场动作",
+        "new_segment_ids": [
+          1
+        ],
+        "basis": "开场实测帧时间戳",
+        "evidence_refs": [
+          "ev_frame_01"
+        ]
+      },
+      {
+        "position": "middle",
+        "ref_start_s": 1.2,
+        "ref_end_s": 3.6,
+        "source_action": "测试图案持续变化",
+        "narrative_function": "中段推进",
+        "new_action": "第二三格推进",
+        "new_segment_ids": [
+          2,
+          3
+        ],
+        "basis": "中段运动密度",
+        "evidence_refs": [
+          "ev_frame_02"
+        ]
+      },
+      {
+        "position": "ending",
+        "ref_start_s": 3.6,
+        "ref_end_s": 4.8,
+        "source_action": "测试图案末段",
+        "narrative_function": "收束落点",
+        "new_action": "第四格收束动作",
+        "new_segment_ids": [
+          4
+        ],
+        "basis": "有效结尾时间戳",
+        "evidence_refs": [
+          "ev_frame_12"
+        ]
+      }
+    ]
+  },
+  "storyboard": [
+    {
+      "id": 1,
+      "start_s": 0,
+      "end_s": 1.2,
+      "source_action": "合成测试图案第1段",
+      "original_function": "开场建立",
+      "new_visual": "第一格：原创测试画面",
+      "camera": "缓慢推进",
+      "sound": "无音轨源素材：仅提出原创拟音建议，不声称来自原片",
+      "source_evidence_refs": [
+        "ev_frame_01"
+      ]
+    },
+    {
+      "id": 2,
+      "start_s": 1.2,
+      "end_s": 2.4,
+      "source_action": "合成测试图案第2段",
+      "original_function": "推进",
+      "new_visual": "第二格：原创测试画面",
+      "camera": "横移",
+      "sound": "无音轨源素材：仅提出原创拟音建议，不声称来自原片",
+      "source_evidence_refs": [
+        "ev_frame_02"
+      ]
+    },
+    {
+      "id": 3,
+      "start_s": 2.4,
+      "end_s": 3.6,
+      "source_action": "合成测试图案第3段",
+      "original_function": "加压",
+      "new_visual": "第三格：原创测试画面",
+      "camera": "跟拍",
+      "sound": "无音轨源素材：仅提出原创拟音建议，不声称来自原片",
+      "source_evidence_refs": [
+        "ev_frame_03"
+      ]
+    },
+    {
+      "id": 4,
+      "start_s": 3.6,
+      "end_s": 4.8,
+      "source_action": "合成测试图案第4段",
+      "original_function": "收束",
+      "new_visual": "第四格：原创测试画面",
+      "camera": "拉远",
+      "sound": "无音轨源素材：仅提出原创拟音建议，不声称来自原片",
+      "source_evidence_refs": [
+        "ev_frame_04"
+      ]
+    }
+  ],
+  "summary": "四格测试动作由开场建立、推进、加压到收束，覆盖当前实测有效时长；本摘要用于验证默认智能体在画布内的结构化交付与校验。",
+  "summary_structure": {
+    "protagonist": {
+      "text": "测试主角",
+      "segment_ids": [
+        1
+      ]
+    },
+    "inciting_incident": {
+      "text": "测试起点",
+      "segment_ids": [
+        2
+      ]
+    },
+    "climax": {
+      "text": "测试加压",
+      "segment_ids": [
+        3
+      ]
+    },
+    "ending": {
+      "text": "测试收束",
+      "segment_ids": [
+        4
+      ]
+    }
+  },
+  "validation": [
+    {
+      "id": "scope.requested",
+      "check": "交付物范围",
+      "status": "pass",
+      "evidence": "deliverables=analysis, storyboard, summary",
+      "reason": "按用户原话识别交付物。"
+    },
+    {
+      "id": "scope.analysis",
+      "check": "分析交付",
+      "status": "pass",
+      "evidence": "reference_review.overview=67字符, observations=1",
+      "reason": "有语义读片概述和带证据的观察。"
+    },
+    {
+      "id": "scope.summary",
+      "check": "摘要交付",
+      "status": "pass",
+      "evidence": "summary=58字符",
+      "reason": "存在非空摘要。"
+    },
+    {
+      "id": "analysis.grounded_observations",
+      "check": "观察与证据定位",
+      "status": "pass",
+      "evidence": "observations=1; evidenceIds=39",
+      "reason": "每条观察都有时间窗、有效证据编号及描述。"
+    },
+    {
+      "id": "storyboard.non_empty",
+      "check": "分镜非空",
+      "status": "pass",
+      "evidence": "段数=4",
+      "reason": "存在分镜段落。"
+    },
+    {
+      "id": "storyboard.ids",
+      "check": "段号唯一且为正整数",
+      "status": "pass",
+      "evidence": "ids=1, 2, 3, 4",
+      "reason": "段号唯一。"
+    },
+    {
+      "id": "storyboard.start_zero",
+      "check": "首段从 0 开始",
+      "status": "pass",
+      "evidence": "第1段 start_s=0，容差=0.0330s",
+      "reason": "首段起点与 0 的差不超过一帧。"
+    },
+    {
+      "id": "storyboard.positive_duration",
+      "check": "每段时长为正",
+      "status": "pass",
+      "evidence": "4 段全部 end_s > start_s",
+      "reason": "全部为正时长。"
+    },
+    {
+      "id": "storyboard.continuity",
+      "check": "相邻段落首尾衔接（无断档/重叠）",
+      "status": "pass",
+      "evidence": "3 个相邻边界均在容差 0.0330s 内",
+      "reason": "没有超过一帧容差的间隙或重叠。"
+    },
+    {
+      "id": "storyboard.target_end",
+      "check": "末段结束点匹配目标时长",
+      "status": "pass",
+      "evidence": "第4段 end_s=4.8000s，目标=4.8000s，相差=0s，容差=0.0330s",
+      "reason": "末段与目标时长一致（按一帧容差）。"
+    },
+    {
+      "id": "storyboard.required_fields",
+      "check": "原功能/新画面/运镜/声音完整",
+      "status": "pass",
+      "evidence": "所有段落均有原动作、叙事功能、新画面、运镜、声音建议。",
+      "reason": "五个字段均为非空文本。"
+    },
+    {
+      "id": "storyboard.evidence_refs",
+      "check": "分镜引用本次实测证据",
+      "status": "pass",
+      "evidence": "全部引用存在于当前运行证据索引。",
+      "reason": "证据编号全部对应当前分析。"
+    },
+    {
+      "id": "rhythm_transfer.anchors",
+      "check": "开场/中段/结尾三个代表位置",
+      "status": "pass",
+      "evidence": "opening: 0–1.20s → 段1；middle: 1.20–3.60s → 段2/3；ending: 3.60–4.80s → 段4",
+      "reason": "三个位置分别有源动作、叙事功能、新动作、落点与实测证据。"
+    },
+    {
+      "id": "summary.grounded_in_storyboard",
+      "check": "摘要人物/起因/高潮/结局对应分镜",
+      "status": "pass",
+      "evidence": "人物→段1，起因→段2，高潮→段3，结局→段4",
+      "reason": "四个叙事支点均映射到存在的分镜段；语义润色由作者负责。"
+    },
+    {
+      "id": "audio.silence_no_fabricated_bpm",
+      "check": "无音轨时 BPM 留空",
+      "status": "pass",
+      "evidence": "audio.present=false, bpmEstimate=null",
+      "reason": "无音轨、BPM 为空；工具未产生听音或转写记录。"
+    },
+    {
+      "id": "rendered.audio_video_sync",
+      "check": "渲染后成片音画同步",
+      "status": "not_run",
+      "evidence": "status=not_run; renderedAsset=none",
+      "reason": "本流程只交付分析/脚本，未渲染成片；脚本结构校验与渲染后音画同步分别记录。"
+    }
+  ],
+  "rendered_sync": {
+    "status": "not_run",
+    "reason": "本流程只交付分析/脚本，未渲染成片；脚本结构校验与渲染后音画同步分别记录。"
+  },
+  "visionCapable": true,
+  "reportSha256": "d146b374"
+}

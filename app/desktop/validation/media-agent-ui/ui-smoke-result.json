@@ -1,13 +1,13 @@
 {
   "kind": "media-agent-ui-smoke",
-  "startedAt": "2026-12-25T19:38:12.574Z",
-  "status": "failed",
+  "startedAt": "2026-12-25T19:45:06.634Z",
+  "status": "passed",
   "outDir": "E:\\Vel宇宙地图\\app\\desktop\\validation\\media-agent-ui",
   "steps": {
     "seed": {
       "connection": "media-local",
       "route": "agent",
-      "provider": "http://127.0.0.1:52929/v1",
+      "provider": "http://127.0.0.1:15676/v1",
       "storedKey": false
     },
     "welcome": {
@@ -20,89 +20,79 @@
       "defaultAgentShown": true,
       "agentModeShown": true,
       "modelConfigured": true
+    },
+    "selectedCanvasVideo": {
+      "cardCount": 1,
+      "selected": true,
+      "chatAttachmentCount": 0
+    },
+    "workspace": {
+      "url": "walangx-studio://workbench/arch-preview",
+      "hasCanvasDock": true,
+      "assistantOpened": true,
+      "defaultAgentGreetingShown": true,
+      "noPluginRoleChosen": true
+    },
+    "videoAnalysis": {
+      "uiShowsAnalysis": true,
+      "uiShowsStoryboard": true,
+      "uiShowsSummary": true,
+      "uiSaysNoAudioBpmEmpty": true,
+      "simulatedModelRequests": 3,
+      "imageActuallySentToModel": true,
+      "validationFeedbackReturned": true,
+      "persistedTimeline": true,
+      "sourceWasSelectedCanvasVideo": true,
+      "runId": "20261225-194532437_fc7a4c9d97",
+      "storyboardSegments": 4,
+      "validated": 15,
+      "failedChecks": 0,
+      "renderedSync": "not_run"
+    },
+    "canvasWrite": {
+      "requestCount": 1,
+      "editableTitlesVisible": 4,
+      "titles": [
+        "可编辑分镜卡 1",
+        "可编辑分镜卡 2",
+        "可编辑分镜卡 3",
+        "可编辑分镜卡 4"
+      ],
+      "savedAndAuditedInUi": true,
+      "didNotSubmitGeneration": true
+    },
+    "undoRedo": {
+      "before": 4,
+      "afterUndo": 0,
+      "afterRedo": 4,
+      "singleEditUndo": true,
+      "redoRestored": true
+    },
+    "reopen": {
+      "editableTitlesVisible": 4,
+      "titles": [
+        "可编辑分镜卡 1",
+        "可编辑分镜卡 2",
+        "可编辑分镜卡 3",
+        "可编辑分镜卡 4"
+      ],
+      "persisted": true
     }
   },
   "simulatedModel": true,
   "note": "真实 Electron 渲染与本地桌面服务；模型为本地脚本化端点，不调用或计费真实模型。",
-  "error": {
-    "message": "locator.waitFor: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('.canvas-card.is-video').first() to be visible\u001b[22m\n",
-    "stack": "locator.waitFor: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('.canvas-card.is-video').first() to be visible\u001b[22m\n\n    at E:\\Vel宇宙地图\\app\\desktop\\scripts\\media-agent-ui-smoke.mjs:149:55",
-    "uiTextTail": "Vel · 无限画布 · Ai本地创意工具\nv2.1.260\n☀\n右键添加节点\n双击空白处可聚焦画布\n拖拽图片或视频\n快速加入你的创作空间\n↶\n↷\n−\n100%\n+\n适应\n重置\n信息\n网格吸附\n地图\n画布地图\n操作\n画布操作\nCtrl + 滚轮\n缩放\n滚轮\n上下移动\n鼠标左键长按\n框选\n空格 + 左键拖动\n移动画布\n画布\n\n图片生成与编辑",
-    "chatDom": null,
-    "uiConsole": [
-      "error: TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))\n    at Array.from (<anonymous>)\n    at gD (walangx-studio://workbench/assets/ArchPreview-BJMtvErX.js:65:33709)\n    at IA (walangx-studio://workbench/assets/ArchPreview-BJMtvErX.js:329:3516)\n    at KI (walangx-studio://workbench/assets/ArchPreview-BJMtvErX.js:333:68604)\n    at cn (walangx-studio://workbench/assets/index-urmvaOHn.js:2:20002)\n    at ln (walangx-studio://workbench/assets/index-urmvaOHn.js:2:20070)\n    at HTMLInputElement.n (walangx-studio://workbench/assets/index-urmvaOHn.js:2:73247)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
-      "error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)"
-    ],
-    "uiResponses": [
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A509",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A508",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A502",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A501",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A518",
-        "status": 502,
-        "body": "{\"error\":\"aborted\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A495",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A491",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A490",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A489",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      },
-      {
-        "url": "walangx-studio://workbench/api/desktop/prompts/cover/upma-gpt-image-2%3A488",
-        "status": 502,
-        "body": "{\"error\":\"请求已停止或超时\"}"
-      }
-    ],
-    "modelRequests": []
-  },
-  "finishedAt": "2026-12-25T19:38:51.377Z",
+  "finishedAt": "2026-12-25T19:45:48.327Z",
   "artifacts": {
     "screenshots": [
       "01-canvas-default-agent.png",
-      "99-failure.png"
+      "01a-selected-canvas-video.png",
+      "01b-infinite-canvas-agent-mode.png",
+      "02-selected-video-before-send.png",
+      "03-default-agent-analysis-result.png",
+      "04-followup-storyboard-on-canvas.png",
+      "05-after-undo.png",
+      "06-after-redo.png",
+      "07-after-reload.png"
     ]
   }
 }

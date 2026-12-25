@@ -129,6 +129,8 @@ test('错误扩展名按实际结构分流；损坏媒体给出可定位失败�
   assert.equal(wrongImage.image.width, 1)
   assert.equal(sniffBytes(movingBytes.subarray(0, 4096), 'notes.txt').kindHint, 'media')
   assert.equal(localVideoRequested('分析脚本'), false)
+  assert.equal(localVideoRequested('把刚才的分镜放到画布上'), false)
+  assert.equal(localVideoRequested('分析这个视频，给我一个同样节奏的原创分镜脚本'), true)
 
   const broken = Buffer.concat([movingBytes.subarray(0, 80), Buffer.alloc(0)])
   const before = Buffer.from(broken)
@@ -263,7 +265,6 @@ test('默认智能体工具循环：自主看图→提交→校验失败定位�
       return scripted[round++] || { native: false, tools: offered, content: 'unexpected', textDecision: { content: 'unexpected', calls: [] } }
     },
   })
-  if (process.env.MEDIA_AGENT_TEST_DEBUG) console.log('UNIT_DEBUG', JSON.stringify({ round, feedbacks: feedbacks.map(f => ({ calls: f.calls, keys: Object.keys(f.values?.[0] || {}), error: f.values?.[0]?.error })) }))
   assert.equal(round, 3, 'must read image, attempt once, correct validation and succeed')
   assert.equal(result.mediaAuthored, true)
   assert.match(result.content, /## 二、同节奏原创分镜/)
@@ -324,7 +325,6 @@ test('产品默认 /api/chat 集成：未指定 modelId，真实本地分析、�
       messages: [{ role: 'user', content: fullRequest, media: { kind: 'video', mime: 'video/mp4', base64: silentBytes.toString('base64') } }],
     }
     const result = await req('/api/chat', payload)
-    if (process.env.MEDIA_AGENT_TEST_DEBUG) console.log('SERVICE_DEBUG', JSON.stringify(requests.map(r => ({ path: r.path, keys: Object.keys(r.body), messages: r.body.messages?.map(m => ({ role: m.role, type: typeof m.content, parts: Array.isArray(m.content) ? m.content.map(p => p.type) : undefined, len: typeof m.content === 'string' ? m.content.length : undefined, imageHead: Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url').map(p => String(p.image_url?.url || '').slice(0, 35)) : undefined })) }))))
     assert.match(result.content, /## 一、素材与实测证据/)
     assert.match(result.content, /## 二、同节奏原创分镜/)
     assert.match(result.content, /## 三、汇报梗概/)

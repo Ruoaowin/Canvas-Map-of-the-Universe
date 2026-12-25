@@ -203,8 +203,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       // questions keep their existing direct route.
       let localVideoTurn = false, mediaTurn = null;
       let selectedCanvasVideo = null;
-      if (!videoTurn && !last.media && !body.pluginContext && body.assistantContext?.canvasWorkflow === true && Array.isArray(body.assistantContext.videos)) {
-        const valid = body.assistantContext.videos
+      const selectedVideoContext = Array.isArray(body.turnContext?.videos) ? body.turnContext.videos : Array.isArray(body.assistantContext?.videos) ? body.assistantContext.videos : [];
+      if (!videoTurn && !last.media && !body.pluginContext && body.assistantContext?.canvasWorkflow === true && selectedVideoContext.length) {
+        const valid = selectedVideoContext
           .filter(v => typeof v?.assetId === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v.assetId))
           .map(v => ({ v, record: assets.get(v.assetId) }))
           .filter(({ record }) => String(record?.mime || '').startsWith('video/'));

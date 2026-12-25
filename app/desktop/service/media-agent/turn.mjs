@@ -8,6 +8,9 @@ export const PUBLISH_TIMELINE_TOOL = 'submit_creative_timeline'
 
 export function localVideoRequested(request = '') {
   const value = String(request || '')
+  // A follow-up that puts the already validated storyboard onto the canvas is a canvas command,
+  // never a reason to decode/re-analyse the still-selected source video again.
+  if (/把.{0,16}(?:分镜|脚本|结果|刚才).{0,10}(?:放到|放在|写入|写到|添加|保存|上).{0,8}画布|写入画布|放到画布|上画布/.test(value)) return false
   // Requests for structured local evidence/creative work enter the upgraded default-agent loop.
   // A bare legacy "分析脚本" still keeps the established native-video path unless it also asks for this capability.
   return /(?:分析|拆解|解读|复盘|拉片).{0,12}(?:视频|这条|这段|这个片)|(?:视频|这段).{0,8}(?:分析|拆解|解读|复盘)|同节奏|同样.{0,2}节奏|原创.{0,8}(?:分镜|脚本)|分镜|逐镜|梗概|摘要|概述|总结|概括|汇报|拉片|animat|storyboard|transcri(?:be|pt)|synopsis|summary/i.test(value)

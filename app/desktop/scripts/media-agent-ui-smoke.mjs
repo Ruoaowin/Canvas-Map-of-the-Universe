@@ -143,9 +143,14 @@ try {
   await page.locator('button[aria-label="画布"]').first().click()
   await page.waitForTimeout(2200)
   // Import a real local video as a normal canvas node, then select that node (no chat attachment).
-  await page.mouse.click(1400, 800, { button: 'right' })
-  await page.locator('.canvas-context-item', { hasText: '上传媒体' }).click()
-  await page.locator('input.canvas-node-file-input[accept="image/*,video/mp4,video/webm,video/ogg"]').first().setInputFiles(clip)
+  await page.evaluate(({ base64 }) => {
+    const binary = atob(base64), bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([bytes], 'ui-smoke-clip.webm', { type: 'video/webm' }))
+    const target = document.querySelector('#grid-result-zone')
+    for (const type of ['dragenter', 'dragover', 'drop']) target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: 1400, clientY: 800 }))
+  }, { base64: bytes.toString('base64') })
   await page.locator('.canvas-card.is-video').first().waitFor({ state: 'visible', timeout: 30000 })
   await page.waitForTimeout(1600)
   await page.locator('.canvas-card.is-video').first().click({ position: { x: 110, y: 90 } })
@@ -188,6 +193,8 @@ try {
   report.steps.videoAnalysis.renderedSync = saved?.timeline?.rendered_sync?.status || null
   if (!report.steps.videoAnalysis.persistedTimeline) throw new Error('UI 返回了报告但未找到持久化 timeline.json')
   if (report.steps.videoAnalysis.failedChecks !== 0) throw new Error('持久化 timeline 含失败校验')
+  await writeFile(join(outDir, 'example-report.md'), saved.report, 'utf8')
+  await writeFile(join(outDir, 'example-timeline.json'), JSON.stringify(saved.timeline, null, 2) + '\n', 'utf8')
 
   // Follow-up through the same default composer: existing plan_canvas_workflow path writes editable info nodes.
   await composer.fill(FOLLOW)
@@ -213,6 +220,8 @@ try {
   await page.screenshot({ path: join(outDir, '05-after-undo.png'), fullPage: false })
   await page.keyboard.press('Control+y')
   await page.waitForTimeout(900)
+  await page.locator('button[aria-label="适应全部"]').click().catch(() => {})
+  await page.waitForTimeout(800)
   const titlesAfterRedo = await editableTitles()
   await page.screenshot({ path: join(outDir, '06-after-redo.png'), fullPage: false })
   report.steps.undoRedo = { before: titlesAfterWrite.length, afterUndo: titlesAfterUndo.length, afterRedo: titlesAfterRedo.length, singleEditUndo: titlesAfterUndo.length === 0, redoRestored: titlesAfterRedo.length === 4 }
@@ -228,6 +237,8 @@ try {
   }
   if (!(await page.locator('[contenteditable="true"][aria-label="浪浪消息输入"]').isVisible().catch(() => false))) await page.locator('.ws-dock-orb').first().click({ force: true }).catch(() => {})
   await page.waitForTimeout(1200)
+  await page.locator('button[aria-label="适应全部"]').click().catch(() => {})
+  await page.waitForTimeout(900)
   const titlesAfterReload = await editableTitles()
   await page.screenshot({ path: join(outDir, '07-after-reload.png'), fullPage: false })
   report.steps.reopen = { editableTitlesVisible: titlesAfterReload.length, titles: titlesAfterReload, persisted: titlesAfterReload.length === 4 }

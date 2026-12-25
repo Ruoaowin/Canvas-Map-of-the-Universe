@@ -19512,7 +19512,7 @@ async function doChat(msg, options = {}) {
       uploadTurns:scopedTurn || studioThreadId ? [] : history.slice(0,-1).filter(m=>m.role==='user' && m.files?.length).slice(-4).reverse().map(m=>m.id),
       earlier:history.slice(0,-7).filter(m=>visibleChatAccountMessage(m) && !m.accountCard && !m.balance && !m.recharge && !m.customApi)
         .slice(-16).map(m=>({role:m.role,text:displayChatContent(m.c).slice(0,500)})),
-      selection:(scope?.images || []).map(image=>image.assetId), nodes:scope?.nodes || [],
+      selection:(scope?.images || []).map(image=>image.assetId), videos:scope?.videos || [], nodes:scope?.nodes || [],
       workflows:scope?.workflows || [],canvasRevision:scope?.revision,
     } : undefined
     // 首页可选上下文窗口与自动压缩：超出预算时先丢最早的对话，再补一条说明。
@@ -26496,15 +26496,20 @@ function closeCanvasToolForm() {
 .main-area{flex:1;display:flex;flex-direction:column;overflow:hidden}
 .page{display:none;flex-direction:column;height:100%;position:relative}.page.active{display:flex}
 .studio-creation-page{min-height:0;overflow:hidden}
-.studio-thread-user{align-self:flex-end;width:fit-content;max-width:min(80%,680px);padding:12px 16px;border-radius:20px;background:var(--ch-user-solid);color:var(--ch-text);overflow-wrap:anywhere}
+.studio-thread-user{align-self:flex-end;width:fit-content;max-width:min(80%,680px);padding:12px 16px;border-radius:20px;background:var(--ch-user-solid,#34353b);color:var(--ch-text);overflow-wrap:anywhere}
+.ch-home.is-light .studio-thread-user{--bubble-base:var(--ch-card,#fff);--ch-user-solid:color-mix(in srgb,var(--ch-card,#fff) 94%,#64748b)}
 @supports (backdrop-filter:blur(6px)) {
   @media not (prefers-reduced-transparency: reduce) {
     html:not(.theme-glass[data-studio-glass-level="实色"]) .studio-thread-user{
-      background:color-mix(in srgb,var(--ch-card) var(--message-glass,72%),transparent);
-      backdrop-filter:blur(6px);
-      box-shadow:inset 0 1px 0 var(--ch-user-rim);
+      --bubble-tint:52%;
+      background:radial-gradient(ellipse 68% 80% at 12% 0%,rgb(255 255 255 / .16),transparent 68%),
+        linear-gradient(145deg,rgb(255 255 255 / .07),transparent 46%,rgb(144 198 255 / .095)),
+        color-mix(in srgb,var(--bubble-base,var(--ch-card,#242527)) var(--bubble-tint),transparent);
+      backdrop-filter:blur(20px) saturate(148%);
+      box-shadow:inset 0 1px 0 rgb(255 255 255 / .34),inset 1px 0 0 rgb(255 255 255 / .13),inset 0 -1px 0 rgb(180 220 255 / .21),inset -1px 0 0 rgb(255 255 255 / .10),inset 0 -4px 10px rgb(124 173 255 / .07),0 3px 10px rgb(0 12 36 / .09);
     }
-    html.theme-glass[data-studio-glass-level="通透"] .studio-thread-user{--ch-user-mask:5%}
+    html:not(.theme-glass[data-studio-glass-level="实色"]) .ch-home.is-light .studio-thread-user{--bubble-tint:68%}
+    html.theme-glass[data-studio-glass-level="通透"] .ch-home.is-conversation .studio-thread-user{--bubble-tint:32%}
   }
 }
 .studio-thread-user p{margin:0;white-space:pre-wrap}
@@ -26519,15 +26524,7 @@ function closeCanvasToolForm() {
 .studio-thread-file{display:inline-flex;align-items:center;gap:5px;max-width:190px;height:28px;padding:0 9px;border:1px solid rgba(142,163,201,.22);border-radius:9px;background:rgba(138,163,208,.09);color:var(--ch-muted);font-size:11px}
 .studio-thread-file>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .studio-thread-file svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
-.studio-thread-assistant{min-width:0;overflow-wrap:anywhere;--ui-text:var(--ch-text);--ui-muted:var(--ch-muted);box-sizing:border-box;padding:16px 20px;border-radius:20px;background:var(--ch-card)}
-.studio-creation-page .ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){
-  --message-glass:64%;background:color-mix(in srgb,var(--ch-card) var(--message-glass),transparent);
-  backdrop-filter:blur(16px) saturate(115%);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ch-text) 12%,transparent),0 4px 12px #0000000a;
-}
-.studio-creation-page .ch-thread-content .studio-thread-user{--message-glass:72%}
-html.theme-glass[data-studio-glass-level="通透"] .ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){--message-glass:42%}
-html.theme-glass[data-studio-glass-level="实色"] .ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){--message-glass:100%;backdrop-filter:none}
-@media(prefers-reduced-transparency:reduce){.ch-thread-content :is(.studio-thread-user,.studio-thread-assistant){--message-glass:100%!important;backdrop-filter:none}}
+.ch-thread-content .studio-thread-assistant{min-width:0;overflow-wrap:anywhere;--ui-text:var(--ch-text);--ui-muted:var(--ch-muted);padding:0;border:none;border-radius:0;background:transparent;box-shadow:none;backdrop-filter:none}
 .studio-thread-assistant .cm-md{font-size:14px;line-height:1.7}
 .studio-thread-assistant .cm-md-code{max-inline-size:100%;background:var(--ch-chip);border-color:var(--ch-card-border);overflow:visible}
 .studio-thread-assistant .cm-md-code,
