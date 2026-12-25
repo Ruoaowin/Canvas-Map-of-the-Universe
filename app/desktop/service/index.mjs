@@ -503,6 +503,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
     materialCatalog:assetCatalog,
     materialAnalysis:assetAnalysis,
     localPathMaterials,
+    mediaDataDir:dataDir,
     imageBatches: typeof agentImageContracts.resolveAgentAccount === 'function' ? imageBatches : null,
     resolveTurnImages: agentImageContracts.resolveAgentTurnImages, resolveAccount: agentImageContracts.resolveAgentAccount });
   agentImages.registerMessageImageLookup(app, { store, assets, projects, platform });

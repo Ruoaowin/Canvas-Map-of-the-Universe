@@ -31,8 +31,15 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg><span>记忆</span>
           </button>
         </header>
-        <div v-if="conversationTitle" ref="threadViewport" class="ch-thread-scroll" tabindex="0" aria-label="对话消息">
-          <div ref="threadContent" class="ch-thread-content"><slot name="conversation" /></div>
+        <div v-if="conversationTitle" class="ch-thread-frame">
+          <div ref="threadViewport" class="ch-thread-scroll" :class="{'fade-top':threadScroll.fadeTop.value,'fade-bottom':threadScroll.fadeBottom.value}" tabindex="0" aria-label="对话消息">
+            <div ref="threadContent" class="ch-thread-content"><slot name="conversation" /></div>
+          </div>
+          <button v-if="threadScroll.fadeBottom.value && !threadScroll.atBottom.value" type="button" class="ch-latest" aria-label="回到对话底部" title="回到对话底部" @click="threadScroll.jumpToLatest">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path v-for="y in [3,9,15]" :key="y" :d="`M6 ${y}l6 5 6-5`" />
+            </svg>
+          </button>
         </div>
 
         <form class="ch-composer" data-ch="composer" @submit.prevent="submit" @dragover="allowChatImageDrop" @drop="onMessageImageDrop">
@@ -3070,7 +3077,27 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 }
 .ch-thread-action:hover:not(:disabled) { background: color-mix(in srgb, var(--ch-card) 90%, var(--ch-text)); }
 .ch-thread-action:disabled, .ch-history button:disabled { opacity: .5; cursor: default; }
-.ch-thread-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.ch-thread-frame { position:relative; min-width:0; min-height:0; }
+.ch-thread-scroll { height:100%; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:none; }
+.ch-thread-scroll.fade-top { --fade-start:transparent; }
+.ch-thread-scroll.fade-bottom { --fade-end:transparent; }
+.ch-thread-scroll:is(.fade-top,.fade-bottom) {
+  --fade-span:min(36px,15%);
+  mask-image:linear-gradient(to bottom,var(--fade-start,#000),#000 var(--fade-span),#000 calc(100% - var(--fade-span)),var(--fade-end,#000));
+}
+.ch-thread-frame .ch-latest {
+  position:absolute; z-index:3; right:clamp(8px,5.6%,56px); bottom:0; width:44px; height:44px; padding:0; display:grid; place-items:center;
+  border-radius:50%; border:1px solid #85dcff80; color:#c1f6ff; background:radial-gradient(ellipse at 50% 105%,#2264b8a8,transparent 70%),#101a32ec;
+  box-shadow:0 3px 14px #03091d55,inset 0 0 12px #4b83ff36; cursor:pointer;transition:transform .18s ease,box-shadow .18s ease;
+}
+.ch-latest svg { width:23px;height:23px; filter:drop-shadow(0 0 4px #36dfff); }
+.ch-latest path { animation:ch-waterfall 1.45s ease-in-out infinite; }
+.ch-latest path:nth-child(2){animation-delay:.17s}
+.ch-latest path:nth-child(3){animation-delay:.34s}
+@keyframes ch-waterfall{0%,65%,100%{opacity:.36;transform:translateY(-1px)}32%{opacity:1;transform:translateY(1px)}}
+.ch-thread-frame .ch-latest:hover { transform:translateY(-2px);box-shadow:0 0 18px #45bdff77,inset 0 0 12px #468fff66; }
+.ch-thread-frame .ch-latest:focus-visible{outline:2px solid #73deff;outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.ch-latest path{animation:none}.ch-thread-frame .ch-latest{transition:none}}
 .is-conversation .ch-scroll::-webkit-scrollbar,
 .ch-thread-scroll::-webkit-scrollbar { display: none; }
 .ch-thread-scroll:focus-visible { outline: 2px solid var(--ch-accent); outline-offset: -2px; border-radius: 8px; }

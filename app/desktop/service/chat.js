@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { desktopError } from './store.js';
 import { videoAnalysisGuide,validateVideoAnswer } from './video-analysis-turn.mjs';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
@@ -11,6 +13,7 @@ import { createTurnAssetResolver } from './turn-asset-resolver.js';
 import { reconcileDelivery, renderDeliveryReceipt } from './delivery-receipt.js';
 import { normalizeReasoningLevels } from '../../shared/reasoning-levels.js';
 import { createTextToolScanner, parseTextToolReply } from './chat-tool-protocol.js';
+import { createMediaTurn, localVideoRequested } from './media-agent/turn.mjs';
 
 // Only display text and cost metadata are forwarded. The platform cannot supply local execution receipts.
 async function cloudReply(response, onEvent) {
@@ -76,7 +79,7 @@ function fallbackReason(error) {
 }
 
 export function registerChat(app, { store, models, upstream, platform, tasks, assets, projects, plugins, memory, resolveMemoryAccount,
-  imageBatches, selection: mediaSelection, awareness = null, materialCatalog = null, materialAnalysis = null, localPathMaterials = null, resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
+  imageBatches, selection: mediaSelection, awareness = null, materialCatalog = null, materialAnalysis = null, localPathMaterials = null, mediaDataDir = '', resolveAccount = resolveAgentAccount, resolveTurnImages = resolveAgentTurnImages }) {
   app.get('/api/chat/skills', (_req, res) => res.json({ ok: true, skills: [] }));
   app.get('/api/chat/config', (_req, res) => res.json({ ok: true }));
   app.post('/api/chat', async (req, res, next) => {
@@ -193,6 +196,41 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       const accountId=cloud && (selection.accountId || (await platform.status()).account?.id);
       if (cloud && !accountId) throw desktopError('请先连接平台账号','PLATFORM_LOGIN_REQUIRED',401);
       if (cloud && attachmentAccount && accountId !== attachmentAccount.account) throw agentAccountChanged();
+      // Default built-in agent: structured video analysis and creative work use real local evidence
+      // and stay inside runAgent's read → review → validate loop. Generic legacy native-video
+      // questions keep their existing direct route.
+      let localVideoTurn = false, mediaTurn = null;
+      if (videoTurn && !selection.callScript && localVideoRequested(last.content)) {
+        localVideoTurn = true;
+        signal.throwIfAborted();
+        stage('input','running','读取本轮视频附件');
+        let media;
+        try {
+          media = await upstream.readMedia(last.media, signal, 'video');
+        } catch (error) {
+          stage('input','failed',error?.message || '视频读取失败');
+          throw error;
+        }
+        if (!String(media?.mime || '').startsWith('video/') || !media?.bytes?.length) throw desktopError('本轮附件不是可读取的视频文件。','DESKTOP_VIDEO_INPUT_INVALID',422);
+        if (media.bytes.length > 64 * 1024 * 1024) throw desktopError('视频分析附件超过 64 MB 本地上限，请压缩或裁剪后重试。','DESKTOP_MEDIA_INPUT_LIMIT',413);
+        stage('input','completed',`已读取本轮视频附件 ${(media.bytes.length / 1024 / 1024).toFixed(2)} MB`);
+        stage('analyze','running','本地实测：解码抽帧与起音周期');
+        const visionCapable = Array.isArray(selection.model?.capabilities) && selection.model.capabilities.includes('vision');
+        mediaTurn = createMediaTurn({
+          bytes: media.bytes, filename: media.name || last.media?.name || '本轮视频.mp4', mime: media.mime,
+          dataDir: mediaDataDir || join(tmpdir(), 'walangx-media-agent'), request: String(last.content || ''),
+          keepOutro: /保留(?:片尾|尾页|品牌)|包含(?:片尾|尾页)|keep\s*outro/i.test(String(last.content || '')),
+          visionCapable,
+        });
+        try {
+          await mediaTurn.prepare(signal);
+          const measured = mediaTurn.analysis;
+          stage('analyze','completed',`本地实测完成：${measured.source.actualType}，约 ${measured.rhythm?.effectiveDurationS ?? measured.media?.durationS ?? ''} s；${measured.audio?.present ? `起音候选 ${measured.audio.tempo?.bpmEstimate ?? '空'}` : '无音轨，BPM 为空'}`);
+        } catch (error) {
+          stage('analyze','failed',error?.message || '本地媒体分析失败');
+          throw desktopError(error?.message || '本地媒体分析失败', error?.code || 'DESKTOP_MEDIA_ANALYSIS_FAILED', error?.status || 422);
+        }
+      }
       const clean=await Promise.all(messages.map(async row=>{
         const content=typeof row.content==='string'?row.content.slice(0,128000):'';
         if (cloud) {
@@ -203,8 +241,8 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }));
           return {...row,content,images};
         }
-        const videos=row===last&&videoTurn?await upstream.inputVideos([row.media],signal):[];
-        if(row===last&&videoTurn&&(!videos?.[0]?.url||!videos[0].url.startsWith('data:video/')))throw desktopError('视频数据读取失败，已停止提交。','DESKTOP_VIDEO_INPUT_MISSING');
+        const videos=row===last&&videoTurn&&!localVideoTurn?await upstream.inputVideos([row.media],signal):[];
+        if(row===last&&videoTurn&&!localVideoTurn&&(!videos?.[0]?.url||!videos[0].url.startsWith('data:video/')))throw desktopError('视频数据读取失败，已停止提交。','DESKTOP_VIDEO_INPUT_MISSING');
         if (!row.images?.length&&!videos.length) return {role:row.role,content};
         if (row.images?.length&&!selection.model.capabilities.includes('vision')) throw desktopError('当前模型不支持图片输入');
         const urls=row.images?.length?await upstream.inputImages(row.images,signal):[];
@@ -224,7 +262,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         });
       };
       if(extension&&(last.media||body.videoAnalysis||body.actionId))throw desktopError('专业会话不支持直接复用普通创作任务。','SCOPE_DENIED',403);
-      if(videoGuide){
+      if(videoGuide && !localVideoTurn){
         // Keep the actual media in this single turn. Generic plan/tool rounds can
         // discard it, misinterpret “脚本” as a missing document or create a task.
         const current=clean[messages.indexOf(last)];
@@ -277,9 +315,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const review=options.review;
           const native=!review && !cloud && selection.model.tools===true && !selection.callScript;
           const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
-          const available=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material});
+          const available=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material,mediaTurn});
           const catalog=extension&&!review?await extension.catalog():null;
-          const {tools,guide}=catalog?professionalTurn(catalog,native,available):{tools:available,guide:review?'':agentGuide({...options,tools:available,native,selection:mediaSelection,awareness,material})};
+          const {tools,guide}=catalog?professionalTurn(catalog,native,available):{tools:available,guide:review?'':agentGuide({...options,tools:available,native,selection:mediaSelection,awareness,material,mediaTurn})};
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
           const scanner=body.stream!==false && !native && !review && !factualReview && !extension ? createTextToolScanner() : null;
@@ -412,7 +450,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         return pending;
       } : null;
       body.deliveryContext={requestRef:requestId,revision:Math.max(1,Number(body.goalRevision)||1)};
-      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,resolvePendingPlan,invokePlugin:extension?.invoke,trace:event=>emit({_toolTrace:event})});
+      const result=await runAgent({ask,feedback,stage,body,book,capabilities,tasks,signal,canvas,organize,attachmentAccount,imageBatches,batchTurn,selection:mediaSelection,awareness,material,mediaTurn,resolvePendingPlan,invokePlugin:extension?.invoke,trace:event=>emit({_toolTrace:event})});
       attachmentAccount?.assertCurrent();
       const replay=result.restoreRef;
       if(replay){
