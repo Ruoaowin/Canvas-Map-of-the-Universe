@@ -199,10 +199,11 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }));
           return {...row,content,images};
         }
-        if (!row.images?.length) return {role:row.role,content};
-        if (!selection.model.capabilities.includes('vision')) throw desktopError('当前模型不支持图片输入');
-        const urls=await upstream.inputImages(row.images,signal);
-        return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}}))]};
+        const videos=row.media?.kind==='video'?await upstream.inputVideos([row.media],signal):[];
+        if (!row.images?.length&&!videos.length) return {role:row.role,content};
+        if (row.images?.length&&!selection.model.capabilities.includes('vision')) throw desktopError('当前模型不支持图片输入');
+        const urls=row.images?.length?await upstream.inputImages(row.images,signal):[];
+        return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}})),...videos.map(video=>({type:'video_url',video_url:{url:video.url}}))]};
       }));
       if (scopedImages) stage('input','completed',last.images.length ? `${last.images.length} 张已核验原图` : '没有图片输入');
       const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, pluginContext, ...platformBody }=body;
@@ -227,7 +228,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         else res.end();
         return;
       }
-      if (last.media || body.videoAnalysis) throw desktopError('当前自有对话模板支持文字与图片输入');
+      if (body.videoAnalysis) throw desktopError('当前自有对话模板支持文字、图片与原生视频输入');
       const canvas=body.assistantContext?.canvasWorkflow===true;
       const organize=canvas && turnContext?.organize===true;
       const book=sourceBook(body,references,{tasks,assets,store,scopedImages,collection:collectionSnapshot});

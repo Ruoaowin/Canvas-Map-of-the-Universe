@@ -106,6 +106,17 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
   async function inputImages(input, signal) {
     return (await readImages(input, signal)).map(dataUri);
   }
+  async function inputVideos(input, signal) {
+    const videos = []
+    for (const item of input || []) {
+      signal?.throwIfAborted()
+      const data = await readMedia(item, signal, 'video')
+      if (!String(data.mime || '').startsWith('video/')) throw desktopError('全模态视频输入需要有效的视频文件', 'DESKTOP_VIDEO_INPUT_INVALID', 400)
+      if (data.bytes.length > 24 * 1024 * 1024) throw desktopError('视频输入压缩后不得超过 24 MB', 'DESKTOP_VIDEO_INPUT_SIZE', 413)
+      videos.push({ mime: data.mime, url: dataUri(data) })
+    }
+    return videos
+  }
 
   async function platformImages(task, signal) {
     const prefs = task.imagePreferences?.referenceImages;
@@ -198,6 +209,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
 
   async function agentBuiltin(selection, messages, { signal, onEvent, tools = [], maxTokens = 16_384, assertAttachmentAccount, requestSummary = false, reasoningLevel = '' } = {}) {
     const config = modelConfig(selection);
+    const hasNativeVideo = messages.some(message => Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url'));
+    if (hasNativeVideo && config.protocol === 'anthropic') throw desktopError('当前 Anthropic 消息协议不接受原生视频输入', 'DESKTOP_VIDEO_INPUT_UNSUPPORTED', 400);
     const key = await getKey(selection);
     const build = (endpointMode, withSummary) => {
       const request = buildCustomAgentRequest({ ...config, agent: { ...config.agent, endpointMode } }, key, messages, { tools, messagesMaxTokens:maxTokens, requestSummary:withSummary, reasoningLevel });
@@ -217,7 +230,9 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       const response = await requestFor(selection, request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal, assertAttachmentAccount });
       return { response, collector: createCustomAgentCollector(config.protocol, endpointMode, onEvent, { completedReply:true }) };
     };
-    const mode = config.agent.endpointMode;
+    const hasVideo = hasNativeVideo;
+    // OpenAI-compatible multimodal relays accept native video as Chat Completions content parts.
+    const mode = config.protocol === 'openai' && hasVideo ? 'chat_completions' : config.agent.endpointMode;
     const route = JSON.stringify([selection.connection.id, config.baseUrl, mode, config.agent.model]);
     const withSummary = requestSummary && (mode === 'responses' || mode === 'generate_content') &&
       (summaryCooldown.get(route) || 0) <= Date.now();
@@ -513,5 +528,5 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
   const previewAudio = (selection, input, signal) => generateAudioPreview(selection, input, {
     request: requestFor, getKey, download, signal,
   });
-  return { generate, poll, agent, probe, discover, download, inputImages, platformInput, platformImages, readMedia, previewAudio };
+  return { generate, poll, agent, probe, discover, download, inputImages, inputVideos, platformInput, platformImages, readMedia, previewAudio };
 }

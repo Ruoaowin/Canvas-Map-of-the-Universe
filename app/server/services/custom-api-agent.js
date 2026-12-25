@@ -21,6 +21,10 @@ function anthropicContent(content) {
 function geminiParts(content) {
   return blocks(content).flatMap(part => {
     if (part.type === 'text') return [{ text: part.text || '' }];
+    if (part.type === 'video_url' && part.video_url?.url) {
+      const data = part.video_url.url.match(/^data:([^;]+);base64,(.+)$/s);
+      return data ? [{ inlineData: { mimeType: data[1], data: data[2] } }] : [];
+    }
     const url = part.image_url?.url; if (!url) return [];
     const data = url.match(/^data:([^;]+);base64,(.+)$/s);
     return [data ? { inlineData: { mimeType: data[1], data: data[2] } } : { fileData: { mimeType: 'image/jpeg', fileUri: url } }];

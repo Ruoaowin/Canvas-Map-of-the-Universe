@@ -14908,21 +14908,8 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
     }
   }
 
-  let preparedFiles = files
-  if (mode === 'agent' && files.some(isVideoFile)) {
-    const expanded = []
-    for (const file of files) {
-      if (!isVideoFile(file)) { expanded.push(file); continue }
-      const frames = await extractVideoFrames(file, 3, Number(file.duration) || 0)
-      for (const frame of frames) {
-        try { Object.defineProperty(frame, 'fromVideoName', { value: file.name, enumerable: true, configurable: true }) } catch {}
-        expanded.push(frame)
-      }
-    }
-    preparedFiles = expanded
-  }
-  const images = preparedFiles.filter(isImageFile)
-  const videos = preparedFiles.filter(isVideoFile)
+  const images = files.filter(isImageFile)
+  const videos = files.filter(isVideoFile)
   const videoPlan = mode === 'video' ? videoInputStrategy(model) : null
   const adaptsVideosToFrames = mode === 'video' && videos.length > 0 && videoPlan?.mode === 'frames'
   const frameAllocation = []
@@ -14964,7 +14951,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
     const submission = {
       text, accountOperationText: text,
       replaceUserMessageId: editingUserMessageId.value,
-      files: preparedFiles.map(file => {
+      files: files.map(file => {
         const fromLibrary = Boolean(file?.fromAssetLibrary || (!file?.file && file?.assetId && file?.url))
         if (fromLibrary) {
           return {
@@ -19399,8 +19386,11 @@ async function doChat(msg, options = {}) {
         if (!chatImgsHas(imgs, ref)) imgs.push(ref)
       } else if (isVideoFile(f.file) || (!f.file && isChatVideoAttachment(f))) {
         if (videoMedia) throw new Error('每次只能分析一个视频片段')
-        if (!assistantSkillsLoaded.value) await run.waitFor(() => loadAssistantSkills(true))
-        if (assistantSkills.value.find(item => item.id === submittedSkillId)?.execution !== 'video-analysis-v1') throw new Error('请先选择“视频分析与脚本”能力')
+        const nativeAgentVideo = submission?.creation?.mode === 'agent'
+        if (!nativeAgentVideo) {
+          if (!assistantSkillsLoaded.value) await run.waitFor(() => loadAssistantSkills(true))
+          if (assistantSkills.value.find(item => item.id === submittedSkillId)?.execution !== 'video-analysis-v1') throw new Error('请先选择“视频分析与脚本”能力')
+        }
         const localVideoPath = localFilePaths.get(f) || localFilePaths.get(f.file) || f.localPath
         const ref = f.videoRef || (f.assetId ? {
           assetId: String(f.assetId),
@@ -19412,7 +19402,7 @@ async function doChat(msg, options = {}) {
           originalDuration: normalizeMediaDuration(f.originalDuration, f.duration),
           sourceStart: Number(f.sourceStart) || 0,
           sourceEnd: Number(f.sourceEnd) || normalizeMediaDuration(f.duration),
-        } : desktopTurn && localVideoPath
+        } : desktopTurn && localVideoPath && !nativeAgentVideo
           ? await run.waitFor(async () => {
               const saved = await api('POST', '/api/desktop/local-materials', { scope:imageTurnScope, path:localVideoPath, name:f.name || '本地视频' })
               const query = new URLSearchParams(imageTurnScope || {}).toString()
@@ -19420,10 +19410,16 @@ async function doChat(msg, options = {}) {
             })
           : await run.waitFor(() => uploadChatAttachmentVideo(f.file)))
         f.videoRef = ref
-        const result = await run.waitFor(() => analyzeSharedChatVideo(ref, f, userChatMessage, requestId, run, submittedSkillId, message => { videoAnalysisMessage = message }))
-        videoMedia = result.videoMedia
-        videoAnalysisMessage = result.videoAnalysisMessage
-        videoAnalysisReference = result.videoAnalysisReference
+        if (nativeAgentVideo) {
+          videoMedia = { ...ref, kind: 'video' }
+          videoAnalysisMessage = null
+          videoAnalysisReference = null
+        } else {
+          const result = await run.waitFor(() => analyzeSharedChatVideo(ref, f, userChatMessage, requestId, run, submittedSkillId, message => { videoAnalysisMessage = message }))
+          videoMedia = result.videoMedia
+          videoAnalysisMessage = result.videoAnalysisMessage
+          videoAnalysisReference = result.videoAnalysisReference
+        }
         const sentFile = userChatMessage.files.find(item => String(item.attachmentId) === String(f.attachmentId))
         if (sentFile) Object.assign(sentFile, ref, { kind: 'video', url: ref.url, previewUrl: ref.previewUrl || ref.url })
       }
