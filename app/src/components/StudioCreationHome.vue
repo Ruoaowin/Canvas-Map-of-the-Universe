@@ -66,7 +66,7 @@
               <div v-if="attachmentsEnabled && attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
                 <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
-                  <span><strong>本地上传</strong><small>{{ currentMode === 'agent' ? '支持图片、文档及批量选择' : `支持 ${acceptLabel}，可追加多个` }}</small></span>
+                  <span><strong>本地上传</strong><small>{{ currentMode === 'agent' ? '支持图片、视频、文档及批量选择' : `支持 ${acceptLabel}，可追加多个` }}</small></span>
                 </button>
                 <button v-if="currentMode === 'agent'" type="button" role="menuitem" data-ch="attach-folder" @click="chooseLocalFolder">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.8 6.2h5l1.4 1.7h8v8.3h-14.4zM2.8 6.2V4.2h5" /></svg>
@@ -297,7 +297,7 @@
               <div v-if="attachMenuOpen" ref="attachMenu" class="ch-attach-menu" data-ch="attach-menu" role="menu" aria-label="添加附件" @keydown="attachMenuKey" @focusout="attachMenuFocusOut">
                 <button type="button" role="menuitem" data-ch="attach-local" @click="chooseLocalUpload">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4.5M6.5 8 10 4.5 13.5 8M4.5 12.5v3h11v-3" /></svg>
-                  <span><strong>本地上传</strong><small>{{ currentMode === 'agent' ? '支持图片、文档及批量选择' : `支持 ${acceptLabel}，可追加多个` }}</small></span>
+                  <span><strong>本地上传</strong><small>{{ currentMode === 'agent' ? '支持图片、视频、文档及批量选择' : `支持 ${acceptLabel}，可追加多个` }}</small></span>
                 </button>
                 <button v-if="currentMode === 'agent'" type="button" role="menuitem" data-ch="attach-folder" @click="chooseLocalFolder">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.8 6.2h5l1.4 1.7h8v8.3h-14.4zM2.8 6.2V4.2h5" /></svg>
@@ -542,7 +542,7 @@
     <CreationAssetPicker
       :open="assetPickerOpen"
       :mode="currentMode"
-      :video-references-allowed="currentVideoStrategy.mode === 'native'"
+              :video-references-allowed="currentMode === 'agent' || currentVideoStrategy.mode === 'native'"
       :public-video-required="publicVideoRequired"
       :existing-ids="existingAssetIds"
       :existing-count="uniqueAttachmentCount"
@@ -728,8 +728,8 @@ function confirmDeleteConversation(id) { pendingDeleteConversation.value = ''; e
 
 const MODES = Object.freeze([
   {
-    id: 'agent', label: 'Agent 模式', limit: 8000, accept: 'image/*,.txt,.md,.csv,.json',
-    acceptLabel: '图片或文本文件', placeholder: '描述你想完成的任务。需要生成素材时，Agent 会先给出可确认的任务卡…',
+    id: 'agent', label: 'Agent 模式', limit: 8000, accept: 'image/*,video/*,.txt,.md,.csv,.json',
+    acceptLabel: '图片、视频或文本文件', placeholder: '描述你想完成的任务。需要生成素材时，Agent 会先给出可确认的任务卡…',
   },
   {
     id: 'image', label: '图片创作', limit: 8000, accept: 'image/*',
@@ -918,7 +918,7 @@ const attachmentSizeLabel = computed(() => {
   const bytes = uniqueCreationAttachments(files.value).reduce((sum, file) => sum + (Number(file.size) || 0), 0)
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(0, Math.ceil(bytes / 1024))} KB`
 })
-const videoReferencesAllowed = computed(() => currentVideoStrategy.value.mode !== 'none')
+const videoReferencesAllowed = computed(() => currentMode.value === 'agent' || currentVideoStrategy.value.mode !== 'none')
 const publicVideoRequired = computed(() => false)
 const existingAssetIds = computed(() => files.value.map((file) => String(file.assetId || '')).filter(Boolean))
 const uniqueAttachmentCount = computed(() => uniqueCreationAttachments(files.value).length)
@@ -1551,6 +1551,7 @@ function allowedFiles(list) {
   let rejected = 0
   let rejectedVideo = 0
   let message = ''
+  let agentHasVideo = mode === 'agent' && activeDraft.value.files.some(file => attachmentKind(file) === 'video')
   for (const file of incoming) {
     const kind = creationAttachmentKind(file)
     const isImage = kind === 'image'
@@ -1559,7 +1560,15 @@ function allowedFiles(list) {
       accepted.push(file)
       continue
     }
-    const kindOk = mode === 'agent' ? isImage
+    const markAgentVideo = mode === 'agent' && isVideo
+    if (markAgentVideo) {
+      if (agentHasVideo) {
+        rejected += 1; rejectedVideo += 1
+        message = 'Agent 每次对话支持 1 个视频片段，请分批添加。'
+        continue
+      }
+    }
+    const kindOk = mode === 'agent' ? isImage || isVideo
       : mode === 'image' ? isImage
         : isImage || isVideo
     let issue = ''
@@ -1573,12 +1582,13 @@ function allowedFiles(list) {
         videoReferencesAllowed: videoReferences,
         publicVideoRequired: blockedByPublicLink,
         library: false,
-        skipVideoSize: isVideo && mode === 'video' && videoReferences,
+        skipVideoSize: isVideo && videoReferences && (mode === 'video' || mode === 'agent'),
       })
       if (issue && isVideo && blockedByPublicLink) issue = '这个模型的参考视频需要公开链接，首页只能添加本机图片。'
     }
     if (!issue) {
       accepted.push(file)
+      if (markAgentVideo) agentHasVideo = true
     } else {
       rejected++
       if (isVideo) rejectedVideo++
@@ -1690,10 +1700,11 @@ function addLibraryAssets(items) {
   const attachments = []
   let issueMessage = ''
   let used = creationAttachmentTotalBytes(activeDraft.value.files)
+  let agentHasVideo = mode === 'agent' && activeDraft.value.files.some(file => attachmentKind(file) === 'video')
   for (const item of items) {
     const issue = creationAttachmentIssue(item, {
       mode,
-      videoReferencesAllowed: currentVideoStrategy.value.mode === 'native',
+      videoReferencesAllowed: mode === 'agent' || currentVideoStrategy.value.mode === 'native',
       publicVideoRequired: publicVideoRequired.value,
       library: true,
     })
@@ -1702,6 +1713,10 @@ function addLibraryAssets(items) {
       continue
     }
     const attachment = assetToCreationAttachment(item)
+    if (mode === 'agent' && attachment.kind === 'video') {
+      if (agentHasVideo) { issueMessage = 'Agent 每次对话支持 1 个视频片段，请分批添加。'; continue }
+      agentHasVideo = true
+    }
     const size = Math.max(0, Number(attachment.size) || 0)
     if (used + size > CREATION_ATTACHMENT_TOTAL_BYTES) {
       issueMessage = `附件总体积不能超过 60 MB，「${item.name || '素材'}」未加入。`

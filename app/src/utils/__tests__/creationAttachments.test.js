@@ -43,10 +43,12 @@ describe('创作附件类型与限制', () => {
     expect(creationAttachmentIssue(imageAsset({ size: CREATION_IMAGE_MAX_BYTES + 1 }), { mode: 'image' })).toMatch(/48 MB/)
   })
 
-  it('视频模式受模型能力、格式、大小与 3 分钟时长约束', () => {
+  it('Agent接受视频分析素材，视频创作模式受模型参考能力约束且共用格式大小时长规则', () => {
     const ok = { mode: 'video', videoReferencesAllowed: true, publicVideoRequired: false }
     expect(creationAttachmentIssue(videoAsset(), ok)).toBe('')
-    expect(creationAttachmentIssue(videoAsset(), { ...ok, mode: 'agent' })).toMatch(/当前模式不接受视频/)
+    expect(creationAttachmentIssue(videoAsset(), { mode: 'agent', videoReferencesAllowed: false })).toBe('')
+    expect(creationAttachmentIssue(videoAsset({ size: CREATION_VIDEO_MAX_BYTES + 1 }), { mode: 'agent', skipVideoSize: true })).toBe('')
+    expect(creationAttachmentIssue(videoAsset({ duration: CREATION_VIDEO_MAX_SECONDS + 2 }), { mode: 'agent' })).toMatch(/3 分钟/)
     expect(creationAttachmentIssue(videoAsset(), { ...ok, videoReferencesAllowed: false })).toMatch(/不接受视频作为参考/)
     expect(creationAttachmentIssue(videoAsset(), { ...ok, publicVideoRequired: true })).toMatch(/需要公开链接/)
     expect(creationAttachmentIssue(videoAsset({ mime: 'video/quicktime', name: 'a.mov' }), ok)).toMatch(/MP4、WebM、OGG/)
@@ -152,7 +154,7 @@ describe('资产库选择提示', () => {
     expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, items: [videoAsset()], existingCount: 2 })).toBe('')
     expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, items: [imageAsset({ id: '1' }), imageAsset({ id: '2' }), imageAsset({ id: '3' }), imageAsset({ id: '4' })], existingCount: 2 })).toMatch(/还可添加 3 项/)
     expect(assetSelectionHint({ ...base, items: [imageAsset({ id: '1' }), imageAsset({ id: '2' }), imageAsset({ id: '3' }), imageAsset({ id: '4' }), imageAsset({ id: '5' }), imageAsset({ id: '6' })] })).toMatch(/最多添加 5 个/)
-    expect(assetSelectionHint({ ...base, mode: 'agent', items: [videoAsset()] })).toMatch(/当前模式不接受视频/)
+    expect(assetSelectionHint({ ...base, mode: 'agent', items: [videoAsset()] })).toBe('')
     expect(assetSelectionHint({ ...base, mode: 'video', videoReferencesAllowed: true, publicVideoRequired: true, items: [videoAsset()] })).toMatch(/需要公开链接/)
     expect(assetSelectionHint({ ...base, items: [imageAsset({ mime: 'image/svg+xml', name: 'a.svg' })] })).toMatch(/PNG、JPG、WebP、GIF/)
     expect(assetSelectionHint({ ...base, items: [imageAsset({ size: CREATION_IMAGE_MAX_BYTES + 1 })] })).toMatch(/48 MB/)
