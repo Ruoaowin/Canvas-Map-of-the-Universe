@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { desktopError } from './store.js';
+import { videoAnalysisGuide,validateVideoAnswer } from './video-analysis-turn.mjs';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
 import { chatExtension, professionalTurn } from './plugins/chat-context.mjs';
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verifyTurnOriginal } from './agent-image-context.js';
@@ -84,6 +85,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
     const supplied=body.messages.filter(row=>['user','assistant'].includes(row?.role)).slice(-40);
     const last=supplied.findLast(row=>row.role==='user');
     if (!last) throw desktopError('请输入一条消息');
+    const videoTurn=last.media?.kind==='video'&&!body.videoAnalysis&&!body.actionId;
+    if(body.nativeVideoTurn&&!videoTurn)throw desktopError('未收到本轮视频附件，已停止发送纯文字请求。','DESKTOP_VIDEO_INPUT_MISSING');
+    const videoGuide=videoTurn?videoAnalysisGuide(last.content):'';
     const memoryArrival=body.creationMemory===true ? memory?.markArrival() : undefined;
     const memorySession=memoryArrival ? platform.captureMemorySession?.() : undefined;
     const messages=body.turnContext?.history===false ? [last] : supplied.slice(0,supplied.lastIndexOf(last)+1);
@@ -199,14 +203,15 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           }));
           return {...row,content,images};
         }
-        const videos=row.media?.kind==='video'?await upstream.inputVideos([row.media],signal):[];
+        const videos=row===last&&videoTurn?await upstream.inputVideos([row.media],signal):[];
+        if(row===last&&videoTurn&&(!videos?.[0]?.url||!videos[0].url.startsWith('data:video/')))throw desktopError('视频数据读取失败，已停止提交。','DESKTOP_VIDEO_INPUT_MISSING');
         if (!row.images?.length&&!videos.length) return {role:row.role,content};
         if (row.images?.length&&!selection.model.capabilities.includes('vision')) throw desktopError('当前模型不支持图片输入');
         const urls=row.images?.length?await upstream.inputImages(row.images,signal):[];
         return {role:row.role,content:[{type:'text',text:content},...urls.map(url=>({type:'image_url',image_url:{url}})),...videos.map(video=>({type:'video_url',video_url:{url:video.url}}))]};
       }));
       if (scopedImages) stage('input','completed',last.images.length ? `${last.images.length} 张已核验原图` : '没有图片输入');
-      const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, pluginContext, ...platformBody }=body;
+      const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, pluginContext, nativeVideoTurn, ...platformBody }=body;
       const extension=chatExtension(plugins,body,requestId);
       if (turnContext?.history===false) platformBody.summary='';
       const cloudRequest=(turns,turn=0)=>{
@@ -219,6 +224,20 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
         });
       };
       if(extension&&(last.media||body.videoAnalysis||body.actionId))throw desktopError('专业会话不支持直接复用普通创作任务。','SCOPE_DENIED',403);
+      if(videoGuide){
+        // Keep the actual media in this single turn. Generic plan/tool rounds can
+        // discard it, misinterpret “脚本” as a missing document or create a task.
+        const current=clean[messages.indexOf(last)];
+        if(!current||(!cloud&&selection.callScript))throw desktopError('当前脚本渠道未验证原生视频透传，请选择支持视频理解的直连模型。','DESKTOP_VIDEO_INPUT_UNSUPPORTED');
+        stage('input','completed','已读取本轮视频附件');
+        stage('analyze','running','按时间顺序分析视频画面与脚本');
+        const turns=[{role:'system',content:videoGuide},current];
+        const answer=cloud?await cloudReply(await cloudRequest(turns),()=>{}):await upstream.agent(selection,turns,{signal,tools:[],reasoningLevel,onEvent:()=>{},assertAttachmentAccount:attachmentAccount?.assertCurrent});
+        tasks.queueUsage(`agent-${requestId}`);
+        const content=validateVideoAnswer(answer?.content);
+        stage('analyze','completed','已返回视频分析');
+        return finish({content,tasks:[]});
+      }
       if (cloud && (last.media || body.videoAnalysis || body.actionId)) {
         const response=await cloudRequest(clean);
         res.status(response.status);

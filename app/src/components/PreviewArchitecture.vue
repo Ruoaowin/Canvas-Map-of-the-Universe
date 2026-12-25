@@ -19392,7 +19392,7 @@ async function doChat(msg, options = {}) {
         if (!chatImgsHas(imgs, ref)) imgs.push(ref)
       } else if (isVideoFile(f.file) || (!f.file && isChatVideoAttachment(f))) {
         if (videoMedia) throw new Error('每次只能分析一个视频片段')
-        const nativeAgentVideo = submission?.creation?.mode === 'agent'
+        const nativeAgentVideo = isDesktopStudio && creation?.mode === 'agent'
         if (!nativeAgentVideo) {
           if (!assistantSkillsLoaded.value) await run.waitFor(() => loadAssistantSkills(true))
           if (assistantSkills.value.find(item => item.id === submittedSkillId)?.execution !== 'video-analysis-v1') throw new Error('请先选择“视频分析与脚本”能力')
@@ -19504,9 +19504,11 @@ async function doChat(msg, options = {}) {
           }).filter(Boolean)
         }
       }
-      if (videoMedia && body.length) {
-        const last = [...body].reverse().find(item => item.role === 'user')
-        if (last.role === 'user') last.media = videoMedia
+      if (videoMedia) {
+        const last = body.findLast(item => item.role === 'user')
+        if (!last) throw Error('本轮视频消息未保存，请重新发送。')
+        last.media = videoMedia
+        if(isDesktopStudio && creation?.mode==='agent' && !videoAnalysisReference)last.content=text
       }
     // 结构化选区：assetId 以本次真正上传成功的图片为准，避免上游下载不到底图
     const pendingEditSelection = submittedSelection && imgs.length > 0
@@ -19558,6 +19560,7 @@ async function doChat(msg, options = {}) {
         assistantContext: { ...submittedContext, ...(onCanvas ? { canvasWorkflow: true } : {}) },
         ...(submittedSkillId ? { skillId: submittedSkillId } : {}),
         ...(videoAnalysisReference ? { videoAnalysis: videoAnalysisReference } : {}),
+        ...(isDesktopStudio && creation?.mode==='agent' && videoMedia && !videoAnalysisReference ? {nativeVideoTurn:true} : {}),
         ...(pendingEditSelection ? { editSelection: pendingEditSelection } : {}),
       }),
       signal: run.signal,

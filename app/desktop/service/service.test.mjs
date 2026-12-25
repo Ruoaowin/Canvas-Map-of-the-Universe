@@ -608,6 +608,31 @@ test('Responses 端点不可用时自动降级到 chat/completions，并保留�
   }
 });
 
+test('Agent 分析脚本：当前视频直传且不走工具，拒绝索取文字稿的空答复',async()=>{
+  const dataDir=await mkdtemp(join(tmpdir(),'studio-native-video-'));
+  const requests=[];
+  const provider=createServer(async(req,res)=>{
+    const chunks=[];for await(const c of req)chunks.push(c);
+    requests.push({path:req.url,body:JSON.parse(Buffer.concat(chunks))});
+    const content=requests.length===1?'00:00–00:02 镜头推进，人物举起红色包装。':'请发送或上传需要分析的脚本。';
+    res.writeHead(200,{'Content-Type':'text/event-stream'}).end('data: '+JSON.stringify({choices:[{delta:{content},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0,'127.0.0.1');await once(provider,'listening');let service;
+  try{
+    service=await openService(dataDir,new Set());const req=service.request;
+    await req('/api/desktop/connections/media',{protocol:'openai',baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,models:[{id:'video-agent',model:'gpt-6.3-astra',adapter:'responses',capabilities:['agent','vision']}]},'PUT');
+    const media={kind:'video',mime:'video/mp4',base64:mp4.toString('base64')};
+    const body={modelId:'desktop:video-agent',nativeVideoTurn:true,stream:false,messages:[{role:'user',content:'旧请求'},{role:'user',content:'分析脚本',media}]};
+    const result=await req('/api/chat',body);assert.match(result.content,/镜头推进/);
+    const outbound=requests[0];assert.equal(outbound.path,'/v1/chat/completions');assert.equal(outbound.body.tools,undefined);
+    assert.equal(outbound.body.messages.length,2);assert.match(outbound.body.messages[0].content,/反推出实际脚本/);
+    assert.equal(outbound.body.messages[1].content[1].video_url.url,'data:video/mp4;base64,'+media.base64);
+    await assert.rejects(req('/api/chat',body),/DESKTOP_VIDEO_UNREADABLE/);
+    await assert.rejects(req('/api/chat',{...body,messages:[body.messages[0]]}),/DESKTOP_VIDEO_INPUT_MISSING/);
+    assert.equal(requests.length,2);
+  }finally{await service?.close();provider.closeAllConnections();provider.close();await rm(dataDir,{recursive:true,force:true})}
+});
+
 test('认证失败时不降级，错误里带出上游状态码和说明', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'walangx-agent-status-'));
   let service;
