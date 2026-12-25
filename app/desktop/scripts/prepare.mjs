@@ -103,6 +103,8 @@ if (isRelease && process.platform === 'win32') {
 }
 // 托盘图标：与 exe 图标同源，打包后从 asar 读取
 await copyFile(join(root, 'build', 'icon.png'), join(runtimeDir, 'icon.png'))
+await copyFile(join(appRoot,'src','assets','vel-focus.svg'),join(runtimeDir,'vel-focus.svg'))
+await copyFile(join(appRoot,'src','styles','vel-launch.css'),join(runtimeDir,'vel-launch.css'))
 // 提示词库：与站上同源的本机副本，随包分发，离线可用
 await copyFile(join(appRoot, 'server', 'data', 'prompt-library.json'), join(runtimeDir, 'prompt-library.json'))
 

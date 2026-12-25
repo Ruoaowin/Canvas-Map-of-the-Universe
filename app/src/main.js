@@ -33,15 +33,8 @@ function finishBoot() {
   const loader = document.getElementById('app-loading')
   if (!loader) return
   if (isDesktopStudio) {
-    // Keep the first frame through async route resolution; never reveal an empty root.
-    const root=document.getElementById('app')
-    if(!root || root.querySelector('.desktop-canvas-shell')){loader.remove();return}
-    const observer=new MutationObserver(()=>{
-      if(!root.querySelector('.desktop-canvas-shell'))return
-      observer.disconnect();clearTimeout(timeout);requestAnimationFrame(()=>loader.remove())
-    })
-    const timeout=setTimeout(()=>{observer.disconnect();showBootError(new Error('工作台界面未就绪'))},15000)
-    observer.observe(root,{childList:true,subtree:true})
+    if(window.__studioBoot){window.__studioBoot.mounted=true;window.__studioBoot.finish();return}
+    loader.remove()
     return
   }
   loader.setAttribute('aria-busy', 'false')
@@ -69,6 +62,32 @@ function showBootError(error) {
   }
 }
 
+if(isDesktopStudio && document.getElementById('app-loading')){
+  const loader=document.getElementById('app-loading')
+  const boot=window.__studioBoot={mounted:false,ready:false,visibleAt:null,ending:false}
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+  const frame=()=>new Promise(resolve=>{requestAnimationFrame(resolve);setTimeout(resolve,90)})
+  boot.visible=(async()=>{
+    boot.independent=await Promise.race([window.walangxDesktop.launchVisible?.()??Promise.resolve(),wait(2200)])
+    await frame();await frame()
+    boot.visibleAt=performance.now()
+  })()
+  const watchdog=setTimeout(()=>{if(!boot.ready)showBootError(new Error('工作台界面未就绪'))},30000)
+  boot.finish=async()=>{
+    if(!boot.mounted||!boot.ready||boot.ending)return
+    boot.ending=true;clearTimeout(watchdog)
+    await boot.visible
+    if(!reduced&&!boot.skipped)await wait(Math.max(0,(boot.independent?550:1600)-(performance.now()-boot.visibleAt)))
+    await frame();await frame()
+    boot.reveal?.();loader.setAttribute('aria-busy','false');loader.classList.add('is-leaving')
+    if(!reduced&&!boot.independent)await wait(460)
+    loader.remove();document.documentElement.classList.remove('desktop-boot');boot.finishedAt=performance.now()
+    await frame();await frame();window.walangxDesktop.finishLaunch?.()
+  }
+  window.addEventListener('studio:boot-error',()=>{clearTimeout(watchdog);showBootError(new Error('工作台初始化失败'))},{once:true})
+}
+
 Promise.race([
   isDesktopStudio ? Promise.resolve(false) : loadPublishedUiTheme(),
   new Promise(resolve => window.setTimeout(resolve, 5_000, false)),
@@ -78,6 +97,6 @@ Promise.race([
     if (!isDesktopStudio) startPublishedUiThemeSync()
     return nextTick()
   })
-  .then(() => new Promise(resolve => requestAnimationFrame(resolve)))
+  .then(() => new Promise(resolve => {requestAnimationFrame(resolve);if(isDesktopStudio)setTimeout(resolve,90)}))
   .then(finishBoot)
   .catch(showBootError)

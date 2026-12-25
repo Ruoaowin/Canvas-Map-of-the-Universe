@@ -3509,7 +3509,8 @@ const entering = ref(true), enterDone = ref(false)
 // Cold/update renderer lifetime only. Tray restore and SPA navigation never
 // remount this shell, so the launch layer naturally runs once per process boot.
 const prefersReducedLaunch = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-const launchActive = ref(isDesktopStudio && !prefersReducedLaunch && !window.__WALANGX_VEL_LAUNCH__)
+const coldBoot=isDesktopStudio?window.__studioBoot:null
+const launchActive = ref(isDesktopStudio && !coldBoot && !prefersReducedLaunch && !window.__WALANGX_VEL_LAUNCH__)
 const launchPhase = ref(launchActive.value ? 'intro' : 'done')
 const launchStyle = reactive({ '--vel-boot-x':'0px', '--vel-boot-y':'0px', '--vel-boot-scale':'1' })
 let launchReady = false, launchReadyResolve, launchSkipped = false, launchFrameId = 0, launchFrameLast = 0
@@ -26216,12 +26217,24 @@ onMounted(async () => {
     await initializeWorkbenchView()
   } catch (error) {
     // Never leave the waiting lens above an initialization failure.
+    if(coldBoot)window.dispatchEvent(new Event('studio:boot-error'))
     bootStage.value = 0
     finishVelLaunchImmediately()
     throw error
   }
 })
 async function initializeWorkbenchView() {
+  if(coldBoot&&!coldBoot.finishedAt){
+    const skip=e=>{if(e.type==='keydown'&&e.key!=='Escape')return;coldBoot.skipped=true;stopPortal()}
+    window.addEventListener('keydown',skip,true);window.addEventListener('dblclick',skip,true)
+    coldBoot.visible.then(()=>{
+      if(!prefersReducedLaunch&&!coldBoot.skipped&&!coldBoot.finishedAt&&!window.__WALANGX_VEL_LAUNCH__)beginPortal(false,performance.now())
+    })
+    coldBoot.reveal=()=>{
+      window.removeEventListener('keydown',skip,true);window.removeEventListener('dblclick',skip,true)
+      if(!prefersReducedLaunch&&!coldBoot.skipped)revealPortal()
+    }
+  }
   if(isDesktopStudio)bootStage.value=1
   if (launchActive.value) {
     window.addEventListener('dblclick', skipVelLaunch, true)
@@ -26272,6 +26285,7 @@ async function initializeWorkbenchView() {
   if(isDesktopStudio)bootStage.value=4
   await openRequestedWorkspaceSection()
   await announceVelLaunchReady()
+  if(coldBoot){coldBoot.ready=true;coldBoot.finish()}
   bootStage.value=0
   startDesktopLiveUpdates()
   // Desktop uses the measured real-logo launch. Web keeps its existing intro.

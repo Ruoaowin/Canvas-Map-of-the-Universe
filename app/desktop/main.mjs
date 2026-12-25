@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createStudioHandler, isStudioUrl, ONBOARDING_URL, STUDIO_SCHEME, WORKBENCH_URL } from './host.mjs'
 import { createDesktopUsage } from './usage.mjs'
+import { mountLaunchView } from './launch-view.mjs'
 import { createProgramSpaceReader } from './program-space.mjs'
 import { LIVE_EDITOR_REASONS, LIVE_UPDATE_DELAY, liveReleaseFor } from './live-release.mjs'
 import { createInstallerUpdate, latestEndpoint, manualDownload, checkRelease, repository as UPDATE_REPOSITORY } from './installer-update.mjs'
@@ -172,11 +173,12 @@ function readWindowState() {
   }
 }
 
+let initialRestoreBounds
 function persistWindowState() {
   if (!window || window.isDestroyed()) return
   try {
     const maximized = window.isMaximized()
-    const bounds = maximized ? window.getNormalBounds() : window.getBounds()
+    const bounds = maximized ? initialRestoreBounds||window.getNormalBounds() : window.getBounds()
     writeFileSync(windowStateFile, JSON.stringify({ maximized, bounds }), 'utf8')
   } catch {}
 }
@@ -845,10 +847,12 @@ async function boot() {
   Menu.setApplicationMenu(null)
   registerIpc()
   const savedWindow = readWindowState()
+  const display=savedWindow.bounds?screen.getDisplayMatching(savedWindow.bounds):screen.getPrimaryDisplay()
+  const initialBounds=savedWindow.maximized?display.workArea:savedWindow.bounds
   window = new BrowserWindow({
-    width: Math.max(MIN_WINDOW_WIDTH, savedWindow.bounds?.width ?? 1360),
-    height: Math.max(MIN_WINDOW_HEIGHT, savedWindow.bounds?.height ?? 900),
-    ...(savedWindow.bounds ? { x: savedWindow.bounds.x, y: savedWindow.bounds.y } : {}),
+    width: initialBounds?.width ?? 1360,
+    height: initialBounds?.height ?? 900,
+    ...(initialBounds ? { x:initialBounds.x, y:initialBounds.y } : {}),
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
@@ -868,20 +872,38 @@ async function boot() {
   // The compositor may signal ready while only the background has painted.
   // Keep the launcher visible until the document also has a first frame.
   const initialWindow=window
-  let shown=false,paintReady=false,documentReady=false,showFallback
+  let shown=false,paintReady=false,documentReady=false,showFallback,splash
   function showInitial(force=false){
     if(shown || initialWindow.isDestroyed() || quitInProgress || (!force && !(paintReady && documentReady)))return
     shown=true
     clearTimeout(showFallback)
-    if(savedWindow.maximized)initialWindow.maximize()
     initialWindow.show()
+    if(savedWindow.maximized){
+      const w=display.workArea
+      initialRestoreBounds=savedWindow.bounds||{x:w.x+Math.round(w.width*.1),y:w.y+Math.round(w.height*.1),width:Math.round(w.width*.8),height:Math.round(w.height*.8)}
+      initialWindow.maximize()
+      initialWindow.once('unmaximize',()=>{
+        if(initialWindow.isDestroyed()||quitInProgress)return
+        initialWindow.setBounds(initialRestoreBounds)
+        initialRestoreBounds=null
+      })
+    }
+    if(!splash?.active && documentReady)initialWindow.webContents.send('studio:launch-visible',false)
   }
+  if(usage.hasAccepted()){
+    try{splash=mountLaunchView(initialWindow,runtimeDir,()=>showInitial(true))}catch{}
+  }
+  const finishSplash=event=>{if(event.sender===initialWindow.webContents)void splash?.finish()}
+  ipcMain.on('studio:launch-finished',finishSplash)
+  initialWindow.once('closed',()=>ipcMain.off('studio:launch-finished',finishSplash))
   initialWindow.once('ready-to-show',()=>{
+    if(shown)return
     paintReady=true
     showFallback=setTimeout(()=>showInitial(true),2500)
     showInitial()
   })
   initialWindow.webContents.once('dom-ready',()=>{
+    if(splash)splash.ready.then(ok=>{if(!initialWindow.isDestroyed())initialWindow.webContents.send('studio:launch-visible',ok&&splash.active)})
     initialWindow.webContents.executeJavaScript('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
       .then(()=>{documentReady=true;showInitial()}).catch(()=>{})
   })
@@ -909,7 +931,9 @@ async function boot() {
     if (usage.hasAccepted()) void openExternal(url).catch(() => {})
     return { action: 'deny' }
   })
+  if(splash)await Promise.race([splash.ready,new Promise(resolve=>setTimeout(resolve,1500))])
   const initial = usage.hasAccepted() && (await openWorkbench()).ok
+  if(!initial)void splash?.finish()
   if (!initial) await window.loadURL(ONBOARDING_URL)
   observeLiveRelease()
   usageTimer = setInterval(() => { void usage.flush().catch(() => {}) }, usageIntervalMs)

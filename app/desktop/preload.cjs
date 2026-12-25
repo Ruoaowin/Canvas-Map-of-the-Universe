@@ -4,7 +4,10 @@ function invoke(name, ...args) {
   return ipcRenderer.invoke('studio:' + name, ...args)
 }
 
+const launchVisible=new Promise(resolve=>ipcRenderer.once('studio:launch-visible',(_,independent)=>resolve(!!independent)))
 contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
+  launchVisible:()=>launchVisible,
+  finishLaunch:()=>ipcRenderer.send('studio:launch-finished'),
   // Returns the real local path for a File chosen by the user. Clipboard blobs
   // and synthetic files return an empty string and keep their managed upload path.
   localFilePath: file => {

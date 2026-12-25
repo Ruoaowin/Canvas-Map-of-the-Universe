@@ -1,5 +1,6 @@
 // 离线更新记录按版本倒序排列。新增版本时在最前面补一条面向用户的简要说明。
 export const desktopUpdateHistory = [
+  { version: '2.1.255', title: '统一冷启动画面与音效时序', summary: '按目标屏幕工作区预置首帧，窗口显示后再启动音效。保留同一加载画面直到工作台就绪，平滑淡入首页，避免重复播放两段动画。' },
   { version: '2.1.254', title: '视频读取独立解码器与渠道故障提示', summary: 'Windows x64 版随包提供 FFmpeg，视频信息和区间读取共用一个程序，不依赖系统 FFprobe。区分渠道服务暂不可用与协议拒绝，不自动重发。' },
   { version: '2.1.253', title: 'Astra 视频工具调用循环', summary: '自定义 OpenAI 直连 GPT-6.3 Astra 的视频请求使用 Responses 客户端 video_read，按需读取元数据、画面与音频。需要本机 FFmpeg 和 FFprobe，渠道拒绝时不自动切换或重发。' },
   { version: '2.1.252', title: '供应商模型自动匹配 WaytoAGI 档案', summary: '渠道模型拉取、新增和导入时匹配公开档案，补充厂商、类别、上下文、输入输出、工具及参考价格。渠道配置中可查看详情，保留用户命名、路由与实际计费设置。' },
