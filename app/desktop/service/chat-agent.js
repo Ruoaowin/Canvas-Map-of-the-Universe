@@ -652,7 +652,9 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       remainingDecisionBudget:Math.max(0,MAX_ROUNDS-turn-1),
     };
   };
-  const needsAudit = Boolean(body.turnContext?.taskAttachments && !organize);
+  // Generic delivery auditing can only see ordinary task receipts. A professional
+  // turn must never replay one of those as proof of a plugin operation.
+  const needsAudit = Boolean(body.turnContext?.taskAttachments && !organize && !body.pluginContext);
   const auditFacts = async (draft, turn) => {
     try {
       const result = await ask({turn:'audit-facts',review:{system:factAuditGuide+' 若答复声称已产出或已提交媒体，另附 deliveryClaim:true。需要查看旧结果时要求主模型使用 show_delivery；新任务不得认领旧产物。',evidence:{draft,request:auditRequest(turn),receipts}}});
@@ -687,6 +689,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
       if (!calls.length) {
         check(proseText.trim(), '模型未给出答案或工具调用');
         const draft=withProse(proseText);
+        if(body.pluginContext && claimsDelivery(draft))return {content:'本轮没有新的专业交付回执。请打开工程核对候选结果及待审核步骤。',tasks:[]};
         if (needsAudit) {
           let verdict = await auditFacts(draft, turn);
           if (!verdict) return {content:'我暂时无法完成执行事实核验。本轮未提交新的生成任务，请稍后重试。',tasks:[]};
@@ -727,7 +730,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         startWrite(calls[0]);
         const pluginJob=await invokePlugin(calls[0]);
         finishWrite();
-        return {pluginJob,tasks:[],needsHumanAction:true,content:'插件作业已受理。请在对应画布节点核对标注与确认请求；实际交付以回执为准。'};
+        return {pluginJob,tasks:[],needsHumanAction:true,content:pluginJob.state==='proposal'?'已生成局部修改提案，请在专业工程中核对并采用。尚未改动原稿。':'专业任务已受理，请打开工程查看进度并核对审核请求。尚未确认交付。'};
       }
       const keepProse=()=>{if(!reply.native && proseText.trim())prose.push(proseText);};
       if (calls.some(c=>intermediateTools.has(c.name))) {

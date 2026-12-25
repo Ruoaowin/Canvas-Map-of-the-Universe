@@ -115,7 +115,7 @@ export interface Client {
   media: {capabilities:Read<List<Fields>>;draft:Call<{metadataRef:string},List<Fields>&{assetRef:string;sourceSha256:string}>;
     prepare:Call<{metadataRef:string;keys:string[];modelId:string},List<Fields>>;get:Call<{id?:string},List<Fields>>;
     confirm:Call<{id:string},Fields>;cancel:Call<{id:string},Fields>;reject:Call<{id:string},Fields>;
-    retry:Call<{id:string;modelId?:string},Fields>;bindOutput:Call<{id:string},NodeView>};
+    retry:Call<{id:string;modelId?:string;correction?:string},Fields>;bindOutput:Call<{id:string},NodeView>};
   documents:Record<'start'|'get'|'cancel'|'collect',Call<Fields,Fields>>;
   attachments:Record<'import'|'begin'|'write'|'seal'|'list'|'export'|'revoke',Call<Fields,Fields>>;
   delivery:Record<'request'|'resolve'|'receipt',Call<Fields,Fields>>;

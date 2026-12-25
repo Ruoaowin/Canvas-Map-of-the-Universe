@@ -46,7 +46,10 @@ export function createPluginMedia({db,ledger,assets,tasks,routes,active,nodeFor,
     const items=parseDraft(await ledger.read(scope.projectId,metadataRef),source.sha256)
     return {assetRef,sourceSha256:source.sha256,metadataRef,items}
   }
-  async function create(scope,node,b,d,item,modelId,prior){
+  const corrected=(prompt,note)=>note?`${prompt}\n本次修正要求（仅适用于此项）：${note}`:prompt
+  async function create(scope,node,b,d,item,modelId,prior,correction=''){
+    check(typeof correction==='string'&&correction.length<=800,'INVALID_ARGUMENT')
+    item={...item,correction,prompt:corrected(item.prompt,correction)}
     const quote=await routes.quote(modelId,item)
     check(quote.route.eligible&&quote.route.modelId===modelId,'MODEL_UNSUPPORTED')
     const scopeKey=scopeId(scope),attempt=(prior?.attempt||0)+1
@@ -75,7 +78,7 @@ export function createPluginMedia({db,ledger,assets,tasks,routes,active,nodeFor,
     check((node.plugin.masters?.find(m=>m.key===x.key)?.ref||null)===x.previousMaster,'INPUT_CHANGED')
     check(snapshot(node.plugin)===x.stateDigest&&b.digest===x.bundleDigest,'INPUT_CHANGED')
     const d=await draft(x,node,b,x.metadataRef),item=d.items.find(t=>t.key===x.key)
-    check(item&&d.sourceSha256===x.sourceSha256&&d.assetRef===x.assetRef&&item.prompt===x.prompt,'INPUT_CHANGED')
+    check(item&&d.sourceSha256===x.sourceSha256&&d.assetRef===x.assetRef&&corrected(item.prompt,x.correction)===x.prompt,'INPUT_CHANGED')
     const q=await routes.quote(x.modelId,item)
     check(q.route.eligible&&q.route.routeDigest===x.routeDigest&&q.quoteDigest===x.quoteDigest,'QUOTE_CHANGED')
     active(x.bundleId,x.bundleVersion,x.generation)
@@ -156,7 +159,7 @@ export function createPluginMedia({db,ledger,assets,tasks,routes,active,nodeFor,
     }else if(method==='media.retry'){
       check(['failed','regenerate','rejected','cancelled'].includes(x.status),'TASK_CHANGED')
       const d=await draft(scope,node,b,x.metadataRef)
-      return view(await create(scope,node,b,d,d.items.find(i=>i.key===x.key),p.modelId||x.modelId,x),rows)
+      return view(await create(scope,node,b,d,d.items.find(i=>i.key===x.key),p.modelId||x.modelId,x,p.correction??x.correction),rows)
     }else if(method==='media.bindOutput'){
       check(x.status==='reviewing'&&x.alpha?.alphaPass&&snapshot(node.plugin)===x.stateDigest&&x.bundleDigest===b.digest,'INPUT_CHANGED')
       check((node.plugin.masters?.find(m=>m.key===x.key)?.ref||null)===x.previousMaster,'INPUT_CHANGED')
@@ -174,5 +177,9 @@ export function createPluginMedia({db,ledger,assets,tasks,routes,active,nodeFor,
     const x=JSON.parse(row.body);check(x.projectId===projectId&&x.outputRef===ref&&x.alpha,'NOT_FOUND')
     await nodeFor(x);return original(x)
   }
-  return {call,preview,busy:()=>inflight.size>0,close:()=>Promise.allSettled([...inflight.values()])}
+  function context(scope){
+    const rows=all(scopeId(scope))
+    return rows.filter(x=>latest(x,rows)).slice(-24).map(x=>({key:x.key,title:x.title,status:x.status,attempt:x.attempt,alphaPass:x.alpha?.alphaPass,error:x.error,model:x.model,visualReview:x.status==='bound'?'accepted':x.status==='rejected'?'rejected':'unconfirmed'}))
+  }
+  return {call,preview,context,busy:()=>inflight.size>0,close:()=>Promise.allSettled([...inflight.values()])}
 }

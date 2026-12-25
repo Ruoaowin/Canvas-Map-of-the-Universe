@@ -232,6 +232,10 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     node.plugin={...old?.plugin,type:def.id,bundleId:r.bundleId,bundleVersion:r.bundleVersion,publisherId:b.manifest.publisherId,
       title:def.title,ports:def.ports,stateVersion:b.manifest.stateVersion,nodeRevision:old?.plugin.nodeRevision||1,
       state:stateData,assetRefs:merged,sourceRefs,bindings,previewStale}
+    if(create&&p.chatThread){
+      check(typeof p.chatThread==='string'&&p.chatThread.length<=512&&b.agents.some(a=>a.id===p.chatAgent&&a.nodeTypes.includes(def.id)),'SCOPE_DENIED')
+      node.plugin.chatThread=p.chatThread;node.plugin.chatAgent=p.chatAgent
+    }
     const data=await ledger.saveNode(r.projectId,r.revision,node,{create})
     const invalidatedReviewIds=[]
     for(const j of jobs.values())if(j.projectId===r.projectId&&!terminal.has(j.state)&&j.state!=='committing'){
@@ -529,7 +533,10 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     const tools=b.tools.filter(t=>s.agent.toolIds.includes(t.id)&&def.toolIds.includes(t.id)&&t.nodeTypes.includes(def.id)&&usable(b,t)).map(t=>publicTool(b,t))
     const prompt=s.agent.promptIds.map(id=>b.files.get(b.prompts.find(p=>p.id===id).path).toString('utf8')).join('\n').slice(0,12000)
     const snapshot=node.plugin.objectVersion?await workspace.snapshot({...s,bundleVersion:b.manifest.version}):null
-    return {tools,prompt,projectId:s.projectId,nodeId:s.nodeId,bundleId:s.bundleId,bundleVersion:b.manifest.version,generation:b.generation,snapshot}
+    const recent=[...jobs.values()].reverse().filter(j=>scoped(s,j)&&j.digest===b.digest).slice(0,4)
+    const activity=recent.map(j=>({command:j.command,state:j.state,step:j.step,errorCode:j.errorCode,summary:String(j.output?.summary||'').slice(0,400),receipt:!!j.receiptId,deliveryClass:j.receiptId?'proof':undefined}))
+    const candidates=media?.context({...s,bundleVersion:b.manifest.version})||[]
+    return {tools,prompt,projectId:s.projectId,nodeId:s.nodeId,bundleId:s.bundleId,bundleVersion:b.manifest.version,generation:b.generation,snapshot,activity,candidates}
   }
   for(const row of db.prepare('SELECT body FROM jobs WHERE owner=? ORDER BY rowid').all(userId)){
     const j=JSON.parse(row.body);jobs.set(j.jobId,j)

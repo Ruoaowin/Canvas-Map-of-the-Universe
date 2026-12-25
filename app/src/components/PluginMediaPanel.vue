@@ -71,13 +71,13 @@ function prepare() {
     selected.value = []
   })
 }
-function act(action, { id }) {
+function act(action, { id },correction) {
   run(async () => {
     if (action === 'bindOutput') {
       await props.write(project => call(action, { id }, project))
       emit('saved')
     } else {
-      const row = await call(action, { id })
+      const row = await call(action, { id,...(correction?{correction}:{}) })
       rows.value = [row, ...rows.value.filter(r => r.id !== row.id)]
     }
   })
@@ -118,7 +118,7 @@ onUnmounted(() => {
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="grid">
       <PluginMediaItem v-for="row in tasks" :key="[row.id,row.assetRef,row.outputRef,row.attempt].join(':')" :row="row"
-        :project-id="context.projectId" :busy="busy" @action="act($event,row)" />
+        :project-id="context.projectId" :busy="busy" @action="(action,note)=>act(action,row,note)" />
     </div>
   </section>
 </template>

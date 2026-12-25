@@ -5,6 +5,7 @@ import { pluginPreview } from '../utils/pluginSdk.js'
 
 const props = defineProps({ row:Object, projectId:String, busy:Boolean })
 const emit = defineEmits(['action'])
+const correction=ref(props.row.correction||'')
 const sourceReady = ref(false), outputReady = ref(false), reviewed = ref(false), dark = ref(false)
 const status = { queued:'排队中', submitting:'正在提交', processing:'生成中', completed:'校验中', cancelled:'已取消',
   unknown:'提交状态未知', failed:'生成失败', reviewing:'待视觉复核', regenerate:'技术校验未通过', rejected:'已退回', bound:'已绑定' }
@@ -54,8 +55,10 @@ const meta = computed(() => {
       <button class="primary" :disabled="busy || !reviewed || !outputReady || !sourceReady" @click="emit('action','bindOutput')">确认外观并绑定原件</button>
     </template>
     <p v-if="row.status === 'unknown' || row.task?.submission?.outcome === 'unknown'">上游提交状态未知，请先核对服务商记录，避免重复扣费。</p>
-    <button v-else-if="row.latest !== false && ['failed','regenerate','rejected','cancelled'].includes(row.status)"
-      :disabled="busy" @click="emit('action','retry')">仅重试此项 · 重新待确认</button>
+    <template v-else-if="row.latest !== false && ['failed','regenerate','rejected','cancelled'].includes(row.status)">
+      <label>修正要求<textarea v-model="correction" maxlength="800" placeholder="说明需要排除的内容或保留的细节" /></label>
+      <button :disabled="busy" @click="emit('action','retry',correction.trim())">仅重试此项 · 重新待确认</button>
+    </template>
   </section>
 </template>
 

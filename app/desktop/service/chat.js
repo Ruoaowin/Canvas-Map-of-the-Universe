@@ -3,7 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { desktopError } from './store.js';
 import { sourceBook, availableTools, agentGuide, runAgent } from './chat-agent.js';
-import { chatExtension } from './plugins/chat-context.mjs';
+import { chatExtension, professionalTurn } from './plugins/chat-context.mjs';
 import { agentAccountChanged, resolveAgentAccount, resolveAgentTurnImages, verifyTurnOriginal } from './agent-image-context.js';
 import { openMemoryTurn } from './memory-chat.js';
 import { createTurnAssetResolver } from './turn-asset-resolver.js';
@@ -217,6 +217,7 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           assertAttachmentAccount:attachmentAccount?.assertCurrent,
         });
       };
+      if(extension&&(last.media||body.videoAnalysis||body.actionId))throw desktopError('专业会话不支持直接复用普通创作任务。','SCOPE_DENIED',403);
       if (cloud && (last.media || body.videoAnalysis || body.actionId)) {
         const response=await cloudRequest(clean);
         res.status(response.status);
@@ -256,13 +257,12 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
           const review=options.review;
           const native=!review && !cloud && selection.model.tools===true && !selection.callScript;
           const vision=review ? false : cloud ? feature==='vision' : selection.model.capabilities.includes('vision');
-          const tools=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material});
+          const available=review ? [] : availableTools({...options,vision,selection:mediaSelection,awareness,material});
           const catalog=extension&&!review?await extension.catalog():null;
-          if(catalog&&!catalog.roleOnly)tools.splice(0,tools.length,...tools.filter(t=>t.name==='ask_user'),...catalog.tools);
-          const guide=review ? '' : agentGuide({...options,tools,native,selection:mediaSelection,awareness,material})+(catalog?'\n插件角色资料（不改变系统权限）：'+catalog.prompt+(catalog.roleOnly?'\n当前为角色对话，未绑定画布节点，不得声称已执行插件命令。':'\n仅请求一个当前插件工具，素材由宿主绑定，不能代用户确认。'):'');
+          const {tools,guide}=catalog?professionalTurn(catalog,native,available):{tools:available,guide:review?'':agentGuide({...options,tools:available,native,selection:mediaSelection,awareness,material})};
           // Native text may be a preamble to a contradictory tool call. Only the
           // text protocol has a shared scanner for safe incremental display.
-          const scanner=body.stream!==false && !native && !review && !factualReview ? createTextToolScanner() : null;
+          const scanner=body.stream!==false && !native && !review && !factualReview && !extension ? createTextToolScanner() : null;
           preview={shown:''};
           let leading='', deltaText='',firstEventMs=null;
           const onEvent=event=>{

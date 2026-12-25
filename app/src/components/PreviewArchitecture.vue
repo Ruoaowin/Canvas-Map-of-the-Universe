@@ -355,6 +355,7 @@
               </article>
               <LalangAssistantMessage v-else-if="visibleChatAccountMessage(message)" class="studio-thread-assistant" :message="message" :can-locate-workflow="hasMessageWorkflow(message)" @locate-workflow="locateMessageWorkflow" :streaming="isLalangReplyActive(message)" :can-retry="canRetryLalangMessage(message)" :copied="chatCopiedId === message.id" @copy="copyLalangMessage" @retry="retryLalangMessage">
                 <ChatMarkdown :text="displayChatContent(message.c)" :streaming="message.status === 'streaming'" />
+                <button v-if="message.pluginNodeId && findCardById(message.pluginNodeId)?.kind==='plugin'" type="button" class="studio-project-open" :disabled="chatBusy" @click="openHomeProject(message.pluginNodeId)">{{message.pluginJob?.state==='proposal'?'查看修改提案':'打开专业工程 · 查看任务与复核'}}</button>
                 <template v-if="(isLalangReplyActive(message) && message.id === activeChatMessageId) || isChatImageActionCard(message.action) || message.customApiTasks?.length || message.agentBatch" #cards>
                 <button v-if="isLalangReplyActive(message) && message.id === activeChatMessageId" type="button" class="studio-thread-stop" @click="stopChatGeneration">停止回复</button>
                 <LalangTaskCard v-if="isChatImageActionCard(message.action)" :title="message.action.title || '参考图生成任务'" :status="message.action.status" :mode="message.action.mode || 'edit'" :instruction="message.action.instruction || ''" :error="message.action.error || ''" :inputs="message.action.inputs || []" :busy="chatBusy || updatingChatImageActions.has(message.action.id)" :meta="chatImageActionMeta(message.action)" :billing="chatActionBillingText(message.action)" @preview-error="markChatAttachmentPreviewFailed" @cancel="doChat('取消', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" @confirm="doChat('确认', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" />
@@ -2982,6 +2983,7 @@
 import PluginNodeShell from './PluginNodeShell.vue'
 import PluginNodeEditor from './PluginNodeEditor.vue'
 import { pluginCall } from '../utils/pluginSdk.js'
+import { agentProjectPlan } from '../utils/agentProject.js'
 import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, nextTick, watch, defineComponent, defineAsyncComponent, h, useId } from 'vue'
 import { normalizeReasoningLevels, reasoningLevelLabel } from '../../shared/reasoning-levels.js'
 import { feedback, soundSettings, setSound, beginPortal, revealPortal, stopPortal } from '../utils/feedbackSound.js'
@@ -9078,6 +9080,34 @@ async function pluginWrite(operation, nodeId) {
   }
 }
 
+async function bindHomeProject(agent,sessionId,images,useHistory,projectId){
+  const thread=JSON.stringify([desktopAttachmentAccount.value,sessionId])
+  const plan=agentProjectPlan({agent,entries:pluginEntries.value,cards:cards.value,thread,images,history:useHistory})
+  if(!plan.definition)return plan.nodeId
+  if(activeProjectId.value!==projectId)throw Error('项目已切换')
+  const {definition:d,assetId}=plan
+  let source=cards.value.find(c=>c.kind==='image'&&(c.assetId||extractStoredImageId(c))===assetId)
+  if(!source){
+    const item=images.find(x=>x.assetId===assetId)
+    const url=`/api/canvas/images/${encodeURIComponent(assetId)}`
+    importSharedAssetToCanvas({id:assetId,name:item.name,kind:'image',url,previewUrl:url+'/preview',originalUrl:url})
+    source=cards.value.find(c=>c.kind==='image'&&c.assetId===assetId)
+  }
+  if(!source)throw Error('原图未保存到当前项目，请重新添加。')
+  const {node}=await pluginWrite(async project=>{
+    if(project.projectId!==projectId)throw Error('项目已切换')
+    const context={...project,bundleId:d.bundleId,bundleVersion:d.bundleVersion}
+    const {selectionRef}=await pluginCall('assets.bindSelection',{assetIds:[assetId]},context)
+    const {x,y}=findOpenCanvasNodeCenter(source.cx+source.cw+208,source.cy+140,360,280)
+    return pluginCall('nodes.create',{type:d.type,state:d.initialState,selectionRef,chatThread:thread,chatAgent:agent.agentId,geometry:{cx:x-180,cy:y-140,cw:360,ch:280}},context)
+  })
+  return node.id
+}
+function openHomeProject(id){
+  const card=findCardById(id)
+  if(card?.kind!=='plugin')return window.$toast?.('工程不在当前项目中','error')
+  switchPage('workspace');setCanvasPick([id]);pluginCardId.value=id
+}
 async function createPluginCard(definition, source, menu) {
   if (pluginCreating.value) return
   pluginCreating.value = true
@@ -19121,6 +19151,7 @@ function applyLalangStreamEvent(p, message) {
     if (p._agentNeedsHumanAction) message.needsHumanAction = true
     if (p._agentClarification && p._agentClarification.taskId === message.clarificationTaskId) message.agentClarification = p._agentClarification
   }
+  if (p._pluginJob && message.pluginNodeId) message.pluginJob = p._pluginJob
   const execution = p._execution
   if (isDesktopStudio && ['input','model','textModel','imageModel','videoModel','plan','draft','analyze','inspect','purpose','audit','reply'].includes(execution?.id)) {
     setExecutionStep(message, execution.id, execution.status, execution.detail)
@@ -19341,7 +19372,7 @@ async function doChat(msg, options = {}) {
         const localPath = localFilePaths.get(f) || localFilePaths.get(f.file) || f.localPath
         const ref = alreadyStored
           ? { assetId:alreadyStored, url:`/api/canvas/images/${encodeURIComponent(alreadyStored)}`, name:f.name }
-          : desktopTurn && localPath
+          : desktopTurn && localPath && !chosenAgent
             ? await run.waitFor(async () => {
                 const saved = await api('POST', '/api/desktop/local-materials', { scope:imageTurnScope, path:localPath, name:f.name || '本地图片' })
                 const query = new URLSearchParams(imageTurnScope || {}).toString()
@@ -19478,14 +19509,19 @@ async function doChat(msg, options = {}) {
     const sessionId=imageTurnScope?.session || (studioThreadId && studioThreadId !== 'legacy' ? studioThreadId : customApiChatSessionId)
     let pluginContext
     if(chosenAgent && !turnContext?.organize){
-      const {bundleId,bundleVersion,agentId,generation,nodeId}=chosenAgent
+      const {bundleId,bundleVersion,agentId,generation}=chosenAgent
+      const boundProject=imageTurnScope?.project||activeProjectId.value
+      const nodeId=await run.waitFor(()=>bindHomeProject(chosenAgent,sessionId,imgs,useHistory,boundProject))
+      if(activeProjectId.value!==boundProject)throw Error('项目已切换，请重新发送。')
       if(nodeId){
+        assistantChatMessage.pluginNodeId=nodeId
         const scope={bundleId,bundleVersion,nodeId,projectId:activeProjectId.value,revision:activeProjectRevision.value}
         const opened=await pluginCall('agents.open',{agentId,conversationId:sessionId},scope)
         releaseAgent=()=>pluginCall('agents.close',{contextRef:opened.contextRef},scope).catch(()=>{})
         if(opened.generation!==generation)throw Error('智能体已更新，请重新选择')
-        pluginContext={...scope,contextRef:opened.contextRef,shareDescription:true}
+        pluginContext={...scope,contextRef:opened.contextRef,shareDescription:true,userRequest:text.slice(0,1200)}
       }else pluginContext={roleOnly:true,bundleId,bundleVersion,agentId,generation,shareDescription:true}
+      turnContext.tasks=[]
     }
     if (!desktopTurn) setExecutionStep(assistantChatMessage, 'reply', 'running', '等待服务返回')
     const res = await run.request(() => chatRequest('/api/chat', {
@@ -19543,7 +19579,15 @@ async function doChat(msg, options = {}) {
           message.c=workflow.nodes.some(n=>n.pendingInput)
             ? `「${workflow.title}」已保存为待绑定草案：${receipt}。请先绑定原图，尚未提交生成。`
             : `「${workflow.title}」已保存并核对：${receipt}。尚未提交生成，请核对后决定下一步。`
-        } else if (message.agentTasks && !message.deliveryReceipts?.length) {
+        } else if (message.pluginJob?.jobId && pluginContext?.nodeId) {
+          const jobId=message.pluginJob.jobId
+          const state=await pluginCall('jobs.get',{jobId},pluginContext).catch(()=>null)
+          if(state?.state==='needs_review'){
+            const review=await pluginCall('reviews.get',{reviewId:state.reviewId},pluginContext).catch(()=>null)
+            message.c=`专业工程 · 等待审核\n\n${review?.action||'请核对原件和操作范围。'}\n\n打开工程继续。本次审核不代表生图费用授权。`
+          }else if(['failed','stale','cancelled'].includes(state?.state))message.c=`专业任务未完成：${state.errorCode||state.state}。未自动重试，请在工程中核对。`
+          else if(state?.state==='succeeded')message.c=`专业作业返回校样，尚未验收。${state.output?.summary||''}`
+        } else if (!pluginContext && message.agentTasks && !message.deliveryReceipts?.length) {
           message.c=auditMedia(message.customApiTasks).report
         }
         if (videoAnalysisReference && !assistantChatMessage.videoScriptResult) throw new Error('脚本生成未返回结构化结果，请重试')
@@ -26258,6 +26302,8 @@ function closeCanvasToolForm() {
 </script>
 
 <style>
+.studio-project-open{border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;padding:8px 14px;border-radius:12px;margin:8px 0;font:inherit}
+.studio-project-open:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap');
 :root{--shell:#000;--se:rgba(255,255,255,.05);--tx:#f5f5f7;--td:rgba(255,255,255,.4);--ac:#fff;--r-lg:24px;--r-md:12px;--r-sm:8px;--rf:9999px;--be:rgba(255,255,255,.08);--btc:#fff;--mo:rgba(0,0,0,.3);--glass-bg:rgba(255,255,255,.06);--glass-border:rgba(255,255,255,.08);--glass-highlight:rgba(255,255,255,.12);--glass-shadow:rgba(0,0,0,.3);--glass-radius:24px;--canvas-float-bg:rgba(24,26,31,.94);--canvas-float-border:rgba(255,255,255,.11);--canvas-float-text:#f3f5f8;--canvas-float-muted:rgba(243,245,248,.44);--canvas-float-hover:rgba(255,255,255,.075);--canvas-float-icon:rgba(255,255,255,.07);--canvas-float-sep:rgba(255,255,255,.085);--canvas-float-shadow:0 18px 48px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.075);--canvas-float-radius:14px}
 .light{--shell:radial-gradient(120% 120% at 50% 0%,#f2f2f2 0%,#e5e5e5 100%);--se:rgba(0,0,0,.12);--tx:#1d1d1f;--td:rgba(0,0,0,.45);--ac:#004b9e;--be:rgba(0,0,0,.12);--btc:#fff;--mo:rgba(0,0,0,.15);--glass-bg:rgba(255,255,255,.7);--glass-border:rgba(0,0,0,.12);--glass-highlight:rgba(255,255,255,.6);--glass-shadow:rgba(0,0,0,.12);--canvas-float-bg:rgba(248,249,251,.96);--canvas-float-border:rgba(15,23,42,.1);--canvas-float-text:#172033;--canvas-float-muted:rgba(51,65,85,.52);--canvas-float-hover:rgba(15,23,42,.055);--canvas-float-icon:rgba(15,23,42,.06);--canvas-float-sep:rgba(15,23,42,.09);--canvas-float-shadow:0 18px 48px rgba(15,23,42,.2),inset 0 1px 0 rgba(255,255,255,.92)}
