@@ -14908,15 +14908,21 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
     }
   }
 
-  const images = files.filter(isImageFile)
-  const videos = files.filter(isVideoFile)
-  let automaticVideoSkillId = ''
-  if (mode === 'agent' && videos.length) {
-    if (!assistantSkills.value.length) await loadAssistantSkills(true)
-    const videoSkill = assistantSkills.value.find(item => item.execution === 'video-analysis-v1')
-    if (!videoSkill) throw new Error(assistantSkillsError.value ? `视频分析能力加载失败：${assistantSkillsError.value}` : '当前未启用「视频分析与脚本」能力，请在桌面设置的能力库中启用后再发送视频。')
-    automaticVideoSkillId = videoSkill.id
+  let preparedFiles = files
+  if (mode === 'agent' && files.some(isVideoFile)) {
+    const expanded = []
+    for (const file of files) {
+      if (!isVideoFile(file)) { expanded.push(file); continue }
+      const frames = await extractVideoFrames(file, 3, Number(file.duration) || 0)
+      for (const frame of frames) {
+        try { Object.defineProperty(frame, 'fromVideoName', { value: file.name, enumerable: true, configurable: true }) } catch {}
+        expanded.push(frame)
+      }
+    }
+    preparedFiles = expanded
   }
+  const images = preparedFiles.filter(isImageFile)
+  const videos = preparedFiles.filter(isVideoFile)
   const videoPlan = mode === 'video' ? videoInputStrategy(model) : null
   const adaptsVideosToFrames = mode === 'video' && videos.length > 0 && videoPlan?.mode === 'frames'
   const frameAllocation = []
@@ -14958,7 +14964,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
     const submission = {
       text, accountOperationText: text,
       replaceUserMessageId: editingUserMessageId.value,
-      files: files.map(file => {
+      files: preparedFiles.map(file => {
         const fromLibrary = Boolean(file?.fromAssetLibrary || (!file?.file && file?.assetId && file?.url))
         if (fromLibrary) {
           return {
@@ -14970,7 +14976,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
         }
         return { file, attachmentId: crypto.randomUUID(), name: file.name, type: canvasMediaMime(file) || file.type }
       }),
-      context: { mode: 'agent' }, mentions: [], skillId: automaticVideoSkillId, editSelection: null,
+      context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
       projectId, attachmentAccount, imageChoice, clarificationAction,
       creation: { mode, modelId, reasoningLevel: mode==='agent' ? (params.reasoningLevel || 'auto') : 'auto', threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
