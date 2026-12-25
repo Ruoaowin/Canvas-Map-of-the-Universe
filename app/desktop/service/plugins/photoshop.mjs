@@ -240,6 +240,11 @@ export function createPhotoshop({ dir, read, adapter = windows, timeoutMs = 1800
   async function start(input) {
     const id = identity(input), path = folder(id), plan = normalize(input);
     mkdirSync(root, { recursive: true });
+    // A lock without an active job belongs to an interrupted previous process.
+    // It must not block every later bundle upgrade or Photoshop job forever.
+    if (existsSync(lock) && !active.has(readFileSync(lock, 'utf8'))) {
+      try { unlinkSync(lock) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
     if (existsSync(path)) {
       check(existsSync(join(path, 'state.json')) && JSON.stringify(load(path).plan) === JSON.stringify(plan), 'CONFLICT');
       return get(id);
@@ -277,5 +282,5 @@ export function createPhotoshop({ dir, read, adapter = windows, timeoutMs = 1800
     check(receipt.documentSha256 === hash(files[0].buffer) && receipt.compositeSha256 === hash(files[1].buffer), 'VERIFY_FAILED');
     return files;
   }
-  return { start, get, cancel, files, busy: () => existsSync(lock) };
+  return { start, get, cancel, files, busy: () => active.size > 0 };
 }
