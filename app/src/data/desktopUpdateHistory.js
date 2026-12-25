@@ -1,5 +1,6 @@
 // 离线更新记录按版本倒序排列。新增版本时在最前面补一条面向用户的简要说明。
 export const desktopUpdateHistory = [
+  { version: '2.1.248', title: '优化启动动画流畅度减少卡帧', summary: '原生启动进度窗缓存每帧预处理后的透明像素，消除每帧重复PNG解码、位图分配和逐像素蒙版计算；刷新间隔由40ms缩短到16ms、动画周期调整为25ms约40fps并提前显示首帧。网页入场Logo、遮罩与暖色背景动画增加合成层提示和标准mask兼容，减少启动重绘卡顿。' },
   { version: '2.1.247', title: '修复原生视频被Responses兼容层静默丢弃', summary: 'Agent全模态视频改用实际可透传的Chat Completions video_url内容段，不再走会静默忽略input_video的Responses转换路径；本地压缩优先输出MP4并使用正确扩展名，Agent视频压缩目标收紧到12MB，降低大体积内联视频被网关截断的概率，发送的仍是完整原始视频而非帧图。' },
   { version: '2.1.246', title: '修复无任务却提示插件升级BUNDLE_BUSY', summary: 'Photoshop插件忙碌判定不再只看磁盘上是否存在photoshop.lock，而只认当前进程实际活跃的作业；进程中断遗留的无主锁在下一次启动作业时安全清理。真实运行中超时等待迟到结果、取消及防重复提交行为保持，无任务的升级不再被残留锁永久阻塞。' },
   { version: '2.1.245', title: '登记图壳1.4.1候选发布者公钥', summary: '信任库保留studio.tuke的1.3.2与1.4.0登记并追加tuke-141-candidate；绑定包cn.walangx.tuke、版本1.4.1、SPKI指纹7ceab5f2…与指定归档SHA-256。已复算指纹和归档摘要并成功验签实际插件包；本次只登记发布信任，不自动安装或启用插件。' },

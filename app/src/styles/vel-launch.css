@@ -20,6 +20,8 @@
     linear-gradient(90deg, #04000031, transparent 38% 62%, #04000031),
     linear-gradient(#080000, #190002 15%, #2a000f 28%, #3c001d 50%, #55002c 70%, #620030 85%, #720d3b);
   animation: vel-warm-rise .42s cubic-bezier(.2,.5,.35,1) both;
+  will-change: opacity, transform;
+  backface-visibility: hidden;
 }
 .vel-launch-lens {
   position: absolute;
@@ -27,6 +29,8 @@
   aspect-ratio: 1;
   pointer-events: none;
   will-change: transform, opacity;
+  backface-visibility: hidden;
+  transform: translateZ(0);
 }
 /* Slide a feathered aperture over the prepainted SVG. Counter-translation
    pins every point of the arc while it emerges from the lower edge. */
@@ -34,10 +38,13 @@
   position: absolute;
   inset: 0;
   animation: vel-unveil .8s cubic-bezier(.36,.02,.58,1) .4s both;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 .vel-launch-aperture {
   --veil-offset: 91%;
   mask-image: linear-gradient(transparent, #000 10%);
+  -webkit-mask-image: linear-gradient(transparent, #000 10%);
 }
 .vel-launch-art {
   --veil-offset: -91%;

@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -46,6 +47,7 @@ internal sealed class LaunchProgress : IDisposable
         private readonly long[] offsets=new long[90];
         private readonly int[] sizes=new int[90];
         private readonly BinaryReader frames;
+        private readonly Dictionary<int,byte[]> rendered=new Dictionary<int,byte[]>();
         private int last=-1;
         [StructLayout(LayoutKind.Sequential, Pack=1)]
         private struct Blend { public byte Op, Flags, Alpha, Format; }
@@ -82,22 +84,31 @@ internal sealed class LaunchProgress : IDisposable
         public void Render(int index,string status) {
             if(AccessibleDescription!=status)AccessibleDescription=status;
             if(index==last)return;
-            frames.BaseStream.Position=offsets[index];
-            using(var stream=new MemoryStream(frames.ReadBytes(sizes[index])))
-            using(var image=new Bitmap(stream))
+            byte[] frame;
+            if(!rendered.TryGetValue(index,out frame)) {
+                // Decode and mask each of the finite frames once. The old loop
+                // repeated PNG decode, allocations and a 96k-pixel mask per tick.
+                frames.BaseStream.Position=offsets[index];
+                using(var stream=new MemoryStream(frames.ReadBytes(sizes[index])))
+                using(var image=new Bitmap(stream))
+                using(var prepared=new Bitmap(W,H,PixelFormat.Format32bppPArgb)) {
+                    using(var g=Graphics.FromImage(prepared))g.DrawImageUnscaled(image,0,0);
+                    var data=prepared.LockBits(new Rectangle(0,0,W,H),ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+                    try {
+                        Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+                        for(int i=0;i<mask.Length;i++) {
+                            int a=mask[i],j=i*4;
+                            if(a==255)continue;
+                            for(int k=0;k<3;k++)pixels[j+k]=(byte)((pixels[j+k]*a+127)/255);
+                            pixels[j+3]=(byte)a;
+                        }
+                    } finally {prepared.UnlockBits(data);}
+                }
+                frame=(byte[])pixels.Clone();rendered[index]=frame;
+            }
             using(var surface=new Bitmap(W,H,PixelFormat.Format32bppPArgb)) {
-                using(var g=Graphics.FromImage(surface))g.DrawImageUnscaled(image,0,0);
-                var data=surface.LockBits(new Rectangle(0,0,W,H),ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
-                try {
-                    Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
-                    for(int i=0;i<mask.Length;i++) {
-                        int a=mask[i],j=i*4;
-                        if(a==255)continue;
-                        for(int k=0;k<3;k++)pixels[j+k]=(byte)((pixels[j+k]*a+127)/255);
-                        pixels[j+3]=(byte)a;
-                    }
-                    Marshal.Copy(pixels,0,data.Scan0,pixels.Length);
-                } finally {surface.UnlockBits(data);}
+                var data=surface.LockBits(new Rectangle(0,0,W,H),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
+                try {Marshal.Copy(frame,0,data.Scan0,frame.Length);} finally {surface.UnlockBits(data);}
                 IntPtr dc=CreateCompatibleDC(IntPtr.Zero), bitmap=IntPtr.Zero, old=IntPtr.Zero;
                 try {
                     bitmap=surface.GetHbitmap(Color.FromArgb(0));old=SelectObject(dc,bitmap);
@@ -120,7 +131,7 @@ internal sealed class LaunchProgress : IDisposable
             using (var form = new PanelWindow())
             using (var timer = new System.Windows.Forms.Timer()) {
                 bool motion = SystemInformation.UIEffectsEnabled;
-                timer.Interval = motion ? 40 : 180;
+                timer.Interval = motion ? 16 : 180;
                 long nextCheck = 0;
                 long firstFrame=-1;
                 timer.Tick += delegate {
@@ -134,10 +145,11 @@ internal sealed class LaunchProgress : IDisposable
                             if (app.HasExited || app.MainWindowHandle != IntPtr.Zero) { Application.ExitThread(); return; }
                         } catch { Application.ExitThread(); return; }
                     }
-                    if(ms<250)return;
+                    if(ms<100)return;
                     if(firstFrame<0)firstFrame=ms;
                     try {
-                        form.Render(motion?(int)(((ms-firstFrame)/40)%90):0,stage);
+                        // Interpolated cadence: 90 pre-rendered frames at 25ms (~40fps).
+                        form.Render(motion?(int)(((ms-firstFrame)/25)%90):0,stage);
                         if(!form.Visible)form.Show();
                     } catch { Application.ExitThread(); }
                 };
