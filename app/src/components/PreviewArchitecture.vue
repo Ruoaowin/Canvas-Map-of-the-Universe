@@ -1169,13 +1169,13 @@
                     v-if="c.url && !c._imageBroken"
                     class="canvas-card-img"
                     :class="{ contain: !!c._fitContain || c._segGroupRole === 'layer' }"
-                    :src="c.url"
+                    :src="canvasDetailSource(c)"
                     alt=""
                     draggable="false"
                     loading="lazy"
                     decoding="async"
                     @load="onCanvasCardImageLoad(c, $event)"
-                    @error="onCanvasCardImageError(c)"
+                    @error="onCanvasDetailError(c, $event)"
                   />
                   <span
                     v-if="showGridSplitOverlay(c)"
@@ -9346,6 +9346,60 @@ function canvasOriginalSource(card) {
     || card?.url
     || ''
 }
+
+// Keep high-resolution sources out of project history and the minimap. Predecode
+// only visible raster images after the camera settles; don't resize on swap.
+const canvasDetailImages = reactive(new Map())
+function canvasDetailSource(card) {
+  const entry=canvasDetailImages.get(card)
+  return entry?.preview===card.url ? entry.original : card.url
+}
+function onCanvasDetailError(card,event) {
+  const entry=canvasDetailImages.get(card)
+  if(entry && event.currentTarget?.getAttribute('src')===entry.original){
+    canvasDetailImages.delete(card)
+    return
+  }
+  onCanvasCardImageError(card)
+}
+onMounted(()=>{
+  if(!isDesktopStudio)return
+  watch(()=>{
+    if(activePage.value!=='workspace')return []
+    const camera=canvasCam.value,{width,height}=canvasViewportSize.value
+    const density=window.devicePixelRatio||1
+    if(camera.scale<1.5 && camera.scale*density<2.5)return []
+    const view=canvasViewportWorldRect(camera,width,height,0)
+    const candidates=[]
+    for(const card of visibleCanvasCards.value){
+      if(!isImageNode(card)||card.loading||card._uploading||card._imageBroken||card.sourceRect||card._mime==='image/svg+xml')continue
+      const preview=card.url,original=canvasOriginalSource(card)
+      if(!/^\/api\/canvas\/images\/[\w-]+$/.test(original)||preview!==original+'/preview')continue
+      const x=Number(card.cx),y=Number(card.cy),{w,h}=renderedCanvasCardSize(card)
+      const area=Math.max(0,Math.min(x+w,view.right)-Math.max(x,view.left))*Math.max(0,Math.min(y+h,view.bottom)-Math.max(y,view.top))
+      if(!area||Math.max(w,h)*camera.scale*density<480)continue
+      candidates.push({card,preview,original,area})
+    }
+    return candidates.sort((a,b)=>b.area-a.area).slice(0,4)
+  },(entries,_,cleanup)=>{
+    let stale=false,pending
+    const timer=setTimeout(async()=>{
+      const keep=new Set(entries.map(e=>e.card))
+      for(const card of canvasDetailImages.keys())if(!keep.has(card))canvasDetailImages.delete(card)
+      for(const {card,preview,original} of entries){
+        if(stale)return
+        if(canvasDetailImages.get(card)?.original===original)continue
+        try{
+          pending=new Image();pending.decoding='async';pending.src=original
+          await pending.decode()
+          if(!stale&&card.url===preview)canvasDetailImages.set(card,{preview,original})
+        }catch{ /* The existing preview remains usable if the original is offline. */ }
+        finally{pending=null}
+      }
+    },100)
+    cleanup(()=>{stale=true;clearTimeout(timer);pending?.removeAttribute('src')})
+  },{immediate:true,flush:'post'})
+})
 
 function canvasMiniMapMediaPreview(card) {
   if (!card || !isCanvasDisplayMedia(card) || !card.url || card.loading || card._uploading || card._uploadError || card._mediaBroken || card._imageBroken) return ''
@@ -22521,6 +22575,7 @@ function onCanvasCardImageLoad(card, event) {
   if (!card) return
   let changed = false
   const image = event?.currentTarget
+  if (canvasDetailImages.get(card)?.original === image?.getAttribute?.('src') && card._pixelW && card._pixelH && canvasDetailImages.has(card)) return
   const source = card._originalPixels?.id && card._originalPixels.id===card._imageId ? card._originalPixels : null
   const pixelWidth = Number(source?.width || image?.naturalWidth) || 0
   const pixelHeight = Number(source?.height || image?.naturalHeight) || 0
@@ -26972,9 +27027,9 @@ function closeCanvasToolForm() {
 .infinite-cv.is-space{cursor:grab}
 .infinite-cv.is-panning{cursor:grabbing}
 .canvas-world{position:absolute;left:0;top:0;z-index:2;width:1px;height:1px;transform-origin:0 0;contain:layout style}
-/* Keep one compositing hint only while the desktop canvas is visible. Toggling
-   it on every pan rebuilds layers on the first and last frame of each gesture. */
-.desktop-canvas-shell .page.active[data-page="workspace"] .canvas-world{will-change:transform}
+/* A permanent transform hint freezes Chromium's raster scale at the old zoom.
+   Use it for movement only and let the resting world rasterize at final scale. */
+.desktop-canvas-shell .page.active[data-page="workspace"] .infinite-cv.is-canvas-motion .canvas-world{will-change:transform}
 .canvas-card-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:inherit;display:block;pointer-events:none;user-select:none;-webkit-user-drag:none;image-rendering:auto}
 .wc.canvas-card.has-result-stack:not(.dragging):not(.node-resizing){box-shadow:7px 7px 0 -2px color-mix(in srgb,var(--panel,#202632) 80%,#8da9d8),14px 14px 0 -5px color-mix(in srgb,var(--panel,#202632) 62%,#8da9d8),0 12px 28px rgba(0,0,0,.3)}
 .wc.canvas-card.has-result-stack.selected:not(.dragging):not(.node-resizing),.wc.canvas-card.has-result-stack.active:not(.dragging):not(.node-resizing){box-shadow:7px 7px 0 -2px #31415c,14px 14px 0 -5px #26344b,0 0 0 1px #8ab4ff,0 12px 28px rgba(0,0,0,.34)}
