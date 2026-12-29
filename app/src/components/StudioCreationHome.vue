@@ -21,15 +21,17 @@
         </template>
         <header v-else class="ch-thread-header">
           <h1 :title="conversationTitle">{{ conversationTitle }}</h1>
-          <button type="button" class="ch-thread-action" data-ch="new-chat" :disabled="busy || conversationBusy" @click="emit('new-conversation')">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#wc-icon-plus" /></svg><span>新建对话</span>
-          </button>
-          <button type="button" class="ch-thread-action" data-ch="history" :popovertarget="historyId" aria-label="创作记录">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.7 6.4M3 4v8h8m1-4v5l3 2" /></svg><span>创作记录</span>
-          </button>
-          <button type="button" class="ch-thread-action" data-ch="memory" aria-label="记忆" title="创作记忆" aria-haspopup="dialog" @click="openMemory">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg><span>记忆</span>
-          </button>
+          <div class="ch-thread-actions" role="group" aria-label="对话操作">
+            <button type="button" class="ch-thread-action" data-ch="new-chat" title="新建对话" :disabled="busy || conversationBusy" @click="emit('new-conversation')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#wc-icon-plus" /></svg><span>新建对话</span>
+            </button>
+            <button type="button" class="ch-thread-action" data-ch="history" :popovertarget="historyId" aria-label="创作记录" title="创作记录">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.7 6.4M3 4v8h8m1-4v5l3 2" /></svg><span>创作记录</span>
+            </button>
+            <button type="button" class="ch-thread-action" data-ch="memory" aria-label="记忆" title="创作记忆" aria-haspopup="dialog" @click="openMemory">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5a2 2 0 0 1 2-2h10v17H8a2 2 0 0 1 0-4h10M6 5v13m4-11h5m-5 4h5" /></svg><span>记忆</span>
+            </button>
+          </div>
         </header>
         <div v-if="conversationTitle" class="ch-thread-frame">
           <div ref="threadViewport" class="ch-thread-scroll" :class="{'fade-top':threadScroll.fadeTop.value,'fade-bottom':threadScroll.fadeBottom.value}" tabindex="0" aria-label="对话消息">
@@ -958,7 +960,7 @@ const quietHead = computed(() => Boolean(props.conversationTitle) && files.value
 const characterCount = computed(() => activeDraft.value.text.length)
 const remainingCharacters = computed(() => activeMode.value.limit - characterCount.value)
 const lengthHint = computed(() => characterCount.value >= activeMode.value.limit * 0.8)
-const canSubmit = computed(() => activeDraft.value.text.trim().length > 0
+const canSubmit = computed(() => !props.conversationBusy && activeDraft.value.text.trim().length > 0
   && Boolean(activeParams.value.modelId)
   && currentModelSupported.value
   && !(localVideoBlocked.value && videoFileCount.value > 0))
@@ -1914,7 +1916,7 @@ function onPromptEnter(event) {
 }
 
 async function submit() {
-  if (busy.value) return
+  if (busy.value || props.conversationBusy) return
   if (compressingCount.value > 0) { notice.value = '附件仍在自动压缩，请稍候再发送。'; return }
   closePromptHistory()
   const mode = currentMode.value
@@ -3063,17 +3065,31 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   font-weight: 700;
   letter-spacing: 0;
 }
+.ch-thread-actions {
+  --thread-action-tint:100%;
+  --thread-action-blur:none;
+  display:inline-flex;
+  flex:none;
+  align-items:center;
+  gap:2px;
+  padding:3px;
+  border:1px solid var(--ch-card-border);
+  border-radius:999px;
+  background:color-mix(in srgb,var(--ch-card) var(--thread-action-tint),transparent);
+  box-shadow:inset 0 1px var(--ch-user-rim);
+  backdrop-filter:var(--thread-action-blur);
+}
 .ch-thread-action {
   display: inline-flex;
   justify-content: center;
   align-items: center;
   flex: none;
   gap: 6px;
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--ch-card-border);
-  border-radius: 8px;
-  background: var(--ch-card);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
   color: var(--ch-text);
   font: inherit;
   font-size: 13px;
@@ -3090,7 +3106,8 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.ch-thread-action:hover:not(:disabled) { background: color-mix(in srgb, var(--ch-card) 90%, var(--ch-text)); }
+.ch-thread-action:hover:not(:disabled), .ch-thread-action[aria-expanded="true"] { background: var(--ch-chip-hover); }
+.ch-thread-action:focus-visible { outline:2px solid var(--ch-accent); outline-offset:1px; }
 .ch-thread-action:disabled, .ch-history button:disabled { opacity: .5; cursor: default; }
 .ch-thread-frame { position:relative; min-width:0; min-height:0; }
 .ch-thread-scroll { height:100%; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:none; }
@@ -3205,6 +3222,17 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 }
 </style>
 <style>
+@supports (backdrop-filter: blur(8px)) {
+  @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+    html.theme-glass:not([data-studio-glass-level="实色"]) .ch-thread-actions {
+      --thread-action-tint:52%;
+      --thread-action-blur:blur(16px) saturate(1.35);
+    }
+    html.theme-glass:not([data-studio-glass-level="实色"]) .ch-home.is-light .ch-thread-actions { --thread-action-tint:68%; }
+    html.theme-glass[data-studio-glass-level="通透"] .ch-home.is-conversation .ch-thread-actions { --thread-action-tint:36%; }
+  }
+}
+.ch-home.is-light .studio-user-turn { --ch-message-danger:#9e253c; }
 /* 首页单独采样壁纸。高光绘制在背景层，文字和工具保持清晰。 */
 html.theme-glass .ch-home:not(.is-conversation) .ch-composer {
   --ch-glass-tint: var(--ui-surface-raised, #242d3b);

@@ -129,8 +129,9 @@ export function createMemoryService(store) {
     },
     restore: (account,input) => management(account,input,['backup'],() => backup(account,input.backup)),
     markArrival: () => ++event,
-    begin(account, utterance, arrival=++event) {
+    begin(account, utterance, arrival=++event, agentScope='') {
       const owner = current(account);
+      const prefix = /^[a-f0-9]{64}$/.test(agentScope)?`plug${agentScope.slice(0,16)}-`:'';
       const ticket = store.transaction(() => {
         const record = read(owner);
         // A slow auth/model/attachment preparation must not get a new write ticket after a
@@ -139,7 +140,7 @@ export function createMemoryService(store) {
         const eligible = arrival > after ? extractionText(utterance) : '';
         const turn = eligible ? record.nextTurn+1 : 0;
         if (turn) write(owner,{ ...record, nextTurn:turn });
-        return { owner, epoch:record.epoch, turn, eligible };
+        return { owner, epoch:record.epoch, turn, eligible, prefix };
       });
       if (ticket.turn) lastStartedTurn.set(owner,arrival);
       return ticket;
@@ -147,13 +148,17 @@ export function createMemoryService(store) {
     context(account,ticket,utterance) {
       if (!ticket || current(account)!==ticket.owner) return [];
       // Fresh read at each provider dispatch, including fallback/tool turns. Never cache values.
-      return relevantEntries(read(ticket.owner).entries,utterance);
+      const all=read(ticket.owner).entries;
+      const domain=all.filter(row=>!/^plug[a-f0-9]{16}-/.test(row.topic));
+      if(!ticket.prefix)return relevantEntries(domain,utterance);
+      const scoped=all.filter(row=>row.topic.startsWith(ticket.prefix));
+      return [...scoped.slice(-5).reverse(),...relevantEntries(domain,utterance)].slice(0,5);
     },
     extraction(account,ticket) {
       const record = read(current(account));
       if (!ticket?.turn || ticket.owner!==current(account) || record.epoch!==ticket.epoch || record.through>=ticket.turn) return null;
       // Pass only bounded topic identities, not stored values, to the classifier.
-      const candidates = record.entries.slice(-MAX_ENTRIES).map(({id,category,kind,label,topic})=>({id,category,kind,label,topic}));
+      const candidates = record.entries.filter(row=>ticket.prefix?row.topic.startsWith(ticket.prefix):!/^plug[a-f0-9]{16}-/.test(row.topic)).slice(-MAX_ENTRIES).map(({id,category,kind,label,topic})=>({id,category,kind,label,topic:ticket.prefix?topic.slice(ticket.prefix.length):topic}));
       return { candidates, messages:[{ role:'system',content:EXTRACTION_GUIDE }, { role:'user',content:JSON.stringify({
         currentUserText:ticket.eligible, topics:candidates,
       }) }] };
@@ -167,8 +172,10 @@ export function createMemoryService(store) {
         const entries = [...record.entries];
         let changed = false;
         for (const next of suggestions) {
-          const at = next.target ? entries.findIndex(row=>row.id===next.target) : entries.findIndex(row=>row.category===next.category
-            && (row.topic===next.topic || row.label.toLowerCase()===next.label.toLowerCase()));
+          if(/^plug[a-f0-9]{16}-/.test(next.topic))continue;
+          if(ticket.prefix){next.topic=ticket.prefix+next.topic;if(!TOPIC.test(next.topic))continue}
+          const at = entries.findIndex(row=>(ticket.prefix?row.topic.startsWith(ticket.prefix):!/^plug[a-f0-9]{16}-/.test(row.topic))&&
+            (next.target?row.id===next.target:row.category===next.category&&(row.topic===next.topic || row.label.toLowerCase()===next.label.toLowerCase())));
           if (next.target && at<0) continue;
           const old = entries[at];
           if (old && old.category!==next.category) continue;

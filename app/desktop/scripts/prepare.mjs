@@ -1,5 +1,6 @@
 import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -88,6 +89,9 @@ try {
   if (dirname(resolvedPublic) === runtimePath) await rm(resolvedPublic, { recursive: true, force: true })
 }
 
+const serverRequire = createRequire(join(appRoot, 'server', 'package.json'))
+const psdRequire = createRequire(serverRequire.resolve('ag-psd'))
+const psdDependencies = ['pako', 'base64-js']
 await bundleService({
   entryPoints: [join(root, 'service', 'index.mjs')],
   outfile: join(runtimeDir, 'service.mjs'),
@@ -96,9 +100,17 @@ await bundleService({
   format: 'esm',
   target: 'node24',
   packages: 'external',
+  // Bundle the proof writer's JS dependencies from the locked server install.
+  // They are not available in the packaged desktop's external dependencies.
+  alias: Object.fromEntries(psdDependencies.map(name => [name, psdRequire.resolve(name)])),
   logLevel: 'warning',
   banner: { js: "import { createRequire as requireFrom } from 'node:module'; const require = requireFrom(import.meta.url);" },
 })
+const psdLicenses = join(runtimeDir, 'psd-licenses')
+await mkdir(psdLicenses, { recursive: true })
+for (const [name, resolver] of [['ag-psd', serverRequire], ...psdDependencies.map(name => [name, psdRequire])]) {
+  await copyFile(join(dirname(resolver.resolve(`${name}/package.json`)), 'LICENSE'), join(psdLicenses, `${name}.txt`))
+}
 await writeFile(join(runtimeDir, 'release-config.json'), JSON.stringify(config, null, 2), 'utf8')
 await copyFile(join(root, 'service','plugins','worker.cjs'),join(runtimeDir,'worker.cjs'))
 if (isRelease && process.platform === 'win32') {

@@ -321,7 +321,7 @@
           :conversation-title="studioCreationConversation?.title || ''"
           :conversation-history="studioCreationHistory"
           :history-prompts="studioPromptHistorySeed"
-          :conversation-busy="chatBusy || projectBusy"
+          :conversation-busy="chatBusy || projectBusy || studioMessageAction"
           :conversation-executing="studioCreationTaskActive"
           :agent-originals="homeMaterialTray.visible"
           :agent-material-count="homeMaterialCount"
@@ -350,8 +350,9 @@
           </template>
           <template #conversation>
             <template v-for="message in studioCreationConversation?.messages || []" :key="message.id">
-              <article v-if="message.role === 'user'" class="studio-thread-user" aria-label="你的消息">
-                <p>{{ message.studioCreationPrompt || message.accountOperationText || message.c }}</p>
+              <StudioUserMessage v-if="message.role === 'user'" :data-message-id="message.id" :text="studioMessageText(message)"
+                :has-attachments="!!message.files?.length" :busy="studioMessageActionsDisabled"
+                :resend="text => resendStudioUserMessage(message, text)" :remove="() => removeStudioUserMessage(message)">
                 <ChatMessageImages v-if="message.files?.some(isAgentImage)" :message="message" :scope="imageScope('home')" :original-unavailable="key => imageOriginalUnavailable('home',key)"
                   @open="(index, trigger) => viewChatMessageImage(message,index,trigger,'home')"
                   @attach="reuseChatMessageImage({ ...imageScope('home'), messageId:message.id, index:$event },'home')" />
@@ -364,10 +365,13 @@
                     <span v-else class="studio-thread-file"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h6l4 4v9H5zM11 3.5v4h4M7.5 11h5m-5 2.5h5"/></svg><span>{{ file.originalName || file.name || '附件' }}</span></span>
                   </template>
                 </div>
-              </article>
+              </StudioUserMessage>
               <LalangAssistantMessage v-else-if="visibleChatAccountMessage(message)" class="studio-thread-assistant" :message="message" :can-locate-workflow="hasMessageWorkflow(message)" @locate-workflow="locateMessageWorkflow" :streaming="isLalangReplyActive(message)" :can-retry="canRetryLalangMessage(message)" :copied="chatCopiedId === message.id" @copy="copyLalangMessage" @retry="retryLalangMessage">
                 <ChatMarkdown :text="displayChatContent(message.c)" :streaming="message.status === 'streaming'" />
-                <button v-if="message.pluginNodeId && findCardById(message.pluginNodeId)?.kind==='plugin'" type="button" class="studio-project-open" :disabled="chatBusy" @click="openHomeProject(message.pluginNodeId)">{{message.pluginJob?.state==='proposal'?'查看修改提案':'打开专业工程 · 查看任务与复核'}}</button>
+                <template v-if="message.pluginNodeId && findCardById(message.pluginNodeId)?.kind==='plugin' && (!isInternalAgentPlugin(findCardById(message.pluginNodeId)) || message.pluginJob?.proofFiles?.length)">
+                  <button v-if="!isInternalAgentPlugin(findCardById(message.pluginNodeId))" type="button" class="studio-project-open" :disabled="chatBusy" @click="openHomeProject(message.pluginNodeId)">{{message.pluginJob?.state==='proposal'?'查看修改提案':'操作记录'}}</button>
+                  <button v-else type="button" class="studio-project-open" :disabled="chatBusy" @click="saveAgentProof(message)">{{message.pluginJob.proofFiles.some(f=>f.kind==='psd')?'保存分层 PSD 和预览图':'保存透明预览图'}}</button>
+                </template>
                 <template v-if="(isLalangReplyActive(message) && message.id === activeChatMessageId) || isChatImageActionCard(message.action) || message.customApiTasks?.length || message.agentBatch" #cards>
                 <button v-if="isLalangReplyActive(message) && message.id === activeChatMessageId" type="button" class="studio-thread-stop" @click="stopChatGeneration">停止回复</button>
                 <LalangTaskCard v-if="isChatImageActionCard(message.action)" :title="message.action.title || '参考图生成任务'" :status="message.action.status" :mode="message.action.mode || 'edit'" :instruction="message.action.instruction || ''" :error="message.action.error || ''" :inputs="message.action.inputs || []" :busy="chatBusy || updatingChatImageActions.has(message.action.id)" :meta="chatImageActionMeta(message.action)" :billing="chatActionBillingText(message.action)" @preview-error="markChatAttachmentPreviewFailed" @cancel="doChat('取消', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" @confirm="doChat('确认', { actionId: message.action.id, studioThreadId: studioCreationThreadId })" />
@@ -3012,6 +3016,7 @@ import PluginNodeShell from './PluginNodeShell.vue'
 import PluginNodeEditor from './PluginNodeEditor.vue'
 import { pluginCall } from '../utils/pluginSdk.js'
 import { agentProjectPlan } from '../utils/agentProject.js'
+import { isInternalAgentPlugin, visibleCanvasCard, visiblePluginLaunchers } from '../utils/industryAgentTools.js'
 import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, nextTick, watch, defineComponent, defineAsyncComponent, h, useId } from 'vue'
 import { normalizeReasoningLevels, reasoningLevelLabel } from '../../shared/reasoning-levels.js'
 import { feedback, soundSettings, setSound, beginPortal, revealPortal, stopPortal } from '../utils/feedbackSound.js'
@@ -3056,6 +3061,8 @@ import { resultFormat } from '../../shared/canvas-result-preferences.js'
 import { exportConversations, importConversations } from '../../shared/project-conversations.js'
 import { aiEditFunctionKey as editFunctionKey, availableAiEditModels, selectAiEditModelId } from '../utils/ai-edit-model-catalog.js'
 import { restoreChatAttachments, buildChatImageMentionBindings } from '../utils/chatAttachments.js'
+import { studioMessageText, studioReplayFiles, studioLinkedReplies, canReplaceStudioReply } from '../utils/studioMessageReplay.js'
+import StudioUserMessage from './StudioUserMessage.vue'
 import {lastMediaTurn, confirmsMedia, threadPrefix, recentMediaTasks, videoFollowup} from '../../shared/chat-continuation.js'
 import {chatTableAt,compactTableHistory} from '../../shared/chat-tables.js'
 import ChatDataTable from './ChatDataTable.vue'
@@ -4653,7 +4660,7 @@ const homeAgentOptions = computed(() => {
     const id = JSON.stringify([d.bundleId,a.id,d.generation])
     const role = {id,label:a.title,agentId:a.id,bundleId:d.bundleId,bundleVersion:d.bundleVersion,generation:d.generation}
     if (!options.has(id)) options.set(id,role)
-    for (const card of cards.value) if (card.kind==='plugin' && card.plugin?.type===d.type && card.plugin.bundleId===d.bundleId && card.plugin.bundleVersion===d.bundleVersion) {
+    for (const card of cards.value) if (!isInternalAgentPlugin(card) && card.kind==='plugin' && card.plugin?.type===d.type && card.plugin.bundleId===d.bundleId && card.plugin.bundleVersion===d.bundleVersion) {
       const key=JSON.stringify([id,card.id])
       options.set(key,{...role,id:key,nodeId:card.id,label:`${a.title} · ${card.plugin.title} #${String(card.id).slice(-5)}`})
     }
@@ -4664,7 +4671,10 @@ const homeAgent = computed(()=>homeAgentOptions.value.find(a=>a.id===homeAgentId
 watch(homeAgent,value=>{if(!value)homeAgentId.value=''})
 const pluginCreating = ref(false)
 const pluginCardId = ref(null)
-const pluginCard = computed(() => pluginCardId.value && findCardById(pluginCardId.value))
+const pluginCard = computed(() => {
+  const card = pluginCardId.value && findCardById(pluginCardId.value)
+  return isInternalAgentPlugin(card) ? null : card
+})
 let pluginRequest = 0
 async function refreshPluginEntries() {
   const request = ++pluginRequest
@@ -4689,9 +4699,10 @@ onMounted(() => {
 onUnmounted(() => window.removeEventListener('walangx:plugins-changed', refreshPluginEntries))
 const pluginLaunchers=computed(()=>{
   const primary=new Map(pluginEntries.value.filter(e=>e.definition.tools.some(t=>t.outputSchema?.properties?.resume)).map(e=>[e.definition.bundleId,e]))
-  return pluginEntries.value.filter(e=>!primary.has(e.definition.bundleId)||primary.get(e.definition.bundleId)===e)
+  return visiblePluginLaunchers(pluginEntries.value.filter(e=>!primary.has(e.definition.bundleId)||primary.get(e.definition.bundleId)===e))
 })
 function pluginModes(card){
+  if(isInternalAgentPlugin(card))return []
   const modes=pluginEntries.value.map(e=>e.definition).filter(d=>d.bundleId===card.plugin?.bundleId)
   return modes.some(d=>d.tools.some(t=>t.outputSchema?.properties?.resume))?modes:[]
 }
@@ -5084,7 +5095,7 @@ const canvasMiniMapData = computed(() => {
   const viewport = canvasViewport.value
   const viewWidth = Math.max(1, Number(viewport?.clientWidth) || 1)
   const viewHeight = Math.max(1, Number(viewport?.clientHeight) || 1)
-  const mapCards = cards.value.filter(card => !isHiddenLegacyVideoReportShotCard(card))
+  const mapCards = cards.value.filter(card => visibleCanvasCard(card) && !isHiddenLegacyVideoReportShotCard(card))
   const bounds = canvasSceneBounds(mapCards)
   const contentWidth = Math.max(1, bounds.maxX - bounds.minX)
   const contentHeight = Math.max(1, bounds.maxY - bounds.minY)
@@ -5228,7 +5239,7 @@ const forcedCanvasCardIds = computed(() => [
   ...busyCanvasCardIds.value,
 ].filter(id => id != null))
 const canvasCullGeometry = computed(() =>
-  cards.value.map(card => {
+  cards.value.filter(visibleCanvasCard).map(card => {
     const size = renderedCanvasCardSize(card)
     return { id: card.id, cx: card.cx, cy: card.cy, cw: size.w, ch: size.h }
   }))
@@ -5240,11 +5251,11 @@ const visibleCanvasCardIdSet = computed(() => {
 })
 const visibleCanvasCards = computed(previous => {
   const visible=visibleCanvasCardIdSet.value
-  const next=cards.value.filter(card=>visible.has(String(card.id)) && isCanvasStackTop(card) && !isHiddenLegacyVideoReportShotCard(card))
+  const next=cards.value.filter(card=>visibleCanvasCard(card) && visible.has(String(card.id)) && isCanvasStackTop(card) && !isHiddenLegacyVideoReportShotCard(card))
   return previous?.length===next.length && next.every((c,i)=>previous[i]===c) ? previous : next
 })
 /** 空画布操作提示：仅无卡片且非拖入中 */
-const showCanvasEmptyHint = computed(() => (!cards.value || cards.value.length === 0) && !(canvasFrames.value || []).length && !canvasDropActive.value)
+const showCanvasEmptyHint = computed(() => !cards.value.some(visibleCanvasCard) && !(canvasFrames.value || []).length && !canvasDropActive.value)
 
 function loadCanvasCam() {
   try {
@@ -5892,7 +5903,7 @@ function onCanvasMiniMapPointerUp(event) {
   canvasMiniMapPointer = null
 }
 function onCanvasMiniMapKeydown() {
-  const mapCards = cards.value.filter(card => !isHiddenLegacyVideoReportShotCard(card))
+  const mapCards = cards.value.filter(card => visibleCanvasCard(card) && !isHiddenLegacyVideoReportShotCard(card))
   const target = mapCards.find(card => String(card.id) === String(activeCardId.value || '')) || mapCards[0]
   if (!target) return
   const size = cardPixelSize(target.r || '1:1', target)
@@ -9142,12 +9153,27 @@ async function bindHomeProject(agent,sessionId,images,useHistory,projectId){
   })
   return node.id
 }
+async function saveAgentProof(message){
+  const nodeId=message.pluginNodeId,plugin=findCardById(nodeId)?.plugin,projectId=activeProjectId.value
+  if(!plugin||!projectId)return
+  try{
+    const scope={nodeId,projectId,bundleId:plugin.bundleId,bundleVersion:plugin.bundleVersion,revision:activeProjectRevision.value}
+    const record=await pluginCall('jobs.get',{jobId:message.pluginJob.jobId},scope)
+    if(record.state!=='succeeded'||!record.proofFiles?.length||activeProjectId.value!==projectId)throw Error()
+    const requestId=crypto.randomUUID(),refs=record.proofFiles.map(row=>row.ref)
+    const reply=await window.walangxDesktop.pluginStudio({...scope,requestId,apiVersion:'1.0',method:'attachments.export',params:{refs}})
+    if(reply?.data?.cancelled)return
+    if(!reply?.ok||reply.requestId!==requestId||reply.data?.files?.length!==refs.length)throw Error()
+    window.$toast?.('校样已保存','success')
+  }catch{window.$toast?.('尚未保存，请检查目标目录是否有同名文件，或重新发起导出。','error')}
+}
 function openHomeProject(id){
   const card=findCardById(id)
-  if(card?.kind!=='plugin')return window.$toast?.('工程不在当前项目中','error')
+  if(card?.kind!=='plugin'||isInternalAgentPlugin(card))return window.$toast?.('图壳只在对话中使用，此记录没有独立的编辑入口。','info')
   switchPage('workspace');setCanvasPick([id]);pluginCardId.value=id
 }
 async function createPluginCard(definition, source, menu) {
+  if(isInternalAgentPlugin(definition))return
   if (pluginCreating.value) return
   pluginCreating.value = true
   try {
@@ -9591,7 +9617,7 @@ async function switchCanvasProject(projectId) {
 }
 
 async function saveDesktopStudioProject() {
-  if (chatBusy.value || studioCreationHome.value?.busy) {
+  if (chatBusy.value || studioCreationHome.value?.busy || studioMessageAction.value) {
     const message = '请等待当前创作提交结束后再切换或同步项目。'
     projectError.value = message
     return false
@@ -9667,12 +9693,12 @@ function startDesktopLiveUpdates() {
   window.addEventListener('blur', releaseAllPointers)
 
   function blocked(approvedDraft) {
-    if (studioCreationHome.value?.busy || chatBusy.value || aiEditBusy.value || queuedChatSubmissions.value.length || projectBusy.value || projectHydrating ||
+    if (studioCreationHome.value?.busy || studioMessageAction.value || chatBusy.value || aiEditBusy.value || queuedChatSubmissions.value.length || projectBusy.value || projectHydrating ||
         cards.value.some(card => card.loading || card._uploading)) return 'busy'
     if (updateDraft.value && updateDraft.value !== approvedDraft) return 'draft'
     if ((canvasPointer && activePointers.has(canvasPointer.id)) || promptLabelEditingId.value ||
         localTarget.value || openingLocalEditor.value || (showModal.value && modalMode.value === 'ai-edit') ||
-        document.querySelector('dialog[open]:not(.update-notice)') || showWallpaper.value || projectCreateOpen.value ||
+        document.querySelector('dialog[open]:not(.update-notice), .studio-user-turn.is-editing') || showWallpaper.value || projectCreateOpen.value ||
         performance.now() - lastInput < 2_500) return 'editing'
     return ''
   }
@@ -14092,6 +14118,7 @@ const studioPromptHistorySeed = computed(() => {
   return rows
 })
 async function selectStudioCreationThread(id) {
+  if (studioMessageAction.value) return
   if (String(id || '').startsWith(BRANCH_SESSION_PREFIX)) { await switchBranch(workspaceSessionId(id)); return }
   if (chatBusy.value || projectBusy.value || studioCreationHome.value?.busy) return
   if (id && !studioCreationThreads.value.has(id)) return
@@ -14099,6 +14126,7 @@ async function selectStudioCreationThread(id) {
   if (!id) nextTick(() => studioCreationHome.value?.focusPrompt())
 }
 async function deleteStudioCreationThread(id) {
+  if (studioMessageAction.value) return
   if (String(id || '').startsWith(BRANCH_SESSION_PREFIX)) { await removeWorkspaceChat(workspaceSessionId(id)); return }
   if (chatBusy.value || projectBusy.value || studioCreationHome.value?.busy) return
   const thread = studioCreationThreads.value.get(id)
@@ -14126,6 +14154,9 @@ const activeChatMessageId = ref('')
 const queuedChatSubmissions = ref([])
 const chatCopiedId = ref('')
 const editingUserMessageId = ref('')
+const studioMessageAction = ref(false)
+const studioMessageActionsDisabled = computed(() => studioMessageAction.value || chatBusy.value || projectBusy.value || projectHydrating ||
+  studioCreationTaskActive.value || studioCreationHome.value?.busy || queuedChatSubmissions.value.length > 0 || branchSaving.value)
 const chatThreadRef = ref(null)
 const chatMsgRef = ref(null)
 let activeChatRun = null
@@ -15047,7 +15078,7 @@ const composerCanSubmit = computed(() => !isGen.value && !assistantMissingPreset
 async function submitStudioCreation({ mode, modelId, prompt: value, files = [], params, onAccepted }) {
   const text = String(value || '').trim()
   const projectId = activeProjectId.value
-  if (!projectId || !user.value || projectBusy.value || projectHydrating) throw new Error('请等待当前项目加载完成。')
+  if (!projectId || !user.value || projectBusy.value || projectHydrating || studioMessageAction.value) throw new Error('请等待当前操作完成。')
   if (!text) throw new Error('请先输入创作内容。')
   const model = studioCreationModels.value[mode]?.find(option => option.id === modelId)
   if (!model) throw new Error('请选择可用模型。')
@@ -15132,7 +15163,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
       }),
       context: { mode: 'agent' }, mentions: [], skillId: '', editSelection: null,
       projectId, attachmentAccount, imageChoice, clarificationAction,
-      creation: { mode, modelId, reasoningLevel: mode==='agent' ? (params.reasoningLevel || 'auto') : 'auto', threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
+      creation: { mode, modelId, agentId:homeAgent.value?.id || '', reasoningLevel: mode==='agent' ? (params.reasoningLevel || 'auto') : 'auto', threadId, useHistory: params.useHistory !== false, contextWindow: params.contextWindow, autoCompact: params.autoCompact !== false, compactThreshold: params.compactThreshold },
     }
     let accepted = false
     const completed = await doChat(text, { submission, onStudioAccepted: () => { accepted = true; onAccepted?.() } })
@@ -15228,7 +15259,7 @@ async function submitStudioCreation({ mode, modelId, prompt: value, files = [], 
 }
 
 async function submitAssistantComposer() {
-  if(branchSaving.value)return false
+  if(branchSaving.value || studioMessageAction.value)return false
   closeAssistantMenus()
   if (!isDesktopStudio && !hasStoredSession()) { goHomeForAuth(); return false }
   if (!composerCanSubmit.value) return false
@@ -15310,6 +15341,7 @@ function canRetryLalangMessage(message) {
 function retryLalangMessage(message) {
   if (!canRetryLalangMessage(message)) return
   const parent = chatMsgs.value.find(item => item.id === message.parentMessageId)
+  if (isDesktopStudio && isCreationPage.value && studioCreationConversation.value?.messages.includes(parent)) return resendStudioUserMessage(parent)
   const submission = chatRetrySubmissions.get(message.id) || {
     text: parent.c,
     accountOperationText: chatAccountOperationText({ sourceMessage: parent }),
@@ -15324,6 +15356,85 @@ function retryLalangMessage(message) {
     editSelection: null,
   }
   return doChat(submission.text, { submission, retryUserMessage: parent })
+}
+
+function studioMessageIsCurrent(message, project, thread) {
+  const owner = String(user.value?.id || user.value?.userId || '')
+  return isDesktopStudio && isCreationPage.value && Boolean(owner) && !desktopChatGuard(project, activeProjectId.value, desktopChatProjectId) &&
+    thread === studioCreationThreadId.value && message?.role === 'user' && (!message.ownerUserId || message.ownerUserId === owner) &&
+    (!message.agentImageScope?.project || message.agentImageScope.project === project) && studioCreationConversation.value?.messages.includes(message)
+}
+
+async function resendStudioUserMessage(message, editedText) {
+  const project = activeProjectId.value, thread = studioCreationThreadId.value
+  if (studioMessageActionsDisabled.value || !studioMessageIsCurrent(message, project, thread)) return false
+  const text = String(editedText ?? studioMessageText(message)).trim()
+  if (!text || (editedText !== undefined && (text.length > 8000 || text === studioMessageText(message)))) return false
+  studioMessageAction.value = true
+  try {
+    const attachmentAccount = await refreshDesktopAttachmentAccount()
+    if (!studioMessageIsCurrent(message, project, thread)) return false
+    const savedScope = message.agentImageScope
+    if (savedScope ? !sameImageScope(savedScope, imageScope('home', thread)) || savedScope.account !== attachmentAccount : attachmentAccount !== '') {
+      throw new Error('无法确认原消息属于当前平台账号，请重新添加素材后发送。')
+    }
+    const linked = studioLinkedReplies(studioCreationConversation.value.messages, message)
+    const cached = linked.toReversed().map(reply => chatRetrySubmissions.get(reply.id)).find(Boolean)
+    const files = studioReplayFiles(message.files || [], cached?.files || [])
+    const choice = message.agentImageChoice
+    const agentId = message.studioCreationAgentId ?? cached?.creation?.agentId ?? ''
+    if (agentId && !homeAgentOptions.value.some(agent => agent.id === agentId)) throw new Error('原对话的智能体已不可用。')
+    if (confirmsMedia(text) || /^\s*(?:确认|取消|开始生成|执行任务)[！!。.]?\s*$/.test(text) && linked.some(row => row.action || row.generation || row.customApiTasks?.length)) {
+      throw new Error('请在原任务卡上确认或取消，避免重复提交。')
+    }
+    const submission = {
+      projectId:project, attachmentAccount, text, accountOperationText:text, files,
+      context:{ mode:'agent' }, mentions:buildChatImageMentionBindings(files, message.imageMentions || cached?.mentions || []),
+      editSelection:null, preserveDraft:true, ...(choice ? {imageChoice:choice} : {}),
+      creation:{ mode:'agent', threadId:thread, agentId, modelId:message.studioCreationModelId || cached?.creation?.modelId,
+        reasoningLevel:message.studioCreationReasoningLevel || 'auto', useHistory:message.studioCreationUseHistory !== false,
+        contextWindow:message.studioCreationContextWindow, autoCompact:message.studioCreationAutoCompact !== false, compactThreshold:message.studioCreationCompactThreshold },
+    }
+    return await doChat(text, { submission, studioReplay:{ source:message, edit:editedText !== undefined, linked } })
+  } catch (error) {
+    window.$toast?.(error?.message || '重新发送失败。', 'error', 4000)
+    return false
+  } finally {
+    studioMessageAction.value = false
+  }
+}
+
+async function removeStudioUserMessage(message) {
+  const project = activeProjectId.value, thread = studioCreationThreadId.value
+  if (studioMessageActionsDisabled.value || !studioMessageIsCurrent(message, project, thread)) return false
+  const replies = studioLinkedReplies(studioCreationConversation.value.messages, message)
+  if (replies.some(isLalangReplyActive)) return false
+  const removed = new Set([message, ...replies]), previous = chatMsgs.value.slice(), summary = chatSummary.value
+  studioMessageAction.value = true
+  try {
+    chatMsgs.value = chatMsgs.value.filter(row => !removed.has(row))
+    refreshChatSummary()
+    await nextTick()
+    if (!await persistChatMessages()) throw new Error('保存失败')
+    for (const row of removed) {
+      chatRetrySubmissions.delete(row.id)
+      if (chatCopiedId.value === row.id) chatCopiedId.value = ''
+    }
+    if (studioCreationThreadId.value === thread && !studioCreationThreads.value.has(thread)) studioCreationThreadId.value = ''
+    await nextTick()
+    studioCreationHome.value?.focusPrompt()
+    window.$toast?.('消息已删除，原附件仍保留在素材库。', 'info', 2400)
+    return true
+  } catch {
+    if (!desktopChatGuard(project, activeProjectId.value, desktopChatProjectId)) {
+      chatMsgs.value = previous
+      chatSummary.value = summary
+    }
+    window.$toast?.('删除未保存，已保留原消息。请重试。', 'error', 4000)
+    return false
+  } finally {
+    studioMessageAction.value = false
+  }
 }
 
 let copiedTimer
@@ -18969,7 +19080,8 @@ function isKnownWorkflowRequest(message) {
 }
 
 function messageWorkflowId(message) {
-  return message?.parentMessageId ? `task_${message.parentMessageId}` : ''
+  const sourceId = message?.studioOriginalParentId || message?.parentMessageId
+  return sourceId ? `task_${sourceId}` : ''
 }
 
 function hasMessageWorkflow(message) {
@@ -19380,11 +19492,13 @@ function applyLalangStreamEvent(p, message) {
 
 async function doChat(msg, options = {}) {
   if (!isDesktopStudio && !hasStoredSession()) { goHomeForAuth(); return false }
-  if (chatDisposed || chatBusy.value) return false
+  const replay = options.studioReplay || null
+  if (chatDisposed || chatBusy.value || (studioMessageAction.value && !replay)) return false
   const ownerUserId = String(user.value?.id || user.value?.userId || '')
   if (!ownerUserId) return false
   const submission = options.submission || null
   if (isDesktopStudio && submission?.projectId && (submission.projectId !== activeProjectId.value || (submission.imageSession && submission.imageSession !== customApiChatSessionId))) return false
+  if (replay && !studioMessageIsCurrent(replay.source, submission?.projectId, submission?.creation?.threadId)) return false
   const resumedVideoAnalysis = options?.resumeVideoAnalysis || null
   // 消息卡预览：示例任务不发起真实对话，本地直接给出模拟反馈
   const previewActionId = String(options?.actionId || '')
@@ -19427,19 +19541,23 @@ async function doChat(msg, options = {}) {
   const requestedActionId = String(options?.actionId || '')
   const requestId = String(resumedVideoAnalysis?.userMessage?.requestId || createChatRequestId())
   const currentMentions = resumedVideoAnalysis ? [] : (submission?.mentions || assistantMentionBindings.value.map(mention => ({ ...mention })))
-  let userChatMessage = resumedVideoAnalysis?.userMessage || options.retryUserMessage || null
+  let userChatMessage = resumedVideoAnalysis?.userMessage || options.retryUserMessage || (replay && !replay.edit ? replay.source : null)
+  const replayOriginal = replay && !replay.edit ? { ...replay.source, files:replay.source.files?.map(file => ({...file})) } : null
   if (!userChatMessage || !chatMsgs.value.includes(userChatMessage)) {
     userChatMessage = ensureChatMessageIdentity({ role: 'user', c: text, files: currentFiles.map(chatAttachmentMessageFile) }, { requestId })
-    chatMsgs.value.push(userChatMessage)
-    userChatMessage = chatMsgs.value.at(-1) || userChatMessage
+    const index = replay ? chatMsgs.value.indexOf(replay.source) : chatMsgs.value.length
+    chatMsgs.value.splice(index, 0, userChatMessage)
+    userChatMessage = chatMsgs.value[index] || userChatMessage
   }
   userChatMessage.accountOperationText = accountOperationText
   chatBusy.value = true
   const responseId = `${requestId}_reply_${createChatRequestId()}`
-  chatMsgs.value.push(assistantMsg('', 'thinking', { id: responseId, requestId, parentMessageId: userChatMessage.id }))
+  const reply = assistantMsg('', 'thinking', { id: responseId, requestId, parentMessageId: userChatMessage.id })
+  if (replay) chatMsgs.value.splice(chatMsgs.value.indexOf(userChatMessage) + 1, 0, reply)
+  else chatMsgs.value.push(reply)
   const assistantChatMessage = chatMsgs.value.find(message => message.id === responseId)
   assistantChatMessage.ownerUserId = ownerUserId
-  const onCanvas = activePage.value === 'workspace' && Boolean(activeProjectId.value)
+  const onCanvas = !replay && activePage.value === 'workspace' && Boolean(activeProjectId.value)
   const workflowProjectId = onCanvas ? activeProjectId.value : ''
   if (onCanvas) {
     setExecutionStep(assistantChatMessage, 'canvas', 'completed', `${canvasAgentScopeLabel.value} · 当前画布有 ${cards.value.length} 个节点`)
@@ -19458,7 +19576,8 @@ async function doChat(msg, options = {}) {
     compactThreshold: userChatMessage.studioCreationCompactThreshold,
   } : null)
   const studioThreadId = creation?.threadId || userChatMessage.studioCreationThreadId || options.studioThreadId || (creation?.mode === 'agent' ? 'legacy' : '')
-  const chosenAgent=desktopTurn && studioThreadId && creation?.mode==='agent' ? homeAgent.value : null
+  const chosenAgent=desktopTurn && studioThreadId && creation?.mode==='agent'
+    ? (replay ? homeAgentOptions.value.find(agent => agent.id===creation.agentId) : homeAgent.value) : null
   let releaseAgent
   if (studioThreadId) {
     userChatMessage.studioCreationThreadId = studioThreadId
@@ -19470,6 +19589,7 @@ async function doChat(msg, options = {}) {
     assistantChatMessage.studioCreationMode = 'agent'
     userChatMessage.studioCreationMode = 'agent'
     userChatMessage.studioCreationModelId = creation.modelId
+    if(studioThreadId)userChatMessage.studioCreationAgentId=chosenAgent?.id || ''
     userChatMessage.studioCreationReasoningLevel = creation.reasoningLevel || 'auto'
     userChatMessage.studioCreationUseHistory = creation.useHistory
     userChatMessage.studioCreationContextWindow = creation.contextWindow
@@ -19498,7 +19618,7 @@ async function doChat(msg, options = {}) {
     assistantChatMessage.agentImageScope = imageTurnScope
     if (studioThreadId && !submission?.preserveDraft) resetAgentImageChoice(homeImageChoice)
   }
-  prepareChatImageSubmission(assistantChatMessage, text, currentFiles, requestedActionId)
+  if (!replay) prepareChatImageSubmission(assistantChatMessage, text, currentFiles, requestedActionId)
   activeChatMessageId.value = responseId
   const run = createLalangChatRun({
     message: assistantChatMessage,
@@ -19527,10 +19647,10 @@ async function doChat(msg, options = {}) {
   let videoAnalysisMessage = resumedVideoAnalysis?.analysisMessage || null
   chatScroll.toBottom()
   try {
-    if (scopedTurn) {
+    if (scopedTurn || replay) {
       const account = await run.waitFor(refreshDesktopAttachmentAccount)
-      if ((options.retryUserMessage || submission?.attachmentAccount !== undefined) && account !== imageTurnScope.account) throw Error('平台账号已切换，请重新提交素材。')
-      imageTurnScope.account = account
+      if ((replay || options.retryUserMessage || submission?.attachmentAccount !== undefined) && account !== (imageTurnScope?.account ?? submission?.attachmentAccount)) throw Error('平台账号已切换，请重新提交素材。')
+      if(imageTurnScope)imageTurnScope.account = account
       if (organizing && !sameImageScope(userChatMessage.agentImageScope,imageTurnScope)) throw Error('原消息不属于当前画布会话。')
     }
     // 计算附件：存原图和独立预览；请求体只传持久引用。
@@ -19557,9 +19677,12 @@ async function doChat(msg, options = {}) {
           if (!chatImgsHas(imgs, ref)) imgs.push(ref)
           continue
         }
-        if (!(f.assetId && f.url && isChatVideoAttachment(f))) continue
+        if (!(f.assetId && f.url && isChatVideoAttachment(f))) {
+          if (replay && !(scopedTurn && f.kind === 'file' && f.assetId && f.localPath)) throw Error(`附件「${f.name}」无法随本轮重发。`)
+          continue
+        }
       }
-      const isText = f.type?.startsWith('text/') || textExts.some(e => f.name.toLowerCase().endsWith(e))
+      const isText = !isChatVideoAttachment(f) && (f.type?.startsWith('text/') || textExts.some(e => f.name.toLowerCase().endsWith(e)))
       if (isText) {
         const localDocumentPath = localFilePaths.get(f) || localFilePaths.get(f.file) || f.localPath
         if (desktopTurn && localDocumentPath && scopedTurn) {
@@ -19644,10 +19767,12 @@ async function doChat(msg, options = {}) {
     refreshChatSummary()
     // 构建压缩消息体：只发送最近 3 轮左右，旧内容用本地摘要承接。
     const allMessages = studioThreadId ? (studioCreationThreads.value.get(studioThreadId)?.messages || []) : chatMsgs.value
-    const sameAccountMessages = scopedTurn
-      ? allMessages.filter(row => row === userChatMessage || row.agentImageScope?.account === imageTurnScope.account) : allMessages
+    const historyAccount = imageTurnScope?.account ?? submission?.attachmentAccount
+    const sameAccountMessages = scopedTurn || replay
+      ? allMessages.filter(row => row === userChatMessage || row.agentImageScope?.account === historyAccount ||
+        (replay && historyAccount === '' && !row.agentImageScope && (!row.ownerUserId || row.ownerUserId === ownerUserId))) : allMessages
     const useHistory = creation?.useHistory !== false && !(organizing && !scopedTurn)
-    const history = !useHistory ? [userChatMessage] : desktopTurn
+    const history = !useHistory ? [userChatMessage] : desktopTurn || replay
       ? threadPrefix(sameAccountMessages,userChatMessage,ownerUserId,studioThreadId,workflowProjectId) : allMessages
     const body = buildCompactChatMessagesForRequest(history,userChatMessage)
     if(useHistory && scopedTurn && studioThreadId && !organizing && !currentFiles.length){
@@ -19815,12 +19940,27 @@ async function doChat(msg, options = {}) {
             : `「${workflow.title}」已保存并核对：${receipt}。尚未提交生成，请核对后决定下一步。`
         } else if (message.pluginJob?.jobId && pluginContext?.nodeId) {
           const jobId=message.pluginJob.jobId
-          const state=await pluginCall('jobs.get',{jobId},pluginContext).catch(()=>null)
-          if(state?.state==='needs_review'){
+          let state=null
+          const until=Date.now()+35000
+          do{
+            run.assertActive()
+            if(activeProjectId.value!==pluginContext.projectId)break
+            state=await pluginCall('jobs.get',{jobId},pluginContext).catch(()=>null)
+            if(!['queued','running','committing'].includes(state?.state))break
+            await new Promise(resolve=>setTimeout(resolve,240))
+          }while(Date.now()<until)
+          run.assertActive()
+          if(activeProjectId.value!==pluginContext.projectId)return
+          if(state)message.pluginJob={jobId,state:state.state,...(state.output?.localAnalysis?{localArtwork:true,next:state.output.next,proofFiles:state.proofFiles}:{})}
+          if(message.pluginJob.localArtwork&&state?.state==='succeeded'){
+            message.c=state.output?.summary||'已完成本次检查。'
+          }else if(message.pluginJob.localArtwork&&['stale','cancelled','failed'].includes(state?.state)){
+            message.c=state.state==='stale'?'图片已更新，本次操作没有覆盖原稿。请从刚才的图片继续。':state.state==='cancelled'?'已停止本次操作。':'本次操作未完成，尚未确认交付。'
+          }else if(state?.state==='needs_review'){
             const review=await pluginCall('reviews.get',{reviewId:state.reviewId},pluginContext).catch(()=>null)
-            message.c=`专业工程 · 等待审核\n\n${review?.action||'请核对原件和操作范围。'}\n\n打开工程继续。本次审核不代表生图费用授权。`
-          }else if(['failed','stale','cancelled'].includes(state?.state))message.c=`专业任务未完成：${state.errorCode||state.state}。未自动重试，请在工程中核对。`
-          else if(state?.state==='succeeded')message.c=`专业作业返回校样，尚未验收。${state.output?.summary||''}`
+            message.c=review?.action||'请核对本次操作范围。'
+          }else if(['failed','stale','cancelled'].includes(state?.state))message.c=state.errorCode==='REVISION_CONFLICT'?'图片或画布已经更新，旧操作没有生效。请在当前图片上继续。':'没有完成这一步，原稿已保留。请先检查图片是否仍可用。'
+          else if(state?.state==='succeeded')message.c=state.output?.summary||'已完成本次检查。'
         } else if (!pluginContext && message.agentTasks && !message.deliveryReceipts?.length) {
           message.c=auditMedia(message.customApiTasks).report
         }
@@ -19835,6 +19975,20 @@ async function doChat(msg, options = {}) {
       videoAnalysisMessage.videoAnalysisTask.error = ''
       videoAnalysisMessage.c = '视频分析完成，脚本已生成'
       videoAnalysisMessage.expr = 'affirm'
+    }
+    if (replay) {
+      const discard = new Set(replay.linked.filter(row => canReplaceStudioReply(row) && !hasMessageWorkflow(row)))
+      if (replay.edit) {
+        discard.add(replay.source)
+        for (const row of replay.linked) if (!discard.has(row)) {
+          // Keep a stable locator for canvas results which were created by the
+          // original request even though this visible turn now has a new ID.
+          row.studioOriginalParentId ||= replay.source.id
+          row.parentMessageId = userChatMessage.id
+        }
+      }
+      chatMsgs.value = chatMsgs.value.filter(row => !discard.has(row))
+      for (const row of discard) chatRetrySubmissions.delete(row.id)
     }
     refreshChatSummary()
     // 触发积分刷新
@@ -19860,6 +20014,16 @@ async function doChat(msg, options = {}) {
       }
     }
     run.fail(e)
+    if (replay?.edit && activeChatRun === run && chatMsgs.value.includes(replay.source)) {
+      const failedText = assistantChatMessage.error || e?.message
+      chatRetrySubmissions.delete(responseId)
+      chatMsgs.value = chatMsgs.value.filter(row => row !== userChatMessage)
+      if (canReplaceStudioReply(assistantChatMessage)) chatMsgs.value = chatMsgs.value.filter(row => row !== assistantChatMessage)
+      else assistantChatMessage.parentMessageId = replay.source.id
+      window.$toast?.(`修改未完成，原消息已保留。${failedText ? ' ' + failedText : ''}`, 'error', 4200)
+    } else if (replayOriginal && activeChatRun === run && chatMsgs.value.includes(replay.source)) {
+      Object.assign(replay.source, replayOriginal)
+    }
     clearUnsubmittedChatImageGeneration(assistantChatMessage)
     if (activeChatRun === run && !chatDisposed) {
       if (e?.code === 'AUTH_EXPIRED') goHomeForAuth()

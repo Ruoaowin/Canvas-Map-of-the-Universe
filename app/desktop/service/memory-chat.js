@@ -1,6 +1,6 @@
 import { addMemoryContext, MEMORY_CONTEXT_GUIDE } from './memory.js';
 
-export async function openMemoryTurn({ memory, resolveMemoryAccount, body, last, arrival, session }) {
+export async function openMemoryTurn({ memory, resolveMemoryAccount, body, last, arrival, session, agentScope='' }) {
   if (!memory || !Number.isSafeInteger(session) || body.creationMemory !== true || body.turnContext?.history === false || body.assistantContext?.canvasWorkflow
       || body.actionId || body.videoAnalysis || last.media || typeof last.content !== 'string') return null;
   // Use only the typed prefix, not renderer-appended document contents. Do not accept a principal from the renderer.
@@ -8,7 +8,7 @@ export async function openMemoryTurn({ memory, resolveMemoryAccount, body, last,
   try {
     const account = await resolveMemoryAccount(session);
     if (!account?.isCurrent()) return null;
-    const ticket = memory.begin(account,utterance,arrival);
+    const ticket = memory.begin(account,utterance,arrival,agentScope);
     return {
       forReply(clean, userIndex, expectedId) {
         if (!account.isCurrent() || (expectedId && expectedId!==account.id)) return { messages:clean, guide:'' };

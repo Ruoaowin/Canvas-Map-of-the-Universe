@@ -740,7 +740,7 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         startWrite(calls[0]);
         const pluginJob=await invokePlugin(calls[0]);
         finishWrite();
-        return {pluginJob,tasks:[],needsHumanAction:true,content:pluginJob.state==='proposal'?'已生成局部修改提案，请在专业工程中核对并采用。尚未改动原稿。':'专业任务已受理，请打开工程查看进度并核对审核请求。尚未确认交付。'};
+        return {pluginJob,tasks:[],needsHumanAction:['proposal','needs_review'].includes(pluginJob.state),content:pluginJob.summary||(pluginJob.state==='proposal'?'修改已预览，原稿尚未改变。':'正在核对原图和任务状态。')};
       }
       const keepProse=()=>{if(!reply.native && proseText.trim())prose.push(proseText);};
       if (calls.some(c=>intermediateTools.has(c.name))) {

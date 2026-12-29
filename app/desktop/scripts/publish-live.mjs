@@ -74,8 +74,8 @@ export async function inspectBuild(source) {
   return { id: await sha256(archive), exeSha256: await sha256(binary), version: metadata.version }
 }
 
-function run(file, args, env) {
-  const child = spawnSync(file, args, { cwd: desktop, env, stdio: 'inherit', windowsHide: true })
+function run(file, args, env, timeout) {
+  const child = spawnSync(file, args, { cwd: desktop, env, stdio: 'inherit', windowsHide: true, timeout })
   if (child.error) throw child.error
   if (child.status !== 0) throw new Error(`${basename(file)} 构建失败 (${child.status ?? child.signal})`)
 }
@@ -136,6 +136,19 @@ async function createReleaseStage(dir, env) {
   return join(dir, 'win-unpacked')
 }
 
+function verifyServiceImport(candidate, env) {
+  // Import the staged service without opening a window or accessing user data.
+  // Source-side tests alone can resolve modules omitted from the release package.
+  const probeEnv = { ...env, ELECTRON_RUN_AS_NODE: '1' }
+  delete probeEnv.NODE_PATH
+  delete probeEnv.NODE_OPTIONS
+  const probe = `import { pathToFileURL } from 'node:url';
+    const service = await import(pathToFileURL(process.argv[1]));
+    if (typeof service.startDesktopService !== 'function') throw new Error('桌面服务入口不可用');
+    console.log('已验证正式包的桌面服务可加载');`
+  run(join(desktop, 'node_modules', 'electron', 'dist', 'electron.exe'), ['--input-type=module', '-e', probe, '--', join(candidate, 'resources', 'app.asar', 'runtime', 'service.mjs')], probeEnv, 30000)
+}
+
 export async function runningStatus(root) {
   const file = join(root, 'running.json')
   try {
@@ -184,6 +197,7 @@ export async function publishLive({ from, root = join(workspace, '.studio-live')
     const source = from ? resolve(from) : await createReleaseStage(scratch, env)
     await verifyTree(source)
     const artifact = await inspectBuild(source)
+    verifyServiceImport(source, env)
     const destination = join(versions, artifact.id)
     if (await exists(destination)) {
       const installed = await inspectBuild(destination)

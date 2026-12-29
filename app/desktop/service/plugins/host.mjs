@@ -34,7 +34,7 @@ export function failure(requestId,e){
 }
 
 // One authority per desktop profile. Package versions never carry user state.
-export async function createPluginHost({dir,projects,assets,userId='desktop',trust=[],workerPath,appVersion,policies=[],psAdapter}){
+export async function createPluginHost({dir,projects,assets,userId='desktop',trust=[],workerPath,appVersion,policies=[],psAdapter,renderProof}){
   await mkdir(dir,{recursive:true})
   const ledger=createLedger({dir,projects,assets,userId})
   await ledger.recover()
@@ -313,6 +313,27 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     check(result.output?.productionReady!==true,'PERMISSION_DENIED')
     const approved=j.decision?.decision==='approve' && j.review?.state==='approved' && Date.parse(j.review.expiresAt)>Date.now()
     if(j.review||result.stageRefs.length||result.reviewIds.length)check(approved&&result.reviewIds.length===1&&result.reviewIds[0]===j.review.reviewId,'REVIEW_STALE')
+    if(tool.outputSchema.properties?.localAnalysis&&result.output?.localAnalysis===true){
+      check(!stages.size&&!j.review&&!j.decision&&!j.checkpoint&&!result.reviewIds.length&&!result.stageRefs.length&&result.output.productionReady===false&&!result.output.resume,'INVALID_ARGUMENT')
+      check(j.analysisOwner===await account(),'SCOPE_DENIED')
+      if(renderProof&&result.output.artwork){
+        allowed(b,'artifacts.createInProject')
+        const packet=JSON.parse(result.output.artwork)
+        check(packet.sourceSha256===j.assets[0].sha256&&packet.productionReady===false,'INPUT_CHANGED')
+        const files=await renderProof({packet,sourceSha256:j.assets[0].sha256,signal,bundleId:j.bundleId,bundleDigest:b.digest})
+        if(files?.length){
+          check(files.length<=2&&files.every(f=>Buffer.isBuffer(f.buffer)&&['image/png','image/vnd.adobe.photoshop'].includes(f.mime)),'CONTENT_MISMATCH')
+          await fresh(j,b);signal.throwIfAborted();check(j.analysisOwner===await account(),'SCOPE_DENIED')
+          state(j,'committing');const refs=[]
+          for(const file of files){
+            const item=await studio.call({apiVersion:'1.0',requestId:uid(),projectId:j.projectId,nodeId:j.nodeId,revision:j.revision,bundleId:j.bundleId,bundleVersion:j.bundleVersion,method:'attachments.import',params:{}},{file})
+            check(item.sha256===hash(file.buffer),'CONTENT_MISMATCH');refs.push({ref:item.ref,kind:item.kind,sha256:item.sha256})
+          }
+          j.proofFiles=refs;result.output.summary=refs.some(r=>r.kind==='psd')?'已生成透明预览和分层 PSD 校样。':'已生成透明预览，等待核对。'
+        }
+      }
+      j.output=result.output;j.progress=1;j.resultRevision=j.revision;state(j,'succeeded');return
+    }
     const ordered=result.stageRefs.map(ref=>{check(stages.has(ref),'NOT_FOUND');return stages.get(ref)})
     const objectVersion=await workspace.fromWorker(j,result,ordered)
     signal.throwIfAborted()
@@ -362,6 +383,17 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     const j={jobId:uid(),requestId:r.requestId,requestHash,bundleId:r.bundleId,bundleVersion:r.bundleVersion,generation:b.generation,digest:b.digest,
       nodeId:r.nodeId,nodeRevision,projectId:r.projectId,revision:r.revision,command:tool.id,input,options,assets:bound,config:config(b),
       snapshot:{state:nodeState,stateVersion,nodeRevision,assetRefs:refs,masters,bindings:p.masterKey?[{assetRef:refs[0],role:'source'}]:node.plugin.bindings||[],stateDigest:digest(nodeState)},attempt:0,progress:0,leases:{closed:0,reclaimed:0}}
+    if(tool.outputSchema.properties?.localAnalysis){
+      j.analysisOwner=await account()
+      // Same node, current input, owner and signed worker only. Never persist a model-supplied cache key.
+      if(tool.outputSchema.properties?.artwork&&r.method==='tools.invoke'&&!options.spec&&!options.art?.length){
+        const prior=[...jobs.values()].reverse().find(v=>scoped(r,v)&&v.command===j.command)
+        if(prior?.state==='succeeded'&&prior.output?.artwork&&prior.analysisOwner===j.analysisOwner&&prior.digest===j.digest&&prior.generation===j.generation&&prior.nodeRevision===j.nodeRevision&&prior.snapshot.stateDigest===j.snapshot.stateDigest&&digest(prior.config)===digest(j.config)&&digest(prior.assets)===digest(j.assets)){
+          const packet=JSON.parse(prior.output.artwork)
+          if(typeof packet.replay==='string'&&packet.replay.length<=40000&&packet.sourceSha256===bound[0]?.sha256)j.snapshot.previousProof=packet.replay
+        }
+      }
+    }
     return j
   }
   function getJob(r){
@@ -392,7 +424,11 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     }
     check(j.state==='needs_review'&&j.generation===b.generation,'REVIEW_STALE')
     if(Date.parse(review.expiresAt)<=Date.now()){state(j,'stale','REVIEW_EXPIRED');check(false,'REVIEW_EXPIRED')}
-    sameRevision(r.revision,j.revision)
+    if(r.revision!==j.revision){
+      const current=await nodeFor(r)
+      if(current.revision!==j.revision)state(j,'stale','REVISION_CONFLICT')
+      sameRevision(r.revision,j.revision)
+    }
     try{await fresh(j,b)}catch(e){state(j,'stale',e.code);throw e}
     review.state=p.decision==='approve'?'approved':'rejected'
     j.decision={reviewId:review.reviewId,decision:p.decision,selection:{}}
@@ -438,6 +474,7 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     }
     if(method==='jobs.get'){
       const j=getJob(r),view=jobView(j)
+      if(j.proofFiles&&j.state==='succeeded'&&j.analysisOwner===await account())view.proofFiles=j.proofFiles
       if(j.receiptId)view.node=(await nodeFor(r)).node
       return view
     }
@@ -536,7 +573,7 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     const recent=[...jobs.values()].reverse().filter(j=>scoped(s,j)&&j.digest===b.digest).slice(0,4)
     const activity=recent.map(j=>({command:j.command,state:j.state,step:j.step,errorCode:j.errorCode,summary:String(j.output?.summary||'').slice(0,400),receipt:!!j.receiptId,deliveryClass:j.receiptId?'proof':undefined}))
     const candidates=media?.context({...s,bundleVersion:b.manifest.version})||[]
-    return {tools,prompt,projectId:s.projectId,nodeId:s.nodeId,bundleId:s.bundleId,bundleVersion:b.manifest.version,generation:b.generation,snapshot,activity,candidates}
+    return {tools,prompt,projectId:s.projectId,nodeId:s.nodeId,bundleId:s.bundleId,agentId:s.agent.id,bundleVersion:b.manifest.version,generation:b.generation,snapshot,activity,candidates}
   }
   for(const row of db.prepare('SELECT body FROM jobs WHERE owner=? ORDER BY rowid').all(userId)){
     const j=JSON.parse(row.body);jobs.set(j.jobId,j)

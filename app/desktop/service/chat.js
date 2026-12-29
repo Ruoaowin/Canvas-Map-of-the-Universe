@@ -193,7 +193,9 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       const selectedReasoning=typeof body.reasoningLevel==='string'?body.reasoningLevel.trim().toLowerCase():''
       const reasoningLevel=selectedReasoning&&selectedReasoning!=='auto'?selectedReasoning:''
       if(reasoningLevel&&(selection.source!=='custom'||!normalizeReasoningLevels(selection.model?.reasoningLevels,selection.model?.adapter).includes(reasoningLevel)))throw desktopError('当前模型不支持所选思考等级','DESKTOP_REASONING_LEVEL_UNAVAILABLE',400)
-      const memoryTurn=await openMemoryTurn({memory,resolveMemoryAccount,body,last,arrival:memoryArrival,session:memorySession});
+      const extension=chatExtension(plugins,body,requestId);
+      const agentScope=extension&&body.creationMemory===true?await extension.memoryScope():'';
+      const memoryTurn=await openMemoryTurn({memory,resolveMemoryAccount,body,last,arrival:memoryArrival,session:memorySession,agentScope});
       const cloud=selection.source==='platform';
       const accountId=cloud && (selection.accountId || (await platform.status()).account?.id);
       if (cloud && !accountId) throw desktopError('请先连接平台账号','PLATFORM_LOGIN_REQUIRED',401);
@@ -264,7 +266,6 @@ export function registerChat(app, { store, models, upstream, platform, tasks, as
       }));
       if (scopedImages) stage('input','completed',last.images.length ? `${last.images.length} 张已核验原图` : '没有图片输入');
       const { turnContext, previousImageTaskId, branchProjectId, creationMemory: _creationMemory, pluginContext, nativeVideoTurn, ...platformBody }=body;
-      const extension=chatExtension(plugins,body,requestId);
       if (turnContext?.history===false) platformBody.summary='';
       const cloudRequest=(turns,turn=0)=>{
         attachmentAccount?.assertCurrent();
