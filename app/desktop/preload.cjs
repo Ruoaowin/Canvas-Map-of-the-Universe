@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
   openUpdatePage: url => invoke('open-update-page', url),
   imageAction: (action, bytes, name) => invoke('image-action', action, bytes, name),
   exportAssets: ids => invoke('export-assets', ids),
+  exportProject: (id,options,name) => invoke('project-export',id,options,name),
+  importProject: () => invoke('project-import'),
   pluginManage: (method,params) => invoke('plugin-manage',method,params),
   pluginStudio: envelope => invoke('plugin-studio',envelope),
   resolvePluginReview: envelope => invoke('plugin-review',envelope),

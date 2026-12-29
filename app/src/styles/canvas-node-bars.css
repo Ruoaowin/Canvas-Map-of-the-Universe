@@ -173,6 +173,23 @@
 .canvas-node-bar.canvas-node-bar--embedded { max-inline-size: 100%; padding: 4px; }
 .canvas-node-bar.canvas-node-bar--embedded .node-bar-caption { font-size: 11px; }
 
+/* A single tool rail; only the image boards and prompt occupy the work area. */
+.seedream-edit-addon .edit-split { display:grid; grid-template-columns:208px minmax(0,1fr); gap:16px; align-items:start; min-width:0; }
+.edit-split .edit-main,.edit-split .edit-rail {display:flex;flex-direction:column;gap:10px;min-width:0}
+.edit-split .edit-rail {border-right:1px solid var(--canvas-ui-border-strong);padding-right:14px;align-items:stretch;position:relative;z-index:6}
+.edit-split .edit-rail>strong{font:600 12px/1.5 system-ui;color:var(--canvas-ui-text-soft);margin:2px 0}
+.edit-split .edit-rail .canvas-node-bar.canvas-node-bar--embedded {box-sizing:border-box;inline-size:100%;min-width:0;height:auto;justify-content:flex-start;gap:6px;border-radius:12px;padding:6px;zoom:1!important;box-shadow:none;flex-wrap:wrap}
+.edit-rail .canvas-node-bar .node-bar-caption,.edit-rail .canvas-node-bar .node-bar-count{white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:4px;font-size:12px;line-height:1.4}
+.edit-rail .node-bar-field.canvas-frame-width{max-width:100%;padding:0 4px!important}.edit-rail .canvas-frame-width input{min-width:0;flex:1;width:80px}
+.edit-rail [data-node-bar="edit-parameters"] .pc-dd,.edit-rail [data-node-bar="edit-parameters"] .canvas-node-action-box,.edit-rail [data-node-bar="edit-run"] .canvas-node-action-box{width:100%;inline-size:100%;max-width:100%;min-width:0;flex:0 0 100%;box-sizing:border-box}
+.app-shell .infinite-cv .edit-rail [data-node-bar="edit-parameters"] .canvas-node-action{inline-size:100%;justify-content:space-between;border-radius:8px}
+.edit-rail .edit-model-text{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.edit-rail .pc-dd.open{z-index:10}.edit-rail .pc-dd .pc-dd-menu{left:calc(100% + 10px);top:auto;bottom:0;transform:none;max-height:340px!important;overflow-y:auto}
+.app-shell .infinite-cv .edit-rail [data-node-bar="edit-run"] .canvas-node-action{width:100%;inline-size:100%;border-radius:9px;height:38px}
+.edit-rail [data-node-bar="edit-run"] button::after{content:attr(aria-label)}
+.edit-split .seedream-edit-prompt{flex:1;min-height:116px}.edit-split .seedream-edit-board,.edit-split .seedream-edit-add-board{min-width:0}
+@media(max-width:760px){.seedream-edit-addon .edit-split{grid-template-columns:156px minmax(0,1fr);gap:8px}.edit-split .edit-rail{padding-right:6px;--node-bar-icon-width:36px}.edit-rail .pc-dd .pc-dd-menu{min-width:160px!important;max-width:calc(100vw - 210px)}}
+
 /* Controls attached to a selection are positioned in viewport coordinates. */
 .wc-toolbar-float {
   position: absolute;

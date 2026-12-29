@@ -675,6 +675,18 @@ function registerIpc() {
     return savePreferences({ closeBehavior: mode })
   })
   register('import-channel-settings', storageCommand(importChannelSettings), WORKBENCH_URL)
+  register('project-export',storageCommand(async (_storage,_session,id,options,name)=>{
+    const safeName=String(name||'画布项目').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,60)
+    const {canceled,filePath}=await dialog.showSaveDialog(window,{title:'导出画布项目',defaultPath:`${safeName}.zip`,filters:[{name:'画布项目 ZIP',extensions:['zip']}]})
+    if(canceled||!filePath)return {cancelled:true}
+    if(!/\.zip$/i.test(filePath))return {ok:false,error:'请选择 .zip 文件名。'}
+    return workbenchService.projectArchive.export(id,options,filePath)
+  }),WORKBENCH_URL)
+  register('project-import',storageCommand(async()=>{
+    const {canceled,filePaths}=await dialog.showOpenDialog(window,{title:'导入为新画布项目',properties:['openFile'],filters:[{name:'画布项目 ZIP',extensions:['zip']}]})
+    if(canceled||!filePaths.length)return {cancelled:true}
+    return workbenchService.projectArchive.import(filePaths[0])
+  }),WORKBENCH_URL)
   register('export-channel-settings', storageCommand(exportChannelSettings), WORKBENCH_URL)
   register('import-call-scripts', storageCommand(importCallScripts), WORKBENCH_URL)
   register('export-call-scripts', storageCommand(exportCallScripts), WORKBENCH_URL)

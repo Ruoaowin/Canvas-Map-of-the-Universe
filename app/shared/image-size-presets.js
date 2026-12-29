@@ -61,10 +61,18 @@ export function supportsDesktopGptImageControls(model) {
 }
 
 /** The Images API has a single size field, not independent ratio/resolution fields. */
-export function imageSizeForRatio(ratio, resolution = '1K') {
+export function imageSizeForRatio(ratio, resolution = '1K', reference = null) {
   const value = String(ratio || 'auto').trim()
   if (resolution === '1K') return Object.hasOwn(OPENAI_FIXED_IMAGE_SIZES, value) ? OPENAI_FIXED_IMAGE_SIZES[value] : 'auto'
   if (!flexibleSizes.includes(resolution)) return null
+  if (value === 'auto' && reference && [reference.width, reference.height].every(n => Number.isFinite(n) && n > 0)) {
+    const {width, height} = reference
+    const aspect = Math.min(3, Math.max(width, height) / Math.min(width, height))
+    const pixels = 3840 * 2160
+    const long = Math.floor(Math.min(resolution === '2K' ? 2048 : 3840, Math.sqrt(pixels * aspect)) / 16) * 16
+    const short = Math.min(Math.floor(pixels / long / 16), Math.round(long / aspect / 16)) * 16
+    return width >= height ? `${long}x${short}` : `${short}x${long}`
+  }
   const preset = value === 'auto' ? '1:1' : value
   if (!IMAGE_RATIO_CHOICES.includes(preset)) return null
   const [w, h] = preset.split(':').map(Number)

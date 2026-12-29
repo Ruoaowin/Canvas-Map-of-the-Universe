@@ -367,6 +367,15 @@ test('Images uses the model prefix for parameter support but sends the exact cha
       { path: '/v1/images/edits', model: names[2], quality: 'max', size: '2160x3840', hasImage: true },
       { path: '/v1/images/generations', model: names[4], quality: 'high', size: '1024x1024' },
     ]);
+    const portrait=await sharp(png).resize(898,1751).png().toBuffer();
+    const ref=(await req('/api/canvas/images',{images:[{base64:portrait.toString('base64'),mime:'image/png'}]})).items[0];
+    await req('/api/generate/image2',{_taskId:'portrait-4k',modelId:entry(1).id,prompt:'edit',ratio:'auto',resolution:'4K',referenceImages:[ref.url]});
+    const small=await waitFor(req,'/api/generate/result/portrait-4k',r=>r.status==='completed');
+    assert.equal(received.length,4);
+    assert.equal(received.at(-1).size,'1968x3840');
+    assert.equal(small.data[0].requestedSize,'1968x3840');
+    assert.match(small.data[0].sizeNotice,/4K.*16 × 16/);
+    assert.equal((await req(`/api/canvas/images/${small.data[0].id}/info`)).image.width,16);
   } finally {
     await service?.close();
     provider.closeAllConnections();

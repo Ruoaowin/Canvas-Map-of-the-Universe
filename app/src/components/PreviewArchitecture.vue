@@ -87,6 +87,9 @@
             <div class="project-popover-head">
               <div><strong>画布项目</strong><span>{{ canvasProjects.length }} 个</span><span v-if="isDesktopStudio" class="project-storage-local">本地储存</span></div>
               <div class="project-head-actions">
+                <button v-if="isDesktopStudio" type="button" title="导入项目 ZIP" aria-label="导入项目 ZIP" :disabled="projectBusy" @click="importCanvasZip">
+                  <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+                </button>
                 <button
                   type="button"
                   title="批量管理"
@@ -177,6 +180,7 @@
                   >
                     <button type="button" role="menuitem" @click="beginProjectRename(project)">重命名</button>
                     <button type="button" role="menuitem" @click="duplicateCanvasProject(project)">创建副本</button>
+                    <button v-if="isDesktopStudio" type="button" role="menuitem" :disabled="projectBusy" @click="closeProjectActionMenu();projectError='';archiveTarget=project">导出项目</button>
                     <button type="button" role="menuitem" @click="archiveCanvasProject(project)">归档</button>
                     <button type="button" role="menuitem" class="danger" @click="deleteCanvasProject(project)">删除</button>
                   </div>
@@ -196,6 +200,7 @@
         </div>
       </div>
       <div class="topbar-right" data-sg-surface="soft" data-sg-track data-sg-optics>
+        <ProjectArchiveDialog v-if="archiveTarget" :project="archiveTarget" :busy="projectBusy" :error="projectError" :theme="theme" @close="archiveTarget=null" @submit="exportCanvasZip" />
         <button v-if="desktopVersionText" type="button" class="topbar-version" :class="{ 'has-update': updateNotice }"
           :title="updateNotice ? `发现新版本 v${updateNotice.latest}，点击查看` : `${desktopVersionTitle} · 点击检查更新`"
           :aria-label="updateNotice ? `当前 v${desktopVersion}，有新版本 v${updateNotice.latest}，点击查看` : `桌面版本 v${desktopVersion}，点击检查更新`"
@@ -620,8 +625,9 @@
                 <span
                   v-if="isCanvasDisplayMedia(c) && !isVideoCard(c) && imageResolutionLabel(c._pixelW, c._pixelH)"
                   class="canvas-resolution-badge"
-                   :title="c._resultNotice || (hasCanvasSvgStack(c) ? 'PNG 预览尺寸' : '原始媒体分辨率')"
-                >{{ canvasResultLabel(c) }}{{ imageResolutionLabel(c._pixelW, c._pixelH) }}</span>
+                   :class="{ 'size-mismatch': c._sizeNotice }"
+                   :title="c._sizeNotice || c._resultNotice || (hasCanvasSvgStack(c) ? 'PNG 预览尺寸' : '原始媒体分辨率')"
+                >{{ canvasResultLabel(c) }}{{ imageResolutionLabel(c._pixelW, c._pixelH) }}<template v-if="c._sizeNotice"> · 请求 {{ c._requestedSize?.replace('x',' × ') }}</template></span>
                 <span v-if="resultStackCount(c) > 1" class="canvas-result-stack-badge" :title="`${resultStackCount(c)} 层同源结果叠放；取消选中后仅显示最上层，可在控制条拆分`">{{ resultStackCount(c) }} 层</span>
                 <DirectorCard v-if="c.kind === 'directorStage'" :card="c" @open="openDirector(c)" />
                 <PluginNodeShell v-else-if="c.kind === 'plugin'" :node="c" :project-id="activeProjectId"
@@ -659,11 +665,65 @@
                       </div>
                       <button type="button" class="seedream-edit-addon-close" title="关闭编辑面板" @click.stop="closeSeedreamEditorAddon">×</button>
                     </div>
+                    <div class="edit-split">
+                    <aside class="edit-rail" aria-label="编辑工具">
+                    <strong>编辑模式</strong>
                     <CanvasNodeBar kind="edit-scope" label="交互编辑模式" class="canvas-node-bar--embedded">
                       <CanvasNodeAction icon="layers" label="多图融合" :aria-pressed="aiEditWorkspaceMode === 'compose'" @click.stop="setAiEditWorkspaceMode('compose', c)" />
                       <CanvasNodeAction icon="image" label="单图编辑" :aria-pressed="aiEditWorkspaceMode === 'single'" @click.stop="setAiEditWorkspaceMode('single', c)" />
                       <CanvasNodeAction icon="merge" label="双图参照编辑" :aria-pressed="aiEditWorkspaceMode === 'dual'" @click.stop="setAiEditWorkspaceMode('dual', c)" />
                     </CanvasNodeBar>
+                    <CanvasNodeBar v-if="aiEditWorkspaceMode !== 'compose'" kind="edit-mode" label="局部编辑方式" class="canvas-node-bar--embedded">
+                      <CanvasNodeAction icon="image" label="全图" :aria-pressed="aiEditMode === 'full'" @click.stop="setAiEditMode('full')" />
+                      <CanvasNodeAction icon="edit" label="涂抹" :aria-pressed="aiEditMode === 'brush'" @click.stop="setAiEditMode('brush')" />
+                      <CanvasNodeAction v-if="aiEditSupportsBBox" icon="frame" label="框选" :aria-pressed="aiEditMode === 'bbox'" @click.stop="setAiEditMode('bbox')" />
+                      <span v-else class="node-bar-caption">局部编辑仅支持涂抹</span>
+                    </CanvasNodeBar>
+                    <button v-if="isMediaEditHostCard(c) && aiEditImageRefs.length < (aiEditWorkspaceMode === 'compose' ? 10 : 2)" type="button" class="seedream-operation-add-ref" @click.stop="aiEditReferencePickerOpen = !aiEditReferencePickerOpen">＋ 添加参考图</button>
+                    <template v-if="aiEditWorkspaceMode !== 'compose' && (aiEditMode === 'brush' || aiEditMode === 'bbox')">
+                    <CanvasNodeBar v-if="aiEditMode === 'brush'" kind="edit-draw" label="局部编辑绘制操作" class="canvas-node-bar--embedded">
+                        <CanvasNodeAction icon="edit" label="画笔" :aria-pressed="!aiEditBrushErase" @click.stop="aiEditBrushErase = false" />
+                        <CanvasNodeAction icon="eraser" label="橡皮" :aria-pressed="aiEditBrushErase" @click.stop="aiEditBrushErase = true" />
+                        <CanvasNodeAction icon="trash" :label="`清除${aiEditActiveImageLabel}涂抹`" :disabled="!aiEditBrushDirtyFor(aiEditActiveImageIndex)" @click.stop="clearAiEditBrush(aiEditActiveImageIndex)" />
+                        <label class="node-bar-field canvas-frame-width">粗细 <input v-model.number="aiEditBrushSize" type="range" min="8" max="72" step="1" /><b>{{ aiEditBrushSize }}</b></label>
+                      </CanvasNodeBar>
+                      <CanvasNodeBar v-else kind="edit-selection" label="框选操作" class="canvas-node-bar--embedded">
+                        <span class="node-bar-caption" :title="`拖动${aiEditActiveImageLabel}可框选目标区域`">{{ aiEditSelectionValid ? `${aiEditActiveImageLabel}区域已框选` : `在${aiEditActiveImageLabel}拖动框选` }}</span>
+                        <CanvasNodeAction v-if="aiEditSelectionValid" icon="frame" label="重新框选" @click.stop="clearAiEditSelection" />
+                      </CanvasNodeBar>
+                    </template>
+                    <strong>生成设置</strong>
+                    <CanvasNodeBar kind="edit-parameters" label="交互编辑参数" class="canvas-node-bar--embedded" @pointerdown.stop>
+                      <div class="pc-dd" :class="{ open: promptDdKey === ddKey(c.id, 'edit-model') }">
+                        <CanvasNodeAction icon="sliders" label="编辑模型" size="label" :detail="aiEditSelectedModelLabel" :aria-expanded="promptDdKey === ddKey(c.id, 'edit-model')" @click.stop="togglePromptDd(c.id, 'edit-model')"><span class="edit-model-text">{{ aiEditSelectedModelLabel }}</span></CanvasNodeAction>
+                        <div v-if="promptDdKey === ddKey(c.id, 'edit-model')" class="pc-dd-menu pc-dd-menu-model seedream-edit-model-menu" @pointerdown.stop>
+                          <p v-if="!aiEditModelOptions.length" class="pc-dd-empty">暂无可用编辑模型，请在后台功能路由配置。</p>
+                          <button v-for="model in aiEditModelOptions" :key="model.id" type="button" class="pc-dd-item pc-dd-item-model" :class="{ on: aiEditSelectedModelId === model.id }" @click.stop="setAiEditModel(model.id); closePromptDd()">
+                            <img class="pc-dd-ico" :src="modelIconPath(model.id, model)" alt="" /><span><b>{{ model.label }}</b><small>{{ aiEditWorkspaceMode === 'compose' ? '多图融合' : aiEditMode === 'full' ? '全图编辑' : '局部涂抹' }}</small></span>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="pc-dd" :class="{ open: promptDdKey === ddKey(c.id, 'edit-resolution') }">
+                        <CanvasNodeAction label="分辨率" size="label" :aria-expanded="promptDdKey === ddKey(c.id, 'edit-resolution')" @click.stop="togglePromptDd(c.id, 'edit-resolution')"><span>分辨率</span>{{ resolution || '2K' }}</CanvasNodeAction>
+                        <div v-if="promptDdKey === ddKey(c.id, 'edit-resolution')" class="pc-dd-menu pc-dd-menu-row" @pointerdown.stop>
+                          <button v-for="item in aiEditResolutionOptions" :key="item.value" type="button" class="pc-dd-item" :class="{ on: resolution === item.value }" @click.stop="setSeedreamEditResolution(c, item.value); closePromptDd()">{{ item.short }}K</button>
+                        </div>
+                      </div>
+                      <div class="pc-dd" :class="{ open: promptDdKey === ddKey(c.id, 'edit-ratio') }">
+                        <CanvasNodeAction label="比例" size="label" :aria-expanded="promptDdKey === ddKey(c.id, 'edit-ratio')" @click.stop="togglePromptDd(c.id, 'edit-ratio')"><span>比例</span>{{ aiEditWorkspaceMode === 'compose' ? seedreamComposeRatio(c) : aiEditRatio }}</CanvasNodeAction>
+                        <div v-if="promptDdKey === ddKey(c.id, 'edit-ratio')" class="pc-dd-menu seedream-edit-ratio-menu" @pointerdown.stop>
+                          <button v-for="item in (aiEditWorkspaceMode === 'compose' ? seedreamComposeRatioOptions : aiEditRatioOptions)" :key="item" type="button" class="pc-dd-item" :class="{ on: (aiEditWorkspaceMode === 'compose' ? seedreamComposeRatio(c) : aiEditRatio) === item }" @click.stop="aiEditWorkspaceMode === 'compose' ? setSeedreamComposeRatio(c, item) : setSeedreamEditRatio(c, item); closePromptDd()">{{ item }}</button>
+                        </div>
+                      </div>
+                      
+                    </CanvasNodeBar>
+                    <CanvasNodeBar kind="edit-run" label="提交交互编辑" class="canvas-node-bar--embedded">
+                      <span class="node-bar-count">{{ billingText(aiEditBillingPreview) }}</span>
+                      <CanvasNodeAction v-if="aiEditWorkspaceMode === 'compose'" icon="play" tone="primary" :label="seedreamOperationBusy(c) ? '融合中…' : (isMediaEditHostCard(c) ? '融合并覆盖媒体' : '生成融合结果')" :disabled="seedreamOperationBusy(c) || !seedreamOperationCanRun(c)" @click.stop="runSeedreamOperation(c)" />
+                      <CanvasNodeAction v-else icon="sparkles" tone="primary" :label="aiEditBusy ? '编辑中…' : (isMediaEditHostCard(c) ? '精修并覆盖媒体' : '生成新节点')" :disabled="!aiEditModelReady || aiEditBusy || !aiEditPrompt.trim() || (aiEditWorkspaceMode === 'dual' && aiEditImageRefs.length < 2) || (aiEditMode === 'bbox' && !aiEditAllSelectionsValid)" @click.stop="doAiLocalEdit" />
+                    </CanvasNodeBar>
+                    </aside>
+                    <div class="edit-main">
                     <div v-if="aiEditWorkspaceMode === 'compose'" class="seedream-compose-editor seedream-compose-editor-addon" @pointerdown.stop>
                       <div class="seedream-compose-editor-head">
                         <span class="seedream-operation-label">融合编排</span>
@@ -698,14 +758,7 @@
                         </div>
                       </div>
                     </div>
-                    <CanvasNodeBar v-if="aiEditWorkspaceMode !== 'compose'" kind="edit-mode" label="局部编辑方式" class="canvas-node-bar--embedded">
-                      <CanvasNodeAction icon="image" label="全图" :aria-pressed="aiEditMode === 'full'" @click.stop="setAiEditMode('full')" />
-                      <CanvasNodeAction icon="edit" label="涂抹" :aria-pressed="aiEditMode === 'brush'" @click.stop="setAiEditMode('brush')" />
-                      <CanvasNodeAction v-if="aiEditSupportsBBox" icon="frame" label="框选" :aria-pressed="aiEditMode === 'bbox'" @click.stop="setAiEditMode('bbox')" />
-                      <span v-else class="node-bar-caption">局部编辑仅支持涂抹</span>
-                    </CanvasNodeBar>
-                    <button v-if="isMediaEditHostCard(c) && aiEditImageRefs.length < (aiEditWorkspaceMode === 'compose' ? 10 : 2)" type="button" class="seedream-operation-add-ref" @click.stop="aiEditReferencePickerOpen = !aiEditReferencePickerOpen">＋ 添加参考图</button>
-                     <div v-if="(aiEditWorkspaceMode === 'dual' || (isMediaEditHostCard(c) && aiEditWorkspaceMode === 'compose')) && aiEditReferencePickerOpen" class="seedream-edit-ref-picker">
+                    <div v-if="(aiEditWorkspaceMode === 'dual' || (isMediaEditHostCard(c) && aiEditWorkspaceMode === 'compose')) && aiEditReferencePickerOpen" class="seedream-edit-ref-picker">
                       <button v-for="refCard in aiEditReferenceCandidates" :key="refCard.id" type="button" @click.stop="addAiEditReference(refCard)"><img :src="refCard.url" alt="" /><span>{{ refCard.title || '参考图' }}</span></button>
                       <span v-if="!aiEditReferenceCandidates.length">暂无可用图片</span>
                     </div>
@@ -744,48 +797,10 @@
                           <b>＋</b><span>添加图 2</span><small>连接另一张参考图进行对照编辑</small>
                         </button>
                       </div>
-                      <CanvasNodeBar v-if="aiEditMode === 'brush'" kind="edit-draw" label="局部编辑绘制操作" class="canvas-node-bar--embedded">
-                        <CanvasNodeAction icon="edit" label="画笔" :aria-pressed="!aiEditBrushErase" @click.stop="aiEditBrushErase = false" />
-                        <CanvasNodeAction icon="eraser" label="橡皮" :aria-pressed="aiEditBrushErase" @click.stop="aiEditBrushErase = true" />
-                        <CanvasNodeAction icon="trash" :label="`清除${aiEditActiveImageLabel}涂抹`" :disabled="!aiEditBrushDirtyFor(aiEditActiveImageIndex)" @click.stop="clearAiEditBrush(aiEditActiveImageIndex)" />
-                        <label class="node-bar-field canvas-frame-width">粗细 <input v-model.number="aiEditBrushSize" type="range" min="8" max="72" step="1" /><b>{{ aiEditBrushSize }}</b></label>
-                      </CanvasNodeBar>
-                      <CanvasNodeBar v-else kind="edit-selection" label="框选操作" class="canvas-node-bar--embedded">
-                        <span class="node-bar-caption" :title="`拖动${aiEditActiveImageLabel}可框选目标区域`">{{ aiEditSelectionValid ? `${aiEditActiveImageLabel}区域已框选` : `在${aiEditActiveImageLabel}拖动框选` }}</span>
-                        <CanvasNodeAction v-if="aiEditSelectionValid" icon="frame" label="重新框选" @click.stop="clearAiEditSelection" />
-                      </CanvasNodeBar>
                     </div>
                     <textarea :value="aiEditWorkspaceMode === 'compose' ? (isMediaEditHostCard(c) ? mediaEditPromptValue(c) : (c.promptText || '')) : aiEditPrompt" class="seedream-edit-prompt" placeholder="描述需要替换、编辑或融合的内容…" @input="setSeedreamEditorPrompt(c, $event.target.value)" @pointerdown.stop></textarea>
-                    <CanvasNodeBar kind="edit-parameters" label="交互编辑参数" class="canvas-node-bar--embedded" @pointerdown.stop>
-                      <div class="pc-dd" :class="{ open: promptDdKey === ddKey(c.id, 'edit-model') }">
-                        <CanvasNodeAction icon="sliders" label="编辑模型" size="label" :detail="aiEditSelectedModelLabel" :aria-expanded="promptDdKey === ddKey(c.id, 'edit-model')" @click.stop="togglePromptDd(c.id, 'edit-model')">{{ aiEditSelectedModelShortLabel }}</CanvasNodeAction>
-                        <div v-if="promptDdKey === ddKey(c.id, 'edit-model')" class="pc-dd-menu pc-dd-menu-model seedream-edit-model-menu" @pointerdown.stop>
-                          <p v-if="!aiEditModelOptions.length" class="pc-dd-empty">暂无可用编辑模型，请在后台功能路由配置。</p>
-                          <button v-for="model in aiEditModelOptions" :key="model.id" type="button" class="pc-dd-item pc-dd-item-model" :class="{ on: aiEditSelectedModelId === model.id }" @click.stop="setAiEditModel(model.id); closePromptDd()">
-                            <img class="pc-dd-ico" :src="modelIconPath(model.id, model)" alt="" /><span><b>{{ model.label }}</b><small>{{ aiEditWorkspaceMode === 'compose' ? '多图融合' : aiEditMode === 'full' ? '全图编辑' : '局部涂抹' }}</small></span>
-                          </button>
-                        </div>
-                      </div>
-                      <div class="pc-dd" :class="{ open: promptDdKey === ddKey(c.id, 'edit-resolution') }">
-                        <CanvasNodeAction label="分辨率" size="label" :aria-expanded="promptDdKey === ddKey(c.id, 'edit-resolution')" @click.stop="togglePromptDd(c.id, 'edit-resolution')">{{ resolution || '2K' }}</CanvasNodeAction>
-                        <div v-if="promptDdKey === ddKey(c.id, 'edit-resolution')" class="pc-dd-menu pc-dd-menu-row" @pointerdown.stop>
-                          <button v-for="item in aiEditResolutionOptions" :key="item.value" type="button" class="pc-dd-item" :class="{ on: resolution === item.value }" @click.stop="setSeedreamEditResolution(c, item.value); closePromptDd()">{{ item.short }}K</button>
-                        </div>
-                      </div>
-                      <div class="pc-dd" :class="{ open: promptDdKey === ddKey(c.id, 'edit-ratio') }">
-                        <CanvasNodeAction label="比例" size="label" :aria-expanded="promptDdKey === ddKey(c.id, 'edit-ratio')" @click.stop="togglePromptDd(c.id, 'edit-ratio')">{{ aiEditWorkspaceMode === 'compose' ? seedreamComposeRatio(c) : aiEditRatio }}</CanvasNodeAction>
-                        <div v-if="promptDdKey === ddKey(c.id, 'edit-ratio')" class="pc-dd-menu seedream-edit-ratio-menu" @pointerdown.stop>
-                          <button v-for="item in (aiEditWorkspaceMode === 'compose' ? seedreamComposeRatioOptions : aiEditRatioOptions)" :key="item" type="button" class="pc-dd-item" :class="{ on: (aiEditWorkspaceMode === 'compose' ? seedreamComposeRatio(c) : aiEditRatio) === item }" @click.stop="aiEditWorkspaceMode === 'compose' ? setSeedreamComposeRatio(c, item) : setSeedreamEditRatio(c, item); closePromptDd()">{{ item }}</button>
-                        </div>
-                      </div>
-                      <span class="node-bar-count" title="预计扣费">{{ billingCompact(aiEditBillingPreview) }}</span>
-                    </CanvasNodeBar>
-                    <CanvasNodeBar kind="edit-run" label="提交交互编辑" class="canvas-node-bar--embedded">
-                      <span class="node-bar-count">{{ billingText(aiEditBillingPreview) }}</span>
-                      <CanvasNodeAction v-if="aiEditWorkspaceMode === 'compose'" icon="play" tone="primary" :label="seedreamOperationBusy(c) ? '融合中…' : (isMediaEditHostCard(c) ? '融合并覆盖媒体' : '生成融合结果')" :disabled="seedreamOperationBusy(c) || !seedreamOperationCanRun(c)" @click.stop="runSeedreamOperation(c)" />
-                      <CanvasNodeAction v-else icon="sparkles" tone="primary" :label="aiEditBusy ? '编辑中…' : (isMediaEditHostCard(c) ? '精修并覆盖媒体' : '生成新节点')" :disabled="!aiEditModelReady || aiEditBusy || !aiEditPrompt.trim() || (aiEditWorkspaceMode === 'dual' && aiEditImageRefs.length < 2) || (aiEditMode === 'bbox' && !aiEditAllSelectionsValid)" @click.stop="doAiLocalEdit" />
-                    </CanvasNodeBar>
-                  </div>
+                    </div></div>
+                    </div>
                 </template>
                 <template v-else-if="isCanvasImportToolCard(c)">
                   <div class="canvas-import-tool-body">
@@ -3076,6 +3091,7 @@ import { nextChatTitle, withoutChatSession } from '../utils/workspaceChatTree.js
 import CanvasContextMenu from './CanvasContextMenu.vue'
 import CanvasNodeMenu from './CanvasNodeMenu.vue'
 import CanvasImageSettings from './CanvasImageSettings.vue'
+import ProjectArchiveDialog from './ProjectArchiveDialog.vue'
 import { IMAGE_PANEL_RATIOS, imagePanelPixels } from '../utils/promptImageSettings.js'
 import { measureDockFloatSpace } from '../utils/dockFloatSpace.js'
 import LalangMentionComposer from './LalangMentionComposer.vue'
@@ -8924,7 +8940,7 @@ function toggleProjectActions(project, event) {
   if (!anchor?.getBoundingClientRect) return
   const rect = anchor.getBoundingClientRect()
   const menuWidth = 116
-  const menuHeight = 132
+  const menuHeight = isDesktopStudio ? 162 : 132
   const viewportGap = 8
   const anchorGap = 6
   const left = Math.min(
@@ -9301,6 +9317,8 @@ function canvasStoredAssetFields(item = {}, fallbackUrl = '') {
       _mime: item.mime, _filename: item.name, _previewMime: item.previewMime || '',
       _svgLayerCount: item.svgInfo?.layerCount || 0,
       _resultNotice: item.resultNotice || '',
+      _requestedSize: item.requestedSize || '', _sizeNotice: item.sizeNotice || '',
+      _originalPixels: item.originalWidth && item.originalHeight ? {id:assetId,width:item.originalWidth,height:item.originalHeight} : null,
     } : {}),
     url: previewUrl,
     previewUrl,
@@ -9871,6 +9889,33 @@ async function renameCanvasProject(project) {
     updateProjectSummary(response.project)
     projectRenameId.value = ''
   } catch (error) { projectError.value = canvasProjectErrorMessage(error, '重命名失败') }
+}
+
+const archiveTarget=ref(null)
+async function exportCanvasZip(options) {
+  const target=archiveTarget.value
+  if(!target||projectBusy.value)return
+  projectBusy.value=true;projectError.value=''
+  try{
+    if(target.id===activeProjectId.value && !await saveProjectBeforeSwitch())throw Error(projectError.value||'当前项目未保存，请稍后重试。')
+    const result=await window.walangxDesktop.exportProject(target.id,options,target.name)
+    if(!result.ok)throw Error(result.error||'导出失败')
+    if(!result.cancelled){archiveTarget.value=null;window.alert(`项目已导出：${result.nodes} 个节点，${result.images} 张图片，${result.videos} 个视频。`)}
+  }catch(e){projectError.value=e.message}finally{projectBusy.value=false}
+}
+async function importCanvasZip(){
+  if(projectBusy.value)return
+  projectBusy.value=true;projectError.value='';closeProjectActionMenu()
+  try{
+    if(!await saveProjectBeforeSwitch())return
+    const result=await window.walangxDesktop.importProject()
+    if(!result.ok)throw Error(result.error||'导入失败')
+    if(result.cancelled)return
+    await refreshCanvasProjects()
+    if(!await saveProjectBeforeSwitch())return
+    await loadCanvasProject(result.project.id,{allowDraft:false})
+    switchPage('workspace');projectMenuOpen.value=false
+  }catch(e){projectMenuOpen.value=true;projectError.value=e.message}finally{projectBusy.value=false}
 }
 
 async function duplicateCanvasProject(project) {
@@ -10912,6 +10957,9 @@ function promptImageSettings(c) {
   const currentResolution = promptImageResolution(c, model)
   const align = c.imageAlign16 !== false
   const fixed = model?.source === 'custom' && model?.adapterId === 'openai-images'
+  const firstId = fixed && currentRatio==='auto' && currentResolution!=='1K' ? imageSourceIdsForPrompt(c.id)[0] : null
+  const first = firstId != null ? findCardById(firstId) : null
+  const reference = first ? {width:Number(first._pixelW),height:Number(first._pixelH)} : null
   return {
     ratio: currentRatio,
     ratios: promptImageRatios(model),
@@ -10920,7 +10968,8 @@ function promptImageSettings(c) {
     autoResolution: c.imageResolutionAuto === true,
     align,
     fixed,
-    size: imagePanelPixels(currentRatio, currentResolution, { align, fixed }),
+    size: first && !(reference.width && reference.height) ? null : imagePanelPixels(currentRatio, currentResolution, { align, fixed, reference }),
+    autoSizeNote:fixed && currentRatio==='auto' && currentResolution!=='1K' ? (first?'自动比例按首张参考图计算，最终以发出和返回的像素尺寸为准。':'无参考图时按方形像素上限请求。') : '',
     quality: model ? promptCardQuality(c) : (c.quality || 'auto'),
     qualities: model ? promptCardQualityOptions(c) : Object.keys(IMAGE_QUALITY_LABELS),
     transparent: c.imageBackground === 'transparent' && promptImageBackgroundOptions(model).includes('transparent'),
@@ -19753,6 +19802,8 @@ async function gen(opts = {}) {
       resolution.value = promptImageResolution(controlCard, model)
     }
   }
+  // Snapshot before async reference preparation: other cards can change the shared controls.
+  const runSettings = {ratio:ratio.value,resolution:resolution.value,count:normalizeImageCount(cnt.value),quality:requestQuality.value,modelId:selectedModel.value}
   const basePromptText = opts.promptOverride != null
     ? String(opts.promptOverride || '').trim()
     : controlCard && (isPromptControl || isOperationControl)
@@ -19815,10 +19866,10 @@ async function gen(opts = {}) {
   const mentionRequest = buildImageMentionPrompt(mentionText, wbRefs.referenceImages)
   const requestPrompt = mentionRequest.prompt || mentionText
   const requestMentions = mentionRequest.mentions || []
-  const editModelId = tab.value === 'edit' ? defaultAiEditModel(strength.value, 'image-edit') : (opts.modelId || (isOperationControl ? controlCard.modelId : selectedModel.value) || selectedModel.value)
+  const editModelId = tab.value === 'edit' ? defaultAiEditModel(strength.value, 'image-edit') : (opts.modelId || (isOperationControl ? controlCard.modelId : runSettings.modelId) || runSettings.modelId)
   const requestModel = models.value.find((item) => item.id === editModelId) || {}
   const normalizedRequestQuality = modelQualityOptions(requestModel).length
-    ? normalizeAvailableQuality(requestQuality.value, requestModel)
+    ? normalizeAvailableQuality(runSettings.quality, requestModel)
     : ''
 
   // ═══ 参考图：优先画布选择（图一/图二…），兼容旧 refs/prods ═══
@@ -19875,8 +19926,8 @@ async function gen(opts = {}) {
   const basePayload = {
     modelId: editModelId,
     ...(tab.value === 'edit' ? { tier: strength.value } : {}),
-    ratio: ratio.value,
-    resolution: resolution.value,
+    ratio: runSettings.ratio,
+    resolution: runSettings.resolution,
     ...(tab.value !== 'edit' && normalizedRequestQuality ? { quality: normalizedRequestQuality } : {}),
     ...(tab.value !== 'edit' && allowedBackgrounds.includes(requestBackground) ? { background: requestBackground } : {}),
     ...(tab.value !== 'edit' && hasImageSettings && canvasSvgAllowed.value && (canvasSvgOnly.value || controlCard.imageAcceptSvg === true) ? { acceptSvg: true } : {}),
@@ -19898,11 +19949,11 @@ async function gen(opts = {}) {
   // 创建占位卡片（附带请求参数用于重新生成）
   createdCards = []
   const ratios = ['1:1','16:9','9:16','4:3','3:4','3:2','2:3','5:4','4:5','21:9']
-  const count = Number(normalizeImageCount(cnt.value))
+  const count = Number(runSettings.count)
   // A prompt card creates one task per result placeholder. Each task must bill and return just one image.
   const countPerTask = hasImageSettings ? 1 : count
   const buildGenerationPlaceholder = (index = 0) => {
-    const r = ratio.value === 'auto' ? ratios[Math.floor(Math.random() * ratios.length)] : ratio.value
+    const r = runSettings.ratio === 'auto' ? ratios[Math.floor(Math.random() * ratios.length)] : runSettings.ratio
     const sp = spanMap[r] || 7
     const reqPayload = {
       ...basePayload,
@@ -20049,7 +20100,7 @@ async function gen(opts = {}) {
       promptNodeId: promptSourceId ? String(promptSourceId) : '',
       promptVersion: promptSourceId ? promptCardPromptVersion(controlCard) : 1,
       modelId: editModelId,
-      params: { ratio: resultCard.r, resolution: resolution.value, quality: normalizeImageQuality(requestQuality.value) },
+      params: { ratio: runSettings.ratio, resolution: runSettings.resolution, quality: normalizeImageQuality(runSettings.quality) },
       taskId: '',
       actionId: String(opts.actionId || controlCard?._fusionActionId || ''),
       estimatedCredits: 0,
@@ -20060,11 +20111,11 @@ async function gen(opts = {}) {
   if (!isMediaReuseControl) attachGenResultLinks(createdCards, linkSources, genSourceIds)
   if (controlCard && isPromptControl && basePromptText) {
     controlCard.promptText = basePromptText
-    controlCard.ratio = ratio.value
-    controlCard.cnt = normalizeImageCount(cnt.value)
-    controlCard.resolution = resolution.value
-    controlCard.quality = normalizeImageQuality(requestQuality.value)
-    controlCard.modelId = selectedModel.value
+    controlCard.ratio = runSettings.ratio
+    controlCard.cnt = runSettings.count
+    controlCard.resolution = runSettings.resolution
+    controlCard.quality = normalizeImageQuality(runSettings.quality)
+    controlCard.modelId = runSettings.modelId
     touchPromptCard(controlCard)
   }
   if (controlCard && isOperationControl) {
@@ -22414,8 +22465,9 @@ function onCanvasCardImageLoad(card, event) {
   if (!card) return
   let changed = false
   const image = event?.currentTarget
-  const pixelWidth = Number(image?.naturalWidth) || 0
-  const pixelHeight = Number(image?.naturalHeight) || 0
+  const source = card._originalPixels?.id && card._originalPixels.id===card._imageId ? card._originalPixels : null
+  const pixelWidth = Number(source?.width || image?.naturalWidth) || 0
+  const pixelHeight = Number(source?.height || image?.naturalHeight) || 0
   if (isImageNode(card) && pixelWidth > 0 && pixelHeight > 0) {
     const naturalWidth = Math.round(pixelWidth)
     const naturalHeight = Math.round(pixelHeight)
@@ -26935,6 +26987,7 @@ function closeCanvasToolForm() {
 .canvas-card:hover > .canvas-resolution-badge,
 .canvas-card:has(> .canvas-link-handle:focus-visible) > .canvas-resolution-badge{opacity:1}
 .light .canvas-resolution-badge{border-color:rgba(15,23,42,.1);background:rgba(248,249,251,.86);color:#172033;box-shadow:0 5px 16px rgba(15,23,42,.12)}
+.canvas-card .canvas-resolution-badge.size-mismatch{background:#49310f;color:#ffdf99;white-space:nowrap;pointer-events:auto}
 .canvas-card,.wc.canvas-card{position:absolute!important;grid-column:unset!important;aspect-ratio:auto!important;margin:0;opacity:1;cursor:grab;overflow:visible;background-clip:padding-box;z-index:5;box-sizing:border-box;left:0;top:0}
 .canvas-card:is(.is-prompt,.is-info){contain:layout style}
 .canvas-card:not(.is-prompt):not(.is-info){overflow:hidden}

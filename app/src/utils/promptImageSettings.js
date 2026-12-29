@@ -3,9 +3,9 @@ import { imageSizeForRatio } from '../../shared/image-size-presets.js'
 export const IMAGE_PANEL_RATIOS = Object.freeze(['1:1', '2:3', '3:2', '4:3', '3:4', '16:9', '9:16', '21:9', '9:21', 'auto'])
 const resolutionEdges = { '1K': 1024, '2K': 2048, '4K': 4096 }
 
-export function imagePanelPixels(ratio, resolution, { fixed = false, align = true } = {}) {
+export function imagePanelPixels(ratio, resolution, { fixed = false, align = true, reference = null } = {}) {
   if (fixed) {
-    const mapped = imageSizeForRatio(ratio, resolution)
+    const mapped = imageSizeForRatio(ratio, resolution, reference)
     if (!mapped || mapped === 'auto') return null
     const [width, height] = mapped.split('x').map(Number)
     return { width, height }

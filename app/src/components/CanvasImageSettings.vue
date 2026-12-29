@@ -48,6 +48,7 @@
       </div>
       <p v-if="sizeError" class="image-settings-notice" role="status">{{ sizeError }}</p>
       <p v-else-if="mixed.includes('size')" class="image-settings-notice" role="status">所选提示词的尺寸设置不同；输入新尺寸后将统一应用。</p>
+      <p v-else-if="settings.autoSizeNote" class="image-settings-notice" role="status">{{settings.autoSizeNote}}</p>
     </section>
 
     <section class="image-settings-group image-settings-resolution" role="group" :aria-labelledby="`${id}-resolution`">

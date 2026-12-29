@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import { AGENT_IMAGE_MISSING } from '../../shared/agent-image-context.js';
 import { buildCustomAgentRequest, createCustomAgentCollector, readCustomAgentResponse } from '../../server/services/custom-api-agent.js';
@@ -418,7 +419,12 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
       const profile = desktopGptImageProfile(model);
       const resolutions = profile?.resolutions ?? ['1K'];
       if (!resolutions.includes(parameters.resolution)) throw desktopError(`该 Images 模型可用分辨率：${resolutions.join('、')}`);
-      const size = imageSizeForRatio(parameters.ratio, parameters.resolution);
+      let reference;
+      if (parameters.ratio === 'auto' && parameters.resolution !== '1K' && imageUrls.length && !task.pluginMedia && !selection.callScript) {
+        const info = await sharp(dataMedia(imageUrls[0]).bytes).metadata();
+        reference = info.autoOrient || info;
+      }
+      const size = imageSizeForRatio(parameters.ratio, parameters.resolution, reference);
       if (!size) throw desktopError('请选择当前模型支持的宽高比和分辨率');
       const multipart = imageUrls.length > 0;
       const url = joinCustomApiUrl(config.baseUrl, multipart ? config.image.editPath : config.image.generationPath);
@@ -452,7 +458,8 @@ export function createUpstream({ assets, credentials, store, referenceHost }) {
         headers['Content-Type'] = 'application/json';
         body = JSON.stringify(fields);
       }
-      return parseCustomMediaResult(JSON.parse(await limitedResponse(await send(selection, url, { method: 'POST', body, headers, signal }), 128 * 1024 * 1024)), kind, { svg: true, transport });
+      const result = parseCustomMediaResult(JSON.parse(await limitedResponse(await send(selection, url, { method: 'POST', body, headers, signal }), 128 * 1024 * 1024)), kind, { svg: true, transport });
+      return !task.pluginMedia && !selection.callScript && size !== 'auto' ? {...result,requestedSize:size} : result;
     }
     const layered = kind === 'image' && model.adapter === 'gemini-image' && geminiSvgLayering(model.model, parameters.acceptSvg);
     const imagePrompt = kind === 'image' && parameters.acceptSvg && !layered

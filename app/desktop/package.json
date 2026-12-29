@@ -2,7 +2,7 @@
   "name": "walangx-studio",
   "productName": "Walangx Studio",
   "author": "Walangx Studio",
-  "version": "2.1.262",
+  "version": "2.1.264",
   "private": true,
   "type": "module",
   "main": "main.mjs",
@@ -32,7 +32,9 @@
     "express": "5.2.1",
     "quickjs-emscripten": "0.32.0",
     "sax": "1.6.1",
-    "sharp": "0.35.3"
+    "sharp": "0.35.3",
+    "yauzl": "3.2.1",
+    "yazl": "3.3.1"
   },
   "devDependencies": {
     "@seydx/node-av-ffmpeg-lgpl-win32-x64": "7.1.0",

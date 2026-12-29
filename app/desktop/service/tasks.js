@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import sharp from 'sharp';
 import { pluginRouteDigest } from './plugins/media-routes.mjs';
 import { dataMedia, mediaId } from './assets.js';
 import { formatFromBytes, readRemoteMediaResponse } from './media-proxy.js';
@@ -510,7 +511,18 @@ export function createTaskService({ store, assets, models, upstream, platform, r
       task.assertCurrent?.();
       const asset = await assets.save({ ...data, id: `${task.id.slice(0, 100)}-output-${index + 1}`, source: 'generated' });
       const provenance={...lineage,outputId:asset.id,outputIndex:index+1};
-      store.write('asset',asset.id,{...store.read('asset',asset.id),provenance});
+      const dimensions={};
+      if(task.kind==='image' && result.requestedSize && data.mime!=='image/svg+xml'){
+        const info=await sharp(data.bytes).metadata().catch(()=>null);
+        const {width,height}=info?.autoOrient||info||{};
+        if(width&&height){
+          const actualSize=`${width}x${height}`;
+          Object.assign(dimensions,{requestedSize:result.requestedSize,originalWidth:width,originalHeight:height});
+          if(actualSize!==result.requestedSize) dimensions.sizeNotice=`请求 ${task.parameters.resolution}（${result.requestedSize.replace('x',' × ')}），渠道原图 ${width} × ${height}。已保留原图，未缩放或重试。`;
+          Object.assign(asset,dimensions);
+        }
+      }
+      store.write('asset',asset.id,{...store.read('asset',asset.id),...dimensions,provenance});
       const format = resultFormat(asset.mime);
       if (formats && !formats.includes(format.id)) skipped.add(format.label);
       else outputs.push({...asset,provenance});

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { createCanvasProjectRoutes } from '../../server/routes/canvas-projects.js';
+import { createProjectArchive } from './project-archive.mjs';
 import { createCanvasProjectService } from '../../server/services/canvas-project-service.js';
 import { desktopAudioFeature } from '../../shared/desktop-model-config.js';
 import { defaultResultPreferences, resultPreferenceError, RESULT_FORMATS } from '../../shared/canvas-result-preferences.js';
@@ -580,7 +581,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   let closing;
   const channelSettings = { export: models.exportChannels, import: models.importChannels };
   const { callScripts } = models;
-  return { origin: `http://127.0.0.1:${port}`, port, storage, plugins, channelSettings, callScripts, liveUpdateBlockReason, holdForLiveRestart() {
+  const projectArchive=createProjectArchive({projects,assets,userId:localUser.id});
+  return { origin: `http://127.0.0.1:${port}`, port, storage, plugins, channelSettings, projectArchive, callScripts, liveUpdateBlockReason, holdForLiveRestart() {
     if (restartHeld) return 'busy';
     const reason = liveUpdateBlockReason();
     if (!reason) restartHeld = true;
