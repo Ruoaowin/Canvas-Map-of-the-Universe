@@ -740,6 +740,11 @@ export async function runAgent({ask,feedback,stage,body,book,capabilities,tasks,
         startWrite(calls[0]);
         const pluginJob=await invokePlugin(calls[0]);
         finishWrite();
+        if(pluginJob.localArtwork&&pluginJob.state==='succeeded'&&pluginJob.drafts?.length){
+          await feedback(reply,calls,[{summary:pluginJob.summary,next:pluginJob.next,drafts:pluginJob.drafts}]);
+          stage('inspect','completed',`已整理 ${pluginJob.drafts.length} 款复杂图案，继续准备透明素材`);
+          continue;
+        }
         return {pluginJob,tasks:[],needsHumanAction:['proposal','needs_review'].includes(pluginJob.state),content:pluginJob.summary||(pluginJob.state==='proposal'?'修改已预览，原稿尚未改变。':'正在核对原图和任务状态。')};
       }
       const keepProse=()=>{if(!reply.native && proseText.trim())prose.push(proseText);};

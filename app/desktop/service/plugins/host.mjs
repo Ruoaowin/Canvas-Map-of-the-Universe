@@ -34,7 +34,7 @@ export function failure(requestId,e){
 }
 
 // One authority per desktop profile. Package versions never carry user state.
-export async function createPluginHost({dir,projects,assets,userId='desktop',trust=[],workerPath,appVersion,policies=[],psAdapter,renderProof}){
+export async function createPluginHost({dir,projects,assets,userId='desktop',trust=[],workerPath,appVersion,policies=[],psAdapter,renderProof,allowUnsigned=false}){
   await mkdir(dir,{recursive:true})
   const ledger=createLedger({dir,projects,assets,userId})
   await ledger.recover()
@@ -55,7 +55,7 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
     return result
   }
   const bundleJobs=id=>[...jobs.values()].filter(j=>j.bundleId===id&&!terminal.has(j.state))
-  const packages=createPackages({dir,trust,canChange:id=>!studio.busy(id)&&!bundleJobs(id).some(j=>j.state!=='paused'||running.has(j.jobId))})
+  const packages=createPackages({dir,trust,allowUnsigned,canChange:id=>!studio.busy(id)&&!bundleJobs(id).some(j=>j.state!=='paused'||running.has(j.jobId))})
   const studio=createStudioTools({dir,ledger,policies,psAdapter,nodeFor,definition,active,saveNode})
   let media,vision,identity=async()=>userId
   const account=async()=>digest([userId,await identity()])
@@ -152,7 +152,7 @@ export async function createPluginHost({dir,projects,assets,userId='desktop',tru
       let result
       if(method==='bundles.install'||method==='bundles.upgrade'){
         const info=await packages.inspect(p.buffer)
-        check(info.signatureValid,'SIGNATURE_INVALID');check(info.bundleId===id&&info.digest===p.digest,'CONTENT_MISMATCH')
+        check(info.signatureValid||allowUnsigned===true,'SIGNATURE_INVALID');check(info.bundleId===id&&info.digest===p.digest,'CONTENT_MISMATCH')
         result=method==='bundles.install'?await packages.install(p.buffer,p.grants):await packages.upgrade(p.buffer,p.fromVersion,p.grants)
         invalidate(id,'STALE_HANDLE')
       }else if(method==='bundles.enable')result=await packages.enable(id,p.digest)

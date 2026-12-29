@@ -321,6 +321,7 @@ async function ensureWorkbenchService() {
         sessionToken,
         pluginTrust: JSON.parse(readFileSync(join(root,'plugin-trust.json'),'utf8')).filter(k=>k.fingerprint&&k.bundleIds?.length&&!k.publisherId.startsWith('local.')),
         pluginPolicies:JSON.parse(readFileSync(join(root,'plugin-policies.json'),'utf8')),
+        allowUnsignedPlugins:(()=>{try{const policy=JSON.parse(readFileSync(join(root,'plugin-signing.json'),'utf8'));return policy.mode==='disabled'&&policy.scope==='local-plugin-development'}catch{return false}})(),
         pluginWorkerPath: join(runtimeDir,'worker.cjs').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'),
         appVersion: app.getVersion(),
         modelRegistry:true,

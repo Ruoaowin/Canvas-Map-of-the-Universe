@@ -38,7 +38,7 @@ import { referencePreferences, referencePreferenceError } from '../../shared/ref
 import { createMemoryService } from './memory.js';
 import { registerMemoryRoutes } from './memory-routes.js';
 import { createPluginHost } from './plugins/host.mjs';
-import { proofRenderer } from '../../../plugins/tuke-1.4.1/client/render-layers.mjs';
+import { proofRenderer } from '../../../plugins/tuke-1.4.2/client/render-layers.mjs';
 
 const localUser = Object.freeze({ id: 'desktop', name: '本机用户', username: '本机用户', roles: [], desktop: true });
 const json = response => response.ok ? response.json() : response.body?.cancel().then(() => ({})) || {};
@@ -57,7 +57,7 @@ function openVault(store, sealSecret, openSecret) {
   };
 }
 
-export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages, pluginTrust = [], pluginWorkerPath, pluginPolicies=[], appVersion, modelRegistry=false }) {
+export async function startDesktopService({ dataDir, sessionToken, sealSecret, openSecret, recordCreativeTask, openExternal, cloudOrigin, platform: providedPlatform, promptLibraryFile, agentImageContracts = agentImages, pluginTrust = [], pluginWorkerPath, pluginPolicies=[], allowUnsignedPlugins=false, appVersion, modelRegistry=false }) {
   if (!dataDir || typeof sessionToken !== 'string' || sessionToken.length < 24 || typeof sealSecret !== 'function' || typeof openSecret !== 'function') throw new Error('Desktop service configuration incomplete');
   dataDir = resolve(dataDir);
   const store = openStore(dataDir);
@@ -66,8 +66,8 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const platform = providedPlatform || createDesktopPlatform({ vault: credentials, openExternal, cloudOrigin });
   const projects = createCanvasProjectService({ dataDir, ownsAsset: (_userId, id) => Boolean(assets.get(id)) });
   const editor=createEditStore({projects,assets,store,dataDir});
-  const plugins = await createPluginHost({dir:join(dataDir,'plugins-v1'),projects,assets,userId:localUser.id,trust:pluginTrust,policies:pluginPolicies,workerPath:pluginWorkerPath,appVersion,
-    renderProof:proofRenderer('35ba4e6b29f098e4b548e99a1b985db36187bfa3d18f52c46d4b75881042c19d')});
+  const plugins = await createPluginHost({dir:join(dataDir,'plugins-v1'),projects,assets,userId:localUser.id,trust:pluginTrust,policies:pluginPolicies,workerPath:pluginWorkerPath,appVersion,allowUnsigned:allowUnsignedPlugins,
+    renderProof:proofRenderer('98679a4063626ca4a529eea08af906522c246a887a9b3f07cb521a81773b4427')});
   const prompts = createPromptLibrary({ file: promptLibraryFile });
   const covers = createPromptCovers({ dir: join(dataDir, 'prompt-covers'), allowedHosts: prompts.coverHosts });
   function originalRecord(id) {

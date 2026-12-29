@@ -142,7 +142,8 @@ function indexBytes(files) {
   return Buffer.from(JSON.stringify({files:paths.map(path => ({bytes:files.get(path).length,path,sha256:hash(files.get(path))})),format:1}))
 }
 export function packDirectory(dir, privateKey, keyId) {
-  check(privateKey?.type === 'private' && privateKey.asymmetricKeyType === 'ed25519' && typeof keyId === 'string' && keyPattern.test(keyId), 'INVALID_ARGUMENT')
+  const unsigned = privateKey == null && keyId == null
+  check(unsigned || privateKey?.type === 'private' && privateKey.asymmetricKeyType === 'ed25519' && typeof keyId === 'string' && keyPattern.test(keyId), 'INVALID_ARGUMENT')
   const files = new Map(), names = new Set()
   let total = 0
   function collect(root, prefix) {
@@ -164,7 +165,7 @@ export function packDirectory(dir, privateKey, keyId) {
   describe(files)
   const index = indexBytes(files)
   files.set(INDEX,index)
-  files.set(SIG,Buffer.from(JSON.stringify({algorithm:'Ed25519',keyId,signatureBase64:sign(null,index,privateKey).toString('base64')})))
+  if(!unsigned)files.set(SIG,Buffer.from(JSON.stringify({algorithm:'Ed25519',keyId,signatureBase64:sign(null,index,privateKey).toString('base64')})))
   return zip(files)
 }
 
@@ -289,15 +290,16 @@ function verified(files,index,publisherId,trust,bundleId,version,archive) {
   } catch { return false }
 }
 const capabilities = new Set(['quickjs-worker-v1','image.warpPerspective','image.detectBounds','image.compare','image.composeLayers','assets.readPixels','artifacts.layered'])
-export function inspectArchive(buffer,trust,requireValid=true) {
+export function inspectArchive(buffer,trust,requireValid=true,allowUnsigned=false) {
   const files = unzip(buffer), index = indexBytes(files)
   check(files.get(INDEX)?.equals(index),'CONTENT_MISMATCH')
   const manifest = parse(files.get('manifest.json'),MiB/4)
   const signatureValid = verified(files,index,manifest?.publisherId,trust,manifest?.bundleId,manifest?.version,buffer)
-  if (requireValid) check(signatureValid,'SIGNATURE_INVALID')
+  const accepted = signatureValid || allowUnsigned === true
+  if (requireValid) check(accepted,'SIGNATURE_INVALID')
   const {bundleId,version,publisherId,permissions,optionalPermissions,dependencies} = manifest ?? {}
   const digest = hash(index), issues = []
-  if (!signatureValid) issues.push({code:'SIGNATURE_INVALID'})
+  if (!accepted) issues.push({code:'SIGNATURE_INVALID'})
   else {
     const record = describe(files)
     if (permissions.some(p => !supported.has(p))) issues.push({code:'PERMISSION_DENIED',field:'permissions'})
@@ -306,11 +308,11 @@ export function inspectArchive(buffer,trust,requireValid=true) {
     }
     if (requireValid) {
       check(!issues.length,issues[0]?.code)
-      return {...record,digest}
+      return {...record,digest,signatureValid,signatureBypassed:!signatureValid}
     }
   }
   valid(manifestValid(manifest))
-  return {bundleId,version,digest,publisherId,signatureValid,compatible:!issues.length,permissions,optionalPermissions,dependencies,issues}
+  return {bundleId,version,digest,publisherId,signatureValid,signatureBypassed:accepted&&!signatureValid,compatible:!issues.length,permissions,optionalPermissions,dependencies,issues}
 }
 
 function grantCheck({permissions,optionalPermissions},grants) {
@@ -347,7 +349,7 @@ function atomic(path,data) {
 // One desktop service owns this directory. No await between canChange and rename:
 // a job cannot start in the middle of a generation swap. The catalog pointer is
 // the commit point, never a directory scan of staged packages.
-export function createPackages({dir,trust=[],canChange=()=>true}) {
+export function createPackages({dir,trust=[],canChange=()=>true,allowUnsigned=false}) {
   const catalog = join(dir,'catalog'), packages = join(dir,'packages')
   mkdirSync(catalog,{recursive:true}); mkdirSync(packages,{recursive:true})
   const rows = new Map(), records = new Map()
@@ -359,7 +361,7 @@ export function createPackages({dir,trust=[],canChange=()=>true}) {
   function load(row,ptr) {
     const path = archive(ptr.digest)
     check(lstatSync(path).isFile() && lstatSync(path).size <= maxArchive)
-    const record = inspectArchive(readFileSync(path),trust)
+    const record = inspectArchive(readFileSync(path),trust,true,allowUnsigned)
     check(record.digest === ptr.digest && record.manifest.bundleId === row.bundleId && record.manifest.publisherId === row.publisherId && record.manifest.version === ptr.version,'CONTENT_MISMATCH')
     return {...record,state:ptr.state,generation:row.generation,grants:grantCheck(record.manifest,ptr.grants)}
   }
@@ -418,7 +420,7 @@ export function createPackages({dir,trust=[],canChange=()=>true}) {
   function put(buffer,grants,upgrade,fromVersion) {
     check(Buffer.isBuffer(buffer) && buffer.length <= maxArchive)
     buffer = Buffer.from(buffer)
-    const record = inspectArchive(buffer,trust)
+    const record = inspectArchive(buffer,trust,true,allowUnsigned)
     const {bundleId:id,version,publisherId} = record.manifest
     const row = rows.get(id), old = records.get(id)
     check(!row || (publisherId === row.publisherId && (!row.history[version] || row.history[version] === record.digest)),'ID_COLLISION')
@@ -435,7 +437,7 @@ export function createPackages({dir,trust=[],canChange=()=>true}) {
   return {
     get: id => records.get(id) ?? null,
     list: () => Array.from(records.values(),bundle),
-    async inspect(buffer) { return inspectArchive(buffer,trust,false) },
+    async inspect(buffer) { return inspectArchive(buffer,trust,false,allowUnsigned) },
     async install(buffer,grants) { return put(buffer,grants,false) },
     async upgrade(buffer,fromVersion,grants) { return put(buffer,grants,true,fromVersion) },
     async enable(id,digest) {

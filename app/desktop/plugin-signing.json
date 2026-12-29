@@ -1,0 +1,6 @@
+{
+  "mode": "disabled",
+  "scope": "local-plugin-development",
+  "reason": "插件功能尚未验收，本地调试期间免签；只关闭插件包签名要求，ZIP完整性、清单和能力校验继续生效。",
+  "restore": "插件实际产出透明预览或PSD并通过验收后，将mode改为enabled，移除开发密钥，重新构建并签发正式插件包。"
+}

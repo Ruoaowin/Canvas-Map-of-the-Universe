@@ -1,12 +1,14 @@
 [
   {
-    "publisherId":"studio.tuke",
-    "keyId":"tuke-132-candidate",
-    "publicKey":"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5QLuMCfRqbcCcR6LwfS8Iw8t/FLTvoRwIg1bkkaS3Qg=\n-----END PUBLIC KEY-----\n",
-    "fingerprint":"8aa65b65c1df20cca29827f91cc422b1e34761adcdde55c276210a749f0d9872",
-    "bundleIds":["cn.walangx.tuke"],
-    "version":"1.3.2",
-    "archiveSha256":"8ca53218d715d2d606df8c8bcb9f5b0818b130cca2e162b6ce700ab19dad9859"
+    "publisherId": "studio.tuke",
+    "keyId": "tuke-132-candidate",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5QLuMCfRqbcCcR6LwfS8Iw8t/FLTvoRwIg1bkkaS3Qg=\n-----END PUBLIC KEY-----\n",
+    "fingerprint": "8aa65b65c1df20cca29827f91cc422b1e34761adcdde55c276210a749f0d9872",
+    "bundleIds": [
+      "cn.walangx.tuke"
+    ],
+    "version": "1.3.2",
+    "archiveSha256": "8ca53218d715d2d606df8c8bcb9f5b0818b130cca2e162b6ce700ab19dad9859"
   },
   {
     "publisherId": "studio.tuke",
@@ -29,5 +31,16 @@
     ],
     "version": "1.4.1",
     "archiveSha256": "ed0e46a7d1a369141ffce16eed051605b91ecbfa18a2e6377ab931f9cbc645ee"
+  },
+  {
+    "publisherId": "studio.tuke",
+    "keyId": "tuke-142-candidate",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuwOoUAgvgaa3pcgNXD/ZLTaaI5G0TI73RxVdvg+Qm4o=\n-----END PUBLIC KEY-----\n",
+    "fingerprint": "109685449920f31ef0e248b08e9e2b535e14fd8d756933e523b1be32ebdb83b0",
+    "bundleIds": [
+      "cn.walangx.tuke"
+    ],
+    "version": "1.4.2",
+    "archiveSha256": "7242496b67fd22ad344230dc3f3095c8914d2e3f3e8f0e50815ae2420b677cdb"
   }
 ]

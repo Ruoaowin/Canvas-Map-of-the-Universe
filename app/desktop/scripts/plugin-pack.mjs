@@ -19,6 +19,14 @@ try {
     writeFileSync(tmp,JSON.stringify([...trust,next],null,2)+'\n',{flag:'wx',flush:true})
     try { renameSync(tmp,path) } finally { if (existsSync(tmp)) unlinkSync(tmp) }
     console.log('Enrolled',publisherId,keyId)
+  } else if (command === 'pack-unsigned' && args.length === 2) {
+    const [dir,out] = args
+    if (!out.endsWith('.wlplugin')) throw Error('INVALID_ARGUMENT')
+    const buffer = packDirectory(dir,null,null)
+    const {digest,manifest,signatureValid,signatureBypassed}=inspectArchive(buffer,[],true,true)
+    if(signatureValid||!signatureBypassed)throw Error('UNSIGNED_PACK_INVALID')
+    writeFileSync(out,buffer,{flag:'wx',flush:true})
+    console.log('Packed unsigned development package',out,buffer.length,'bytes',manifest.version,digest)
   } else if (command === 'pack' && args.length === 5) {
     const [dir,keyId,pem,trustFile,out] = args
     const privateKey = createPrivateKey(readFileSync(pem === '-' ? 0 : pem))
@@ -28,7 +36,7 @@ try {
     const {digest} = inspectArchive(buffer,trust)
     writeFileSync(out,buffer,{flag:'wx',flush:true})
     console.log('Packed',out,buffer.length,'bytes',digest)
-  } else throw Error('Usage: fingerprint <public.pem> | enroll <publisherId> <keyId> <public.pem> <trust.json> [bundleId fingerprint] | pack <payload> <keyId> <private.pem> <trust.json> <output.wlplugin> | verify <package> <trust.json>')
+  } else throw Error('Usage: fingerprint <public.pem> | enroll <publisherId> <keyId> <public.pem> <trust.json> [bundleId fingerprint] | pack <payload> <keyId> <private.pem> <trust.json> <output.wlplugin> | pack-unsigned <payload> <output.wlplugin> | verify <package> <trust.json>')
 } catch (error) {
   console.error(error.code ?? error.message)
   process.exitCode = 1
