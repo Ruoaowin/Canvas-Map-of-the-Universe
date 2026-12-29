@@ -1,0 +1,17 @@
+[package]
+name="serde_core"
+version="1.0.229"
+edition="2021"
+license="MIT OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+[features]
+alloc=[]
+default=["std", "result"]
+rc=[]
+result=[]
+std=[]
+unstable=[]

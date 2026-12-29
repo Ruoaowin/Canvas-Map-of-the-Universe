@@ -118,7 +118,7 @@ export const mediaTasksTool = {
         dependsOn: { type: 'array', items: { type: 'string' }, description: '必须先完成的同计划任务 id；这些任务的成图会作为本任务的参考输入' },
         operation: { type: 'string', enum: ['edit', 'compose'], description: '图片任务的编辑方式：edit 修改参考，compose 融合多个来源；普通生成可省略' },
         region: { type: 'string', description: '可选：该任务关注参考图中的局部位置或对象，供提示词理解与界面展示，不要求先做观察清单' },
-        ratio: { type: 'string' }, resolution: { type: 'string' }, duration: { type: 'integer', minimum: 1, maximum: 45, description: '仅视频任务的时长秒数' },
+        ratio: { type: 'string' }, resolution: { type: 'string' }, duration: { type: 'integer', minimum: 1, maximum: 60, description: '仅视频任务，按所选模型的时长范围填写秒数' },
       },
     } },
   } },
@@ -233,7 +233,7 @@ export const batchTransformTool = {
     operation:{type:'string',enum:TASK_PLAN_TOOLS},mapping:{type:'string',enum:['each']},
     references:{type:'array',items:{type:'integer',minimum:1},maxItems:7,description:'所有任务共享的附加参考编号；与主体及单项附加去重后总计最多8项'},
     countPerTarget:{type:'integer',minimum:1,maximum:4},titleTemplate:{type:'string',description:'可选标题模板，支持 {number} {label} {index}'},
-    ratio:{type:'string'},resolution:{type:'string'},duration:{type:'integer',minimum:1,maximum:45},taskOperation:{type:'string',enum:['edit','compose']},
+    ratio:{type:'string'},resolution:{type:'string'},duration:{type:'integer',minimum:1,maximum:60},taskOperation:{type:'string',enum:['edit','compose']},
     overrides:{type:'array',items:{type:'object',required:['number'],properties:{number:{type:'integer',minimum:1},title:{type:'string'},prompt:{type:'string'},references:{type:'array',items:{type:'integer',minimum:1},maxItems:7,description:'附加到此目标的参考；与主体及公共参考去重后总计最多8项'},count:{type:'integer',minimum:1,maximum:4},ratio:{type:'string'},resolution:{type:'string'},duration:{type:'integer'},taskOperation:{type:'string',enum:['edit','compose']},region:{type:'string'}}}},
   }},
 };

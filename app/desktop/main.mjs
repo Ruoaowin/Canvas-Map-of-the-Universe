@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createStudioHandler, isStudioUrl, ONBOARDING_URL, STUDIO_SCHEME, WORKBENCH_URL } from './host.mjs'
 import { createDesktopUsage } from './usage.mjs'
 import { mountLaunchView } from './launch-view.mjs'
+import { createEditorHost } from './editor-host.mjs'
 import { createProgramSpaceReader } from './program-space.mjs'
 import { LIVE_EDITOR_REASONS, LIVE_UPDATE_DELAY, liveReleaseFor } from './live-release.mjs'
 import { createInstallerUpdate, latestEndpoint, manualDownload, checkRelease, repository as UPDATE_REPOSITORY } from './installer-update.mjs'
@@ -20,6 +21,7 @@ const platformHosts = new Set(['walangx.cn', 'www.walangx.cn', 'desktop.walangx.
 const usageIntervalMs = 60 * 1000
 let window
 let workbenchService
+const editorHost=createEditorHost(root,()=>workbenchService.editor)
 let startup
 let usage
 let usageTimer
@@ -258,14 +260,14 @@ async function installUpdate(version) {
   const asset = updateCache.installer
   if (!installation || !asset || asset.version !== version || updater.state.phase !== 'ready' ||
       preparingInstall || restartRequested || quitInProgress || !workbenchService) return { ok: false, error: '安装包尚未就绪。' }
-  if (storageOperationActive || workbenchService.liveUpdateBlockReason()) return { ok: false, waiting: true }
+  if (editorHost.active || storageOperationActive || workbenchService.liveUpdateBlockReason()) return { ok: false, waiting: true }
   preparingInstall = true
   let held = false
   try {
     const installer = await updater.prepare(asset)
     if (!installer && updater.state.phase === 'connecting') return { ok: false, repairing: true }
     if (!installer) return { ok: false, error: updater.state.error || '安装前校验失败，请重新下载。' }
-    if (storageOperationActive || quitInProgress || restartRequested || workbenchService.holdForLiveRestart()) {
+    if (editorHost.active || storageOperationActive || quitInProgress || restartRequested || workbenchService.holdForLiveRestart()) {
       return { ok: false, waiting: true }
     }
     held = true
@@ -364,7 +366,7 @@ function checkLiveRelease() {
     return
   }
   if (livePending?.target !== target) livePending = { target, reason: 'not-ready' }
-  const busy = (storageOperationActive && 'busy') || workbenchService?.liveUpdateBlockReason()
+  const busy = ((editorHost.active || storageOperationActive) && 'busy') || workbenchService?.liveUpdateBlockReason()
   liveRelease.report('waiting', target, busy || livePending.reason)
   if (!busy && livePending.reason !== 'invalid' && !window.webContents.isDestroyed() &&
       window.webContents.mainFrame?.url.split(/[?#]/, 1)[0] === WORKBENCH_URL) {
@@ -405,6 +407,7 @@ function relaunchStudio() {
 }
 
 function requestRestart() {
+  if(editorHost.active)return {ok:false,error:'请先保存或关闭本地编辑。'}
   restartRequested = true
   setImmediate(() => app.quit())
   return { ok: true }
@@ -642,7 +645,7 @@ function registerIpc() {
     liveRelease.report('waiting', target, livePending.reason)
   }, WORKBENCH_URL)
   register('apply-live-update', target => {
-    if (!liveRelease || !target || liveRelease.nextBuild() !== target || restartRequested || quitInProgress || storageOperationActive || !workbenchService) {
+    if (!liveRelease || !target || liveRelease.nextBuild() !== target || restartRequested || quitInProgress || editorHost.active || storageOperationActive || !workbenchService) {
       return { ok: false }
     }
     if (!liveRelease.verifyBuild(target)) {
@@ -675,6 +678,10 @@ function registerIpc() {
     return savePreferences({ closeBehavior: mode })
   })
   register('import-channel-settings', storageCommand(importChannelSettings), WORKBENCH_URL)
+  register('local-edit',request=>{
+    if(!workbenchService||!usage.hasAccepted()||quitInProgress||restartRequested||preparingInstall)return {error:'工作台暂不可用。'}
+    return editorHost.call(request)
+  },WORKBENCH_URL)
   register('project-export',storageCommand(async (_storage,_session,id,options,name)=>{
     const safeName=String(name||'画布项目').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,60)
     const {canceled,filePath}=await dialog.showSaveDialog(window,{title:'导出画布项目',defaultPath:`${safeName}.zip`,filters:[{name:'画布项目 ZIP',extensions:['zip']}]})
@@ -933,6 +940,7 @@ async function boot() {
     window.on(eventName, scheduleWindowStateSave)
   }
   window.on('close', event => {
+    if(editorHost.active&&!shuttingDown&&!quitInProgress){event.preventDefault();window.webContents.send('studio:editor-close');return}
     if (allowClose || shuttingDown) return
     const mode = preferences.closeBehavior
     if (mode === 'quit') return
@@ -942,9 +950,9 @@ async function boot() {
   })
   if (primaryInstance) liveRelease?.report('starting')
   window.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) liveRendererReady = false
+    if (isMainFrame && !isSameDocument) { liveRendererReady = false;void editorHost.dispose() }
   })
-  window.webContents.on('render-process-gone', () => { liveRendererReady = false })
+  window.webContents.on('render-process-gone', () => { liveRendererReady = false;void editorHost.dispose() })
   window.webContents.on('will-navigate', (event, url) => {
     if (!isStudioUrl(url)) event.preventDefault()
   })
@@ -968,6 +976,7 @@ if (primaryInstance) {
   })
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', event => {
+    if(editorHost.active&&!shuttingDown&&!quitInProgress&&window&&!window.isDestroyed()){event.preventDefault();displayWindow();window.webContents.send('studio:editor-close');return}
     if (shuttingDown || !usage) return
     event.preventDefault()
     if (quitInProgress) return
@@ -981,6 +990,7 @@ if (primaryInstance) {
         releaseController?.abort()
         await updater.pause()
         if (startup) await startup.catch(() => {})
+        await editorHost.dispose()
         try { await workbenchService?.close() } finally { await usage.close() }
         if (finishInstall) await finishInstall()
       } catch {

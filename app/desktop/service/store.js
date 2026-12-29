@@ -237,6 +237,7 @@ export function openAssets(dataDir, store) {
     return serialize(async () => {
       const record = get(id);
       if (!record) return false;
+      if(store.read('editSource',record.id)||store.read('editVersion',record.id))throw desktopError('本地编辑的分层版本仍在引用这份素材，无法删除。','EDIT_SOURCE_PINNED',409);
       // Virtual path-backed materials are not owned by the managed asset store.
       // Never let their metadata removal unlink an original or a coincidentally
       // identical content-addressed library file.
@@ -269,5 +270,17 @@ export function openAssets(dataDir, store) {
       return store.write('asset', id, { ...item, name: renamed.name });
     });
   }
-  return { get, list, locate, folders, gallery: store.gallery, save, remove, updateLayout, rename, wait: () => operations };
+  function publishEdit(bytes,commit){
+    return serialize(async()=>{
+      if(!bytes.length||bytes.length>MAX_IMAGE_BYTES)throw Error('派生图超出素材大小限制');
+      const storageKey=folders.activeKey('image'),root=folders.checkedRoot(storageKey);
+      const sha256=createHash('sha256').update(bytes).digest('hex');
+      const id=randomUUID(),url=assetLink(id);
+      const asset={id,assetId:id,name:`编辑-${id.slice(0,8)}.png`,storageKey,sha256,size:bytes.length,
+        url,publicUrl:url,originalUrl:url,previewUrl:url,mime:'image/png',kind:'image',type:'image',mediaType:'image',
+        source:'rust-edit',layout:{},persistent:true,expiresAt:null,createdAt:Date.now()};
+      return commit(asset,file(root,sha256));
+    });
+  }
+  return { publishEdit,get, list, locate, folders, gallery: store.gallery, save, remove, updateLayout, rename, wait: () => operations };
 }

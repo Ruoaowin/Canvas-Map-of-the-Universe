@@ -201,6 +201,7 @@
       </div>
       <div class="topbar-right" data-sg-surface="soft" data-sg-track data-sg-optics>
         <ProjectArchiveDialog v-if="archiveTarget" :project="archiveTarget" :busy="projectBusy" :error="projectError" :theme="theme" @close="archiveTarget=null" @submit="exportCanvasZip" />
+        <LocalImageEditor v-if="localTarget" :target="localTarget" @close="localTarget=null" @saved="finishLocalEdit" />
         <button v-if="desktopVersionText" type="button" class="topbar-version" :class="{ 'has-update': updateNotice }"
           :title="updateNotice ? `发现新版本 v${updateNotice.latest}，点击查看` : `${desktopVersionTitle} · 点击检查更新`"
           :aria-label="updateNotice ? `当前 v${desktopVersion}，有新版本 v${updateNotice.latest}，点击查看` : `桌面版本 v${desktopVersion}，点击检查更新`"
@@ -1310,6 +1311,11 @@
                      :disabled="!activeCard.url || activeCard.loading || activeCard._uploading || replacingImage"
                      @click.stop="pickReplacementImage(activeCard)"
                    />
+                   <CanvasNodeAction v-if="singleImageToolsAvailable" icon="sliders" label="工具" size="label" class="image-tools-trigger"
+                     :disabled="!isUsableImageCard(activeCard)" :aria-expanded="singleImageToolsOpen"
+                     :aria-controls="singleImageToolsOpen ? 'canvas-image-tools' : undefined"
+                     @click.stop="toggleToolsMenu(activeCard, $event)">工具</CanvasNodeAction>
+                   <CanvasNodeAction v-if="isDesktopStudio" icon="layers" label="本地编辑" detail="本机分层编辑 · 不调用模型" :disabled="!activeCard.url || activeCard.loading || activeCard._uploading || !!localTarget || openingLocalEditor" @click.stop="startLocalEditor(activeCard)" />
                    <CanvasNodeAction icon="edit" label="AI 编辑" tone="primary" :disabled="!activeCard.url || activeCard.loading" @click.stop="openCanvasAiEdit(activeCard)" />
                     <CanvasNodeAction icon="eye" label="查看图片" aria-haspopup="dialog" @click.stop="viewCard(activeCard)" />
                    <CanvasNodeAction v-if="cardSegPack(activeCard).psd" icon="layout" label="下载本组 PSD" tone="primary" @click.stop="downloadSegPack(activeCard, 'psd')" />
@@ -1460,6 +1466,7 @@
             </Teleport>
             <div
               v-if="toolsMenuOpen"
+              id="canvas-image-tools"
               class="canvas-tool-panel"
               :class="{ 'has-active-tool': !!activeToolId, 'node-capsule-anchor': toolsMenuMode === 'single' }"
               ref="toolsPanelEl"
@@ -1492,7 +1499,7 @@
                     @click.stop="selectCanvasTool(t.id)"
                   />
                 </template>
-                <CanvasNodeAction icon="close" label="关闭图片工具" @click.stop="closeToolsMenu" />
+                <CanvasNodeAction icon="close" label="关闭图片工具" @click.stop="dismissImageTools" />
               </CanvasNodeBar>
               <div v-if="activeToolId" :key="activeToolId" ref="toolsFormEl" class="ctp-form" role="region" :aria-label="activeToolLabel">
                 <div class="ctp-form-title">{{ activeToolLabel }}</div>
@@ -3092,6 +3099,7 @@ import CanvasContextMenu from './CanvasContextMenu.vue'
 import CanvasNodeMenu from './CanvasNodeMenu.vue'
 import CanvasImageSettings from './CanvasImageSettings.vue'
 import ProjectArchiveDialog from './ProjectArchiveDialog.vue'
+import LocalImageEditor from './LocalImageEditor.vue'
 import { IMAGE_PANEL_RATIOS, imagePanelPixels } from '../utils/promptImageSettings.js'
 import { measureDockFloatSpace } from '../utils/dockFloatSpace.js'
 import LalangMentionComposer from './LalangMentionComposer.vue'
@@ -4890,9 +4898,6 @@ function syncActiveToolbarPos() {
   const toolbarAnchorRect = { ...cr, top: cr.top - promptHeaderSpace }
   const offscreen = cr.right <= 0 || cr.bottom <= 0 || cr.left >= viewportWidth || cr.top >= viewportHeight
   if (offscreen && promptParamsOpen.value) closePromptDd()
-  const toolsPosition = toolsMenuOpen.value && String(toolsMenuCardId.value) === String(card.id)
-    ? positionToolsPanelNearCard(card, { commit: !canvasMotionActive.value })
-    : null
   const position = resolveCanvasToolbarPosition({
     viewportRect: { left: 0, top: 0, width: viewportWidth, height: viewportHeight },
     anchorRect: toolbarAnchorRect,
@@ -4901,7 +4906,10 @@ function syncActiveToolbarPos() {
     bottomInset: CANVAS_TOOLBAR_BOTTOM_INSET,
     capsuleInsets: isImageNode(card) ? canvasNodeCapsuleInsets() : undefined,
   })
-  if (toolsPosition && isImageNode(card)) {
+  const toolsPosition = toolsMenuOpen.value && String(toolsMenuCardId.value) === String(card.id)
+    ? positionToolsPanelNearCard(card, { commit: !canvasMotionActive.value, actions:position })
+    : null
+  if (toolsPosition && toolsMenuMode.value !== 'single' && isImageNode(card)) {
     const { width, height } = activeToolbarSize
     const tipSpace = 32
     const gap = 8
@@ -4909,11 +4917,7 @@ function syncActiveToolbarPos() {
     const aboveTools = toolsPosition.top - height - tipSpace - gap
     const belowTools = toolsPosition.bottom + gap
     if (!besideTools && position.top > aboveTools && position.top < belowTools) {
-      if (toolsMenuMode.value === 'single') {
-        // At the lower edge both rows may need to overlap the card; keep the
-        // image tools above the actions rather than flipping their order.
-        position.top = Math.min(Math.max(position.top, belowTools), viewportHeight - height - 8)
-      } else if (belowTools + height <= viewportHeight - 100) {
+      if (belowTools + height <= viewportHeight - 100) {
         position.top = belowTools
       } else if (aboveTools >= 16) {
         position.top = aboveTools
@@ -4975,8 +4979,7 @@ function showCardToolbar(id) {
     canvasPanning.value = false
   }
   activeCardId.value = id
-  const selectedCard = findCardById(id)
-  openToolsMenuForSelectedCard(selectedCard)
+  if (toolsMenuOpen.value && (toolsMenuCardId.value !== id || toolsMenuMode.value !== 'single')) closeToolsMenu()
   toolbarVisible.value = false
   if (toolbarShowTimer) clearTimeout(toolbarShowTimer)
   nextTick(() => {
@@ -8157,6 +8160,7 @@ function isDesktopControlKey(target) {
 }
 
 function onCanvasKeydown(e) {
+  if(localTarget.value)return
   if (isDesktopStudio && projectMenuOpen.value && e.key === 'Escape' && !e.defaultPrevented && !e.isComposing &&
       e.target?.closest?.('.dock-project-btn, .dock-project-popover, .project-actions') && !isCanvasKeyboardEditableTarget(e.target)) {
     if (projectActionId.value) {
@@ -8171,6 +8175,11 @@ function onCanvasKeydown(e) {
   }
   if (directorBridge.value || activePage.value === 'assets') return
   if (isCreationPage.value || (showModal.value && modalMode.value === 'ai-edit')) return
+  if (e.key==='Escape' && !e.defaultPrevented && !e.isComposing && !showModal.value && !showViewer.value && singleImageToolsOpen.value) {
+    e.preventDefault()
+    dismissImageTools()
+    return
+  }
   const editable = isCanvasKeyboardEditableTarget(e.target)
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !editable) {
     const key = String(e.key || '').toLowerCase()
@@ -9157,6 +9166,33 @@ async function createPluginCard(definition, source, menu) {
   finally { pluginCreating.value = false }
 }
 
+const localTarget=shallowRef(null),openingLocalEditor=ref(false)
+async function startLocalEditor(card){
+  if(!isDesktopStudio||localTarget.value||openingLocalEditor.value||projectBusy.value||projectHydrating||!contextImage(card.id))return
+  const projectId=activeProjectId.value,assetId=card.assetId||card._imageId
+  if(!assetId||card.sourceRect)return window.$toast?.('请先保存完整图片原件','error')
+  openingLocalEditor.value=true
+  try{
+    if(!await flushCanvasProjectSave()||projectId!==activeProjectId.value||contextImage(card.id)!==card||projectDirty.value)throw Error('请等待项目保存完成后再试')
+    localTarget.value={projectId,nodeId:card.id,assetId,revision:activeProjectRevision.value}
+  }catch(e){window.$toast?.(e.message,'error')}finally{openingLocalEditor.value=false}
+}
+function finishLocalEdit({node,project}){
+  const target=localTarget.value
+  localTarget.value=null
+  const i=cards.value.findIndex(c=>c.id===target?.nodeId)
+  if(i<0||target.projectId!==activeProjectId.value||activeProjectRevision.value!==target.revision||(cards.value[i].assetId||cards.value[i]._imageId)!==target.assetId){
+    window.$toast?.('分层版本已保存，当前视图已变化，请重新打开项目。','error');return
+  }
+  const before=captureCanvasHistoryState()
+  const updated={...node}
+  cards.value.splice(i,1,updated)
+  activeProjectRevision.value=project.revision
+  updateProjectSummary(project)
+  recordCanvasHistory('本地编辑',before,captureCanvasHistoryState())
+  nextTick(bumpLinkGeom)
+  window.$toast?.('已保存分层版本，原图保留','info',2200)
+}
 async function flushCanvasProjectSave() {
   if (projectHydrating || !activeProjectId.value || !projectUserId()) return true
   if (projectSavePromise) {
@@ -9635,7 +9671,7 @@ function startDesktopLiveUpdates() {
         cards.value.some(card => card.loading || card._uploading)) return 'busy'
     if (updateDraft.value && updateDraft.value !== approvedDraft) return 'draft'
     if ((canvasPointer && activePointers.has(canvasPointer.id)) || promptLabelEditingId.value ||
-        (showModal.value && modalMode.value === 'ai-edit') ||
+        localTarget.value || openingLocalEditor.value || (showModal.value && modalMode.value === 'ai-edit') ||
         document.querySelector('dialog[open]:not(.update-notice)') || showWallpaper.value || projectCreateOpen.value ||
         performance.now() - lastInput < 2_500) return 'editing'
     return ''
@@ -23303,6 +23339,11 @@ const toolsFormEl = shallowRef(null)
 let toolsPanelSize = { width: 376, height: 50 }
 let toolsFormHeight = 0
 const toolsSourceIds = ref([])
+const singleImageToolsAvailable=computed(()=>CANVAS_TOOL_DEFS.some(tool=>!tool.multiSource && (!isDesktopStudio || !hiddenDesktopTools.value.includes(tool.id))))
+const singleImageToolsOpen=computed(()=>toolsMenuOpen.value && toolsMenuMode.value==='single' && toolsMenuCardId.value===activeCardId.value)
+watch([showCanvasMultiBar,singleImageToolsAvailable],([multi,available])=>{
+  if((multi||!available)&&toolsMenuMode.value==='single'&&toolsMenuOpen.value)closeToolsMenu()
+})
 const BASIC_CANVAS_TOOL_IDS = Object.freeze(['compress', 'format', 'resize', 'radius'])
 const BASIC_CANVAS_TOOL_DESCRIPTIONS = Object.freeze({
   compress: '减小文件体积',
@@ -23461,7 +23502,13 @@ function closeToolsMenu() {
   if (wasOpen) scheduleToolbarSync()
 }
 
-function positionToolsPanelNearCard(card, { commit = true } = {}) {
+function dismissImageTools(){
+  const restoreFocus=singleImageToolsOpen.value
+  closeToolsMenu()
+  if(restoreFocus)nextTick(()=>activeToolbarEl.value?.querySelector('.image-tools-trigger')?.focus({preventScroll:true}))
+}
+
+function positionToolsPanelNearCard(card, { commit = true, actions = null } = {}) {
   const { width: viewportWidth, height: viewportHeight } = canvasViewportSize.value
   const anchorRect = canvasWorldRectToViewportRect(rectOfCardForLink(card), currentCanvasCamera(), viewportWidth, viewportHeight)
   const single = toolsMenuMode.value === 'single'
@@ -23469,22 +23516,27 @@ function positionToolsPanelNearCard(card, { commit = true } = {}) {
   const width = maxWidth === null ? toolsPanelSize.width : Math.min(toolsPanelSize.width, maxWidth)
   const height = toolsPanelSize.height
   const hasPairedActions = single && String(activeCardId.value) === String(card.id) && isImageNode(card)
+  const actionTop=actions?.top ?? parseFloat(activeToolbarStyle.value?.top)
+  const paired=hasPairedActions && Number.isFinite(actionTop)
+  const actionBottom=actionTop+activeToolbarSize.height
+  const below=paired && actionBottom+10+height<=viewportHeight-CANVAS_TOOLBAR_BOTTOM_INSET
   const position = resolveCanvasToolbarPosition({
     viewportRect: { width: viewportWidth, height: viewportHeight },
-    anchorRect,
+    anchorRect:paired?{...anchorRect,top:actionTop,bottom:actionBottom}:anchorRect,
     toolbarWidth: width,
     toolbarHeight: height,
     gap: 10,
     edgePadding: 12,
-    bottomInset: hasPairedActions ? CANVAS_TOOLBAR_BOTTOM_INSET + activeToolbarSize.height + 8 : 88,
-    preferTop: true,
+    bottomInset: paired ? CANVAS_TOOLBAR_BOTTOM_INSET : 88,
+    preferTop: !below,
     capsuleInsets: single ? canvasNodeCapsuleInsets() : undefined,
   })
   const left = Math.round(position.left - width / 2)
   const top = Math.round(position.top)
   const nextPosition = { left, top, right: left + width, bottom: top + height, maxWidth }
   if (activeToolId.value) {
-    nextPosition.form = resolveCanvasToolFormPosition({ viewportWidth, viewportHeight, anchorRect, toolbarRect: nextPosition, formHeight: toolsFormHeight })
+    const toolbarRect=paired?{...nextPosition,top:Math.min(top,actionTop),bottom:Math.max(nextPosition.bottom,actionBottom)}:nextPosition
+    nextPosition.form = resolveCanvasToolFormPosition({ viewportWidth, viewportHeight, anchorRect, toolbarRect, formHeight: toolsFormHeight })
   }
   nextPosition.visibility = anchorRect.right <= 0 || anchorRect.bottom <= 0 || anchorRect.left >= viewportWidth || anchorRect.top >= viewportHeight ? 'hidden' : ''
   const style = toolsPanelEl.value?.style
@@ -23495,7 +23547,7 @@ function positionToolsPanelNearCard(card, { commit = true } = {}) {
   return nextPosition
 }
 
-function toggleToolsMenu(card) {
+function toggleToolsMenu(card,event) {
   if (!isUsableImageCard(card)) return
   if (toolsMenuOpen.value && toolsMenuCardId.value === card.id && toolsMenuMode.value === 'single') {
     closeToolsMenu()
@@ -23507,26 +23559,11 @@ function toggleToolsMenu(card) {
   activeToolId.value = ''
   toolsMenuOpen.value = true
   positionToolsPanelNearCard(card)
-  nextTick(() => positionToolsPanelNearCard(card))
-}
-
-function openToolsMenuForSelectedCard(card) {
-  if (!isUsableImageCard(card)) {
-    closeToolsMenu()
-    return
-  }
-
-  const sameCard = toolsMenuOpen.value
-    && toolsMenuCardId.value === card.id
-    && toolsMenuMode.value === 'single'
-
-  toolsMenuMode.value = 'single'
-  toolsMenuCardId.value = card.id
-  toolsSourceIds.value = [card.id]
-  if (!sameCard) activeToolId.value = ''
-  toolsMenuOpen.value = true
-  positionToolsPanelNearCard(card)
-  nextTick(() => positionToolsPanelNearCard(card))
+  nextTick(() => {
+    if(!singleImageToolsOpen.value)return
+    positionToolsPanelNearCard(card)
+    if(event?.detail===0)toolsPanelEl.value?.querySelector('button:not(:disabled)')?.focus({preventScroll:true})
+  })
 }
 
 function openBatchToolsMenu() {
@@ -25379,6 +25416,7 @@ async function replaceSelectedImage(event) {
       const before=captureCanvasHistoryState()
       const fields=canvasStoredAssetFields(item)
       const next={...card,...fields,assetId:item.id,_imageId:item.id,_filename:file.name,_mime:item.mime||file.type,
+        editVersion:undefined,
         _source:'upload',_objectUrl:'',_blankUpload:false,_userBound:true,_expiresAt:item.expiresAt,_fitContain:true,
         _req:{source:'canvas-upload',imageId:item.id,imageUrl:fields.previewUrl,previewUrl:fields.previewUrl,originalUrl:fields.originalUrl,publicUrl:fields.originalUrl,ratio,prompt:''}}
       for (const key of ['generationParams','provenance','_taskId','_imageBroken','_mediaBroken','_svgLayerCount','_resultNotice','_previewMime','_uploadFailed','_uploadError','_localPath','_segPack','_base64']) delete next[key]

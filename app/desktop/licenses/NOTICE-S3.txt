@@ -1,0 +1,130 @@
+Vel Raster: adapted registry ordering, lookup, command specs/list/search and tool descriptors; adapted scalar U8 RGB blend kernel. Excludes install hooks, session slots, serde/UI derives, Lab and HDR selection. No upstream marks or media.
+https://github.com/storytold/photocraft/tree/3d66f4ef4448acd3ff969884df052d4b8cacf2f7
+Also adapted doc copy_name: use flat layer iterator.
+[
+ {
+  "source": "color/src/blend.rs",
+  "lines": [
+   [
+    10,
+    764
+   ]
+  ],
+  "sha": "f516573a63f6c2eebd6ce46649486a8c3a603c80ede71a6b04dda09463c04a5b",
+  "revision": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7",
+  "license": "src/LICENSE-MIT",
+  "licenseSha": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+  "build": false
+ },
+ {
+  "source": "compose/src/psblend.rs",
+  "lines": [
+   [
+    196,
+    203
+   ],
+   [
+    213,
+    228
+   ],
+   [
+    300,
+    309
+   ]
+  ],
+  "sha": "d8976ee9e52a260f6521310b4e0ee1ea77e1ec4815e92bdd7b8cd86d1702b0b6",
+  "revision": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7",
+  "license": "src/LICENSE-MIT",
+  "licenseSha": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+  "build": false
+ },
+ {
+  "source": "engine-core/src/registry.rs",
+  "lines": [
+   [
+    12,
+    33
+   ],
+   [
+    114,
+    159
+   ],
+   [
+    202,
+    224
+   ],
+   [
+    228,
+    234
+   ]
+  ],
+  "sha": "8f4852207ba63c588cf2e625efc6ee6ac45b0374d8b384f9a4ee228fe11e200e",
+  "revision": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7",
+  "license": "src/LICENSE-MIT",
+  "licenseSha": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+  "build": false
+ },
+ {
+  "source": "engine-core/src/shell_commands.rs",
+  "lines": [
+   [
+    98,
+    175
+   ]
+  ],
+  "sha": "552fe28454ee5615eef6ba0187cb152b2d9f9fa9283c9467dbef0ce2d061b687",
+  "revision": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7",
+  "license": "src/LICENSE-MIT",
+  "licenseSha": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+  "build": false
+ },
+ {
+  "source": "engine/src/install/command_ids.txt",
+  "lines": [
+   [
+    1,
+    1040
+   ]
+  ],
+  "sha": "74556a17399e5f32b6d0bf0a01a0b6dd6abd4f3adbe9b5afd560e39816821029",
+  "revision": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7",
+  "license": "src/LICENSE-MIT",
+  "licenseSha": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+  "build": false
+ },
+ {
+  "source": "doc/src/lib.rs",
+  "lines": [
+   [
+    1503,
+    1518
+   ]
+  ],
+  "sha": "01ef99c7714e46e5588ba645bcdaac9ef6d63d73eeaf8ae39ba26d9608b9e8c7",
+  "revision": "3d66f4ef4448acd3ff969884df052d4b8cacf2f7",
+  "license": "src/LICENSE-MIT",
+  "licenseSha": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+  "build": false
+ }
+]
+MIT License
+
+Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,12 @@
+[package]
+name="fdeflate"
+version="0.3.7"
+edition="2021"
+license="MIT OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+simd-adler32 = {path="../simd-adler32-0.3.10", default-features=true, features=[] }
+[features]

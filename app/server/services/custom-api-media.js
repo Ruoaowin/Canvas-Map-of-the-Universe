@@ -1,4 +1,5 @@
 import { customApiEndpointPath, joinCustomApiUrl } from '../../shared/user-custom-api.js';
+import { videoDeclaration } from '../../shared/video-model-declarations.js';
 import { geminiImageBackground, geminiSvgLayering, GEMINI_LAYERED_SVG_HINT, imageBackgroundMode, resolveImageOutputFields, withPromptHints } from '../../shared/image-output-fields.js';
 import { customApiRequest, customApiUpstreamError } from './custom-api-http.js';
 import { customApiError } from './user-custom-api-service.js';
@@ -49,10 +50,18 @@ export function buildCustomMediaRequest(task, key, hosted = null) {
       p.imageUrls.forEach((url,i)=>body.append('image[]',imageBlob(url),`reference-${i}.png`));
     } else body={model:binding.model,prompt:task.prompt,n:p.count,size:dimensions(p.ratio,p.resolution),...(binding.endpointMode==='custom'?{aspect_ratio:p.ratio,resolution:p.resolution,images:p.imageUrls}:{})};
   } else if (binding.endpointMode==='openai-videos') {
-    const size={'16:9':'1280x720','9:16':'720x1280'}[p.ratio];
-    if (!size||p.resolution!=='720p'||![4,8,12].includes(p.duration)) throw customApiError('OpenAI Videos 模板支持 16:9/9:16、720p、4/8/12 秒，其他格式请改用自定义模板');
+    const declared=videoDeclaration(binding.model)?.spec;
+    let size={'16:9':'1280x720','9:16':'720x1280'}[p.ratio];
+    if(declared){
+      if(!declared.ratios.includes(p.ratio)||!declared.resolutions.includes(p.resolution)||!Number.isInteger(p.duration)||p.duration<declared.duration.min||p.duration>declared.duration.max)throw customApiError('当前视频模型不支持该时长、画幅或分辨率');
+      const short={'480p':480,'720p':720,'1080p':1080,'2K':1440}[p.resolution];
+      const [w,h]=p.ratio.split(':').map(Number);
+      const even=n=>Math.round(n/2)*2;
+      size=p.ratio==='adaptive'?'auto':`${even(short*w/Math.min(w,h))}x${even(short*h/Math.min(w,h))}`;
+    }else if (!size||p.resolution!=='720p'||![4,8,12].includes(p.duration)) throw customApiError('OpenAI Videos 模板支持 16:9/9:16、720p、4/8/12 秒，其他格式请改用自定义模板');
     if(p.imageUrls.length>1)throw customApiError('此视频模板只接受一张参考图');
     body=new FormData();body.set('model',binding.model);body.set('prompt',task.prompt);body.set('size',size);body.set('seconds',String(p.duration));
+    if(declared){body.set('resolution',p.resolution);body.set('aspect_ratio',p.ratio==='adaptive'?'auto':p.ratio)}
     if(p.imageUrls[0])body.set('input_reference',imageBlob(p.imageUrls[0]),'reference.png');
   } else body={model:binding.model,prompt:task.prompt,aspect_ratio:p.ratio,resolution:p.resolution,duration:p.duration,...(p.imageUrls.length===1?{image:p.imageUrls[0]}:p.imageUrls.length?{images:p.imageUrls}:{})};
   if(!(body instanceof FormData))headers['Content-Type']='application/json';

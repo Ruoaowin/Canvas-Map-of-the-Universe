@@ -1,5 +1,6 @@
 // Only public archive slugs cross the network boundary. Provider names, URLs,
 // credentials, requests, and project data never enter an outbound query.
+import {videoDeclaration} from '../../shared/video-model-declarations.js'
 const base='https://www.waytoagi.com/p/model-archive/'
 const day=86400000
 const slugOK=s=>/^[a-z0-9][a-z0-9-]{0,95}$/.test(s)
@@ -25,6 +26,11 @@ export function parseRegistry(html){
 export function matchProfile(index,model){
   const key=normalize(model)
   if(!key||key.length>200)return {status:'unmatched'}
+  const declared=videoDeclaration(key)
+  if(declared){
+    const row=index.find(r=>r.slug===declared.slug&&r.type==='video')
+    if(row)return {status:'matched',...row}
+  }
   const [namespace,local]=key.split('/')
   const name=local&&key.split('/').length===2?local:key
   const hits=index.filter(r=>[normalize(r.name),r.slug].includes(name)||synonyms.get(name)===r.slug)

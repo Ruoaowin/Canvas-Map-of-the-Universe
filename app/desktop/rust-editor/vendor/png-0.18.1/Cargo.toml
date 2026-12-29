@@ -1,0 +1,19 @@
+[package]
+name="png"
+version="0.18.1"
+edition="2021"
+license="MIT OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+bitflags = {path="../bitflags-2.13.2", default-features=true, features=[] }
+crc32fast = {path="../crc32fast-1.5.5", default-features=true, features=[] }
+fdeflate = {path="../fdeflate-0.3.7", default-features=true, features=[] }
+flate2 = {path="../flate2-1.1.11", default-features=true, features=[] }
+miniz_oxide = {path="../miniz_oxide-0.8.9", default-features=true, features=["simd"] }
+[features]
+benchmarks=[]
+unstable=[]
+zlib-rs=[]

@@ -384,6 +384,34 @@ test('Images uses the model prefix for parameter support but sends the exact cha
   }
 });
 
+test('Videos 声明：可灵 4.5 与 PixVerse V7 按各自上限发包，普通模板仍限制原档位',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'studio-video-duration-')),sent=[];
+  const provider=createServer(async(req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const form=await new Response(Buffer.concat(chunks),{headers:{'Content-Type':req.headers['content-type']}}).formData();
+    sent.push([form.get('model'),form.get('seconds'),form.get('size'),!!form.get('input_reference')]);
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({data:[{url:'data:video/mp4;base64,'+mp4.toString('base64')}]}));
+  });
+  provider.listen(0,'127.0.0.1');await once(provider,'listening');let svc;
+  try{
+    svc=await openService(dir,new Set());const req=svc.request;
+    const models=['kling-4.5','pixverse-v7','fixture-video'].map((model,i)=>({id:'v'+i,model,adapter:'openai-videos',capabilities:['text-to-video','image-to-video']}));
+    await req('/api/desktop/connections/test',{protocol:'openai',baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,models},'PUT');
+    const catalog=(await req('/api/models')).models;
+    const range=i=>catalog.find(m=>m.id==='desktop:v'+i).capabilitySpec.outputs.duration;
+    assert.deepEqual([range(0).min,range(0).max,range(0).default,range(1).max,range(2).max],[3,45,10,60,12]);
+    const image=(await req('/api/canvas/images',{images:[{mime:'image/png',base64:png.toString('base64')}]})).items[0];
+    for(const [i,duration,resolution] of [[0,3,'480p'],[0,45,'1080p'],[1,60,'720p']]){
+      const id='test-'+duration;
+      await req('/api/desktop/tasks',{kind:'video',prompt:'test',modelId:'desktop:v'+i,idempotencyKey:id,ratio:'16:9',duration,resolution,...(duration===45?{firstFrame:image.url}:{})});
+      await req('/api/desktop/tasks/'+id+'/confirm',{});
+      await waitFor(req,'/api/desktop/tasks/'+id,r=>r.task.status==='completed');
+    }
+    for(const duration of [2,46])await assert.rejects(req('/api/desktop/tasks',{kind:'video',prompt:'test',modelId:'desktop:v0',idempotencyKey:'bad-'+duration,duration}),/3–45/);
+    assert.deepEqual(sent,[['kling-4.5','3','854x480',false],['kling-4.5','45','1920x1080',true],['pixverse-v7','60','1280x720',false]]);
+  }finally{await svc?.close();provider.closeAllConnections();provider.close();await rm(dir,{recursive:true,force:true})}
+});
+
 test('an explicit batch of six canvas images waits for native capacity without repeating a request', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'walangx-image-batch-'));
   const received = [];

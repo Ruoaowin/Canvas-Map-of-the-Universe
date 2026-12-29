@@ -18,6 +18,11 @@ test('unique model, aliases, ambiguity and unknown names',()=>{
  assert.equal(matchProfile([...list,{...row,slug:'other'}],row.name).status,'ambiguous')
  assert.throws(()=>parseRegistry('login required'))
 })
+test('可灵 4.5 与目录的英文短名和中文预览名称一致，版本和类型不可混淆',()=>{
+ const k={slug:'kling45-preview',name:'可灵视频 4.5 Preview',type:'video',maker:'快手'}
+ for(const name of ['kling-4.5','Kling-v4-5','kling-4.5-preview','可灵视频 4.5 Preview','kuaishou/kling-4.5'])assert.equal(matchProfile([k],name).slug,k.slug)
+ for(const name of ['kling-4.50','kling-4.5-pro','kling-image-4.5','kling-4.0'])assert.notEqual(matchProfile([k],name).status,'matched')
+})
 test('save/import auto-match, no provider egress, cache and offline retention',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'studio-archive-')),store=openStore(dir),urls=[]
  let now=2000000000,offline=false

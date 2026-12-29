@@ -39,7 +39,7 @@ function convert(value, resolve, key='', depth=0){
   if(Array.isArray(value))return value.map(v=>convert(v,resolve,key,depth+1)).filter(v=>v!==undefined)
   const obj={}
   for(const [k,v] of Object.entries(value)){
-    if(omit.test(k))continue
+    if(omit.test(k)||k==='editVersion')continue
     const next=convert(v,resolve,k,depth+1)
     if(next!==undefined)obj[k]=next
   }

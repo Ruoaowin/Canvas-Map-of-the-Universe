@@ -1,0 +1,19 @@
+[package]
+name="miniz_oxide"
+version="0.8.9"
+edition="2021"
+license="MIT OR Zlib OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+adler2 = {path="../adler2-2.0.1", default-features=false, features=[] }
+simd-adler32 = {path="../simd-adler32-0.3.10", default-features=false, features=[] }
+[features]
+block-boundary=[]
+default=["with-alloc"]
+rustc-dep-of-std=[]
+simd=[]
+std=[]
+with-alloc=[]

@@ -286,7 +286,7 @@ const plan = tool('plan_canvas_workflow','仅当需要在画布编排时使用�
 const image = tool('generate_image','准备可编辑的图片确认卡，只有用户确认后才会执行。空来源为文生图；带来源可修图；融合需指定 compose。适合单项任务；多个独立目标或有依赖的交付优先用 plan_media_tasks。',{
   ...media, count:{type:'integer',minimum:1,maximum:4}, operation:{type:'string',enum:['edit','compose']},
 },['prompt']);
-const video = tool('generate_video','准备视频确认卡，不提交。按实际需要选择参考图片；多个独立目标或有依赖的交付优先用 plan_media_tasks。',{...media,duration:{type:'integer',minimum:1,maximum:45}},['prompt']);
+const video = tool('generate_video','准备视频确认卡，不提交。时长按所选模型范围填写。按实际需要选择参考图片；多个独立目标或有依赖的交付优先用 plan_media_tasks。',{...media,duration:{type:'integer',minimum:1,maximum:60}},['prompt']);
 
 export function availableTools({canvas, capabilities, book, vision, organize, batchTurn,selection,awareness,material,mediaTurn}) {
   const tools = [readTools, askUser];

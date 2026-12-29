@@ -1,0 +1,15 @@
+[package]
+name="simd-adler32"
+version="0.3.10"
+edition="2018"
+license="MIT"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+[features]
+const-generics=[]
+default=["std", "const-generics"]
+nightly=[]
+std=[]

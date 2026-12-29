@@ -1,0 +1,23 @@
+[package]
+name="serde_json"
+version="1.0.154"
+edition="2021"
+license="MIT OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+itoa={path="../itoa-1.0.19",default-features=true,features=[]}
+memchr={path="../memchr-2.8.3",default-features=false,features=[]}
+serde_core={path="../serde_core-1.0.229",default-features=false,features=[]}
+zmij={path="../zmij-1.0.23",default-features=true,features=[]}
+[features]
+alloc=["serde_core/alloc"]
+arbitrary_precision=[]
+default=["std"]
+float_roundtrip=[]
+preserve_order=["alloc"]
+raw_value=[]
+std=["memchr/std", "serde_core/std"]
+unbounded_depth=[]

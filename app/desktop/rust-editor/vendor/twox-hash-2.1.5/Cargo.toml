@@ -1,0 +1,20 @@
+[package]
+name="twox-hash"
+version="2.1.5"
+edition="2021"
+license="MIT"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+[features]
+alloc=[]
+default=["random", "xxhash32", "xxhash64", "xxhash3_64", "xxhash3_128", "std"]
+random=[]
+serialize=[]
+std=["alloc"]
+xxhash32=[]
+xxhash3_128=[]
+xxhash3_64=[]
+xxhash64=[]

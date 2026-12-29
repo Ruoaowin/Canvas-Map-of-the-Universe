@@ -246,7 +246,7 @@
                 ref="modelTrigger"
                 class="ch-model-toggle"
                 data-ch="model-toggle"
-                aria-haspopup="listbox"
+                aria-haspopup="dialog"
                 :aria-expanded="modelMenuOpen"
                 :aria-label="`选择模型 ${currentModelLabel}`"
                 :disabled="!currentModels.length"
@@ -256,15 +256,15 @@
                 <span class="ch-model-label">{{ currentModelLabel }}</span>
                 <svg class="ch-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6.5 4 4 4-4" /></svg>
               </button>
-              <ul v-if="modelMenuOpen" ref="modelList" class="ch-model-list" data-ch="model-menu" role="listbox" :aria-label="`${activeMode.label}模型`" :popover="!conversationTitle ? 'manual' : null">
+              <ul v-if="modelMenuOpen" ref="modelList" class="ch-model-list" data-ch="model-menu" role="dialog" :aria-label="`${activeMode.label}模型`" popover="manual">
                 <li v-for="model in menuModels" :key="model.id" role="none">
                   <button
                     type="button"
-                    role="option"
                     class="ch-model-option"
                     data-ch="model-option"
                     :data-ch-model="model.id"
-                    :aria-selected="model.id === activeParams.modelId"
+                    :aria-pressed="model.id === activeParams.modelId"
+                    :aria-expanded="currentMode==='agent' && reasoningLevels(model).length ? reasoningModelId===model.id : undefined"
                     :title="modelLabel(model)"
                     @click="chooseModel(model.id)"
                   >
@@ -272,20 +272,14 @@
                     <span>{{ modelLabel(model) }}</span>
                     <svg v-if="model.id === activeParams.modelId" class="ch-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.2 3.2L15 6.8" /></svg>
                   </button>
+                  <div v-if="reasoningModelId===model.id && model.id===activeParams.modelId" class="ch-reasoning-levels" role="group" :aria-label="`${modelLabel(model)} 思考等级`">
+                    <button v-for="level in ['auto', ...reasoningLevels(model)]" :key="level" type="button" :aria-pressed="(activeParams.reasoningLevel || 'auto')===level" @click.stop="confirmReasoningLevel(level)">{{level==='auto'?'自动':reasoningLevelLabel(level)}}</button>
+                  </div>
                 </li>
                 <li v-if="!menuModels.length" class="ch-model-empty" role="none">没有支持「{{ featureLabel }}」的模型</li>
                 <li v-else-if="menuModels.length < currentModels.length" class="ch-model-note" role="none" data-ch="model-filter-note">已按「{{ featureLabel }}」筛选</li>
               </ul>
             </div>
-            <Teleport to="body">
-              <div v-if="reasoningPopover" ref="reasoningPanel" class="ch-reasoning-pop" :style="reasoningPopoverStyle" role="dialog" aria-label="选择思考等级" @click.stop @keydown.esc.stop.prevent="closeReasoningPopover(true)">
-                <header><span>选择思考等级</span><strong :title="reasoningPopover.label">{{ reasoningPopover.label }}</strong></header>
-                <div role="group" aria-label="思考等级">
-                  <button type="button" :aria-pressed="(activeParams.reasoningLevel || 'auto') === 'auto'" @click="confirmReasoningLevel('auto')">自动</button>
-                  <button v-for="level in reasoningPopover.levels" :key="level" type="button" :aria-pressed="activeParams.reasoningLevel === level" @click="confirmReasoningLevel(level)">{{ reasoningLevelLabel(level) }}</button>
-                </div>
-              </div>
-            </Teleport>
 
             <div v-if="conversationTitle && attachmentsEnabled" class="ch-attach-compact-wrap">
               <button
@@ -627,6 +621,7 @@ import {
 } from '../utils/canvas-video-workflow.js'
 import { modelIconPath } from '../utils/model-icons.js'
 import { conversationSnapshot, sumUsage } from '../utils/creationUsage.js'
+import { usagePanelPlacement } from '../utils/usagePanelPlacement.js'
 import { desktopModelFeatureLabels } from '../../shared/desktop-model-config.js'
 import { normalizeReasoningLevels, reasoningLevelLabel } from '../../shared/reasoning-levels.js'
 import { applyOptionPrefs, isGroupHidden } from '../utils/creationParamPrefs.js'
@@ -753,9 +748,7 @@ const MODES = Object.freeze([
 ])
 const MODE_IDS = MODES.map((item) => item.id)
 const SUBMIT_LABELS = Object.freeze({ agent: '发送给 Agent', image: '生成图片', video: '生成视频', audio: '生成音频' })
-const VIDEO_DURATION_FLOOR = 4
-const VIDEO_DURATION_CEILING = 45
-const VIDEO_DURATION_MARKS = Object.freeze([10, 15, 30])
+const VIDEO_DURATION_MARKS = Object.freeze([10, 15, 30, 45])
 const VOICE_PRESETS = Object.freeze(['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'])
 const STORAGE_KEY = 'studio.creation.home.v1'
 const BACKGROUND_LABELS = Object.freeze({ auto: '自动', opaque: '不透明', transparent: '透明' })
@@ -776,16 +769,7 @@ const dragging = ref(false)
 const modelMenuOpen = ref(false)
 const modelTrigger = ref(null)
 const modelList = ref(null)
-const reasoningPopover = ref(null)
-const reasoningPanel = ref(null)
-const reasoningPopoverStyle = computed(() => {
-  const rect=modelTrigger.value?.getBoundingClientRect?.() || { right:innerWidth-16, bottom:80, top:50 }
-  const width=Math.min(236,innerWidth-16), mainWidth=Math.min(280,innerWidth*.76)
-  let left=rect.right-mainWidth-width-10
-  if(left<8)left=Math.max(8,Math.min(innerWidth-width-8,rect.right-width))
-  const estimated=128, top=Math.max(8,Math.min(innerHeight-estimated-8,rect.bottom+8))
-  return {left:`${left}px`,top:`${top}px`,width:`${width}px`}
-})
+const reasoningModelId = ref(null)
 const paramsOpen = ref(false)
 const audioUrl = ref('')
 const caseFill = ref(null)
@@ -868,15 +852,8 @@ const files = computed(() => activeDraft.value.files)
 const attachmentLimit = computed(() => creationAttachmentLimit(currentMode.value))
 const attachmentTotalLabel = computed(() => `${(creationAttachmentTotalBytes(files.value) / 1024 / 1024).toFixed(1)} MB / 60 MB`)
 const visibleFiles = computed(() => currentMode.value === 'agent' ? files.value.slice(0, 4) : files.value)
-const usageMode = ref('round'), usageOpen = ref(false), usageRoot = ref(null), usagePanel = ref(null), usagePanelStyle = reactive({})
+const usageMode = ref('round'), usageOpen = ref(false), usageRoot = ref(null), usagePanel = ref(null), usagePanelStyle = ref({})
 function toggleUsage() {
-  if (!usageOpen.value) {
-    const rect = usageRoot.value?.getBoundingClientRect()
-    if (rect) {
-      usagePanelStyle.top = `${Math.min(window.innerHeight - 80, rect.bottom + 8)}px`
-      usagePanelStyle.right = `${Math.max(8, window.innerWidth - rect.right)}px`
-    }
-  }
   usageOpen.value = !usageOpen.value
 }
 const usageRows = computed(() => (props.usageRecords || []).filter(row => usageMode.value === 'session' || row.round))
@@ -904,9 +881,52 @@ const usageSnapshot = computed(() => {
 const usageTitle = computed(() => usageSnapshot.value.used === null ? '上下文用量：暂无数据' : `已用 ${usageSnapshot.value.used} / 有效容量 ${usageSnapshot.value.effective} · ${usageSnapshot.value.percent.toFixed(1)}% · 剩余 ${usageSnapshot.value.remaining}`)
 const usageNumber = value => value === null || value === undefined ? '暂无数据' : Number(value).toLocaleString('zh-CN')
 function closeUsageOnOutside(event) { if (usageOpen.value && !usageRoot.value?.contains(event.target) && !usagePanel.value?.contains(event.target)) usageOpen.value = false }
-function closeUsageOnEscape(event) { if (event.key === 'Escape' && usageOpen.value) usageOpen.value = false }
-watch(usageOpen, open => { if (open) { document.addEventListener('pointerdown', closeUsageOnOutside, true); document.addEventListener('keydown', closeUsageOnEscape, true) } else { document.removeEventListener('pointerdown', closeUsageOnOutside, true); document.removeEventListener('keydown', closeUsageOnEscape, true) } })
-onBeforeUnmount(() => { document.removeEventListener('pointerdown', closeUsageOnOutside, true); document.removeEventListener('keydown', closeUsageOnEscape, true) })
+function closeUsageOnEscape(event) {
+  if (event.key !== 'Escape' || event.isComposing || !usageOpen.value) return
+  event.preventDefault()
+  usageOpen.value = false
+  usageRoot.value?.querySelector('button')?.focus({preventScroll:true})
+}
+watch([currentMode, () => props.active, () => props.conversationId], () => { usageOpen.value = false })
+watch([usageOpen, usageRoot, usagePanel], ([open, root, panel], _, cleanup) => {
+  if (!open || !root || !panel) return
+  const visual = window.visualViewport
+  let frame = 0
+  function position() {
+    frame = 0
+    const anchor = root.getBoundingClientRect()
+    const viewport = visual || {width:window.innerWidth, height:window.innerHeight}
+    const top = viewport.offsetTop || 0, left = viewport.offsetLeft || 0
+    if (!anchor.width || !anchor.height || anchor.bottom <= top || anchor.top >= top + viewport.height || anchor.right <= left || anchor.left >= left + viewport.width) {
+      usageOpen.value = false
+      return
+    }
+    usagePanelStyle.value = usagePanelPlacement(anchor, viewport, window.innerHeight)
+  }
+  function schedule(event) {
+    if (event?.target instanceof Node && panel.contains(event.target)) return
+    if (!frame) frame = requestAnimationFrame(position)
+  }
+  position()
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+  for (const el of [root,root.parentElement,root.closest('.ch-composer'),root.closest('.ch-stage')]) if (el) observer?.observe(el)
+  window.addEventListener('resize', schedule)
+  window.addEventListener('scroll', schedule, true)
+  visual?.addEventListener('resize', schedule)
+  visual?.addEventListener('scroll', schedule)
+  document.addEventListener('pointerdown', closeUsageOnOutside, true)
+  document.addEventListener('keydown', closeUsageOnEscape, true)
+  cleanup(() => {
+    observer?.disconnect()
+    cancelAnimationFrame(frame)
+    window.removeEventListener('resize', schedule)
+    window.removeEventListener('scroll', schedule, true)
+    visual?.removeEventListener('resize', schedule)
+    visual?.removeEventListener('scroll', schedule)
+    document.removeEventListener('pointerdown', closeUsageOnOutside, true)
+    document.removeEventListener('keydown', closeUsageOnEscape, true)
+  })
+}, { flush:'post' })
 const hiddenAttachmentCount = computed(() => Math.max(0, files.value.length - visibleFiles.value.length))
 const managerFiltered = computed(() => {
   const entries = files.value.map((file, index) => ({ file, index, key: `${attachmentKey(file)}-${index}`, kindLabel: attachmentKind(file) === 'image' ? '图片' : attachmentKind(file) === 'video' ? '视频' : '文档' }))
@@ -1062,6 +1082,7 @@ function videoAudioCapability(model) {
 
 function normalizeParams(mode, params, model) {
   if (!model) return
+  const changed=params.modelId!==model.id
   params.modelId = model.id
   if (mode === 'agent') {
     const levels = ['auto', ...reasoningLevels(model)]
@@ -1091,9 +1112,8 @@ function normalizeParams(mode, params, model) {
   if (mode === 'video') {
     params.ratio = normalizeVideoRatio(params.ratio, model)
     params.resolution = normalizeVideoResolution(params.resolution, model)
-    // 时长统一走 4–45 秒滑杆，不再按模型短上限压回；上游不支持时由错误提示反馈。
-    const wanted = Number(params.duration)
-    params.duration = Number.isFinite(wanted) ? Math.min(VIDEO_DURATION_CEILING, Math.max(VIDEO_DURATION_FLOOR, Math.round(wanted))) : 5
+    const declared=(model.capabilitySpec||model.capabilities)?.outputs?.duration
+    params.duration=normalizeVideoDuration(changed ? declared?.default ?? params.duration : params.duration,model)
     if (!videoAudioCapability(model)) params.generateAudio = false
   }
 }
@@ -1205,22 +1225,17 @@ const paramGroups = computed(() => {
   if (mode === 'video') {
     const groups = [{ ...modelGroup }, {
       key: 'ratio', label: '比例', kind: 'choice', value: params.ratio,
-      options: applyOptionPrefs('video', 'ratio', videoRatioChoices(model)),
+      options: applyOptionPrefs('video', 'ratio', videoRatioChoices(model)).map(option=>option.value==='adaptive'?{...option,label:'智能'}:option),
     }]
-    const durationRange = videoDurationRangeForModel(model)
-    // 模型没声明时长上限时按全局上限处理，只有明确声明才收紧滑轨。
-    const declaredMax = Math.round(Number(durationRange.max) || 0)
-    const durationCap = declaredMax > VIDEO_DURATION_FLOOR
-      ? Math.min(VIDEO_DURATION_CEILING, declaredMax)
-      : VIDEO_DURATION_CEILING
+    const {min,max,step}=videoDurationRangeForModel(model)
+    const allowed=videoDurationOptionsForModel(model)
     groups.push({
       key: 'duration', label: '时长', kind: 'duration',
       // 滑轨上限跟随模型能力，避免手柄能拖到声明的上限之外。
-      min: VIDEO_DURATION_FLOOR, max: durationCap, step: 1,
-      cap: durationCap,
-      capNotice: durationCap < VIDEO_DURATION_CEILING ? `（上限 ${durationCap}s）` : '',
-      marks: VIDEO_DURATION_MARKS.filter(mark => mark <= durationCap),
-      value: Math.min(durationCap, Math.max(VIDEO_DURATION_FLOOR, Math.round(Number(params.duration) || VIDEO_DURATION_FLOOR))),
+      min,max,step:allowed.length>1&&allowed.every((v,i)=>!i||v-allowed[i-1]===allowed[1]-allowed[0]) ? allowed[1]-allowed[0] : step,
+      capNotice: `（上限 ${max}s）`,
+      marks: (allowed.length<=5?allowed:VIDEO_DURATION_MARKS).filter(mark=>allowed.includes(mark)&&mark>min&&mark<max),
+      value:normalizeVideoDuration(params.duration,model),
       unit: 's',
     })
     const resolutions = videoResolutionChoices(model)
@@ -1245,8 +1260,7 @@ const paramGroups = computed(() => {
 })
 
 function setDurationParam(key, value, group) {
-  const cap = Number(group?.cap) || VIDEO_DURATION_CEILING
-  setParam(key, Math.min(cap, Math.max(VIDEO_DURATION_FLOOR, Math.round(Number(value) || VIDEO_DURATION_FLOOR))))
+  setParam(key,key==='duration'?normalizeVideoDuration(value,currentModel.value):Math.min(group.max,Math.max(group.min,Math.round(value))))
 }
 function markOffset(group, mark) {
   const min = Number(group.min)
@@ -1814,34 +1828,31 @@ function onDrop(event) {
 
 function toggleModelMenu() {
   if (busy.value || !currentModels.value.length) return
-  const opening = !modelMenuOpen.value
-  modelMenuOpen.value = opening
-  if (opening && !props.conversationTitle) {
-    nextTick(() => {
-      if (modelMenuOpen.value && !props.conversationTitle) modelList.value?.showPopover({ source: modelTrigger.value })
-    })
-  }
+  if (modelMenuOpen.value) return closeModelMenu()
+  modelMenuOpen.value = true
+  nextTick(() => {
+    if (modelMenuOpen.value) modelList.value?.showPopover({ source: modelTrigger.value })
+  })
 }
 function closeModelMenu(returnFocus = false) {
   if (!modelMenuOpen.value) return
-  reasoningPopover.value = null
+  reasoningModelId.value = null
   modelMenuOpen.value = false
-  if (returnFocus && !props.conversationTitle) modelTrigger.value?.focus({ preventScroll: true })
+  if (returnFocus) modelTrigger.value?.focus({ preventScroll: true })
 }
 function onModelMenuEscape(event) {
-  if (props.conversationTitle || !modelMenuOpen.value) return
+  if (!modelMenuOpen.value) return
   event.preventDefault()
   event.stopPropagation()
+  if(reasoningModelId.value){
+    reasoningModelId.value=null
+    modelList.value?.querySelector('.ch-model-option[aria-pressed="true"]')?.focus({preventScroll:true})
+    return
+  }
   closeModelMenu(true)
-}
-function closeReasoningPopover(returnFocus = false) {
-  if(!reasoningPopover.value)return
-  reasoningPopover.value=null
-  if(returnFocus)nextTick(()=>modelTrigger.value?.focus?.({preventScroll:true}))
 }
 function confirmReasoningLevel(level) {
   setParam('reasoningLevel',level)
-  reasoningPopover.value=null
   closeModelMenu(true)
 }
 function chooseModel(id, fromParams = false) {
@@ -1851,12 +1862,18 @@ function chooseModel(id, fromParams = false) {
     normalizeParams(currentMode.value, activeParams.value, model)
     const levels=currentMode.value==='agent'?reasoningLevels(model):[]
     if(!fromParams&&levels.length){
-      reasoningPopover.value={label:modelLabel(model),levels}
-      nextTick(()=>reasoningPanel.value?.querySelector('button[aria-pressed="true"]')?.focus?.({preventScroll:true}))
+      reasoningModelId.value=reasoningModelId.value===id?null:id
+      nextTick(()=>{
+        const menu=modelList.value, group=menu?.querySelector('.ch-reasoning-levels')
+        if(!group)return
+        const row=group.parentElement, viewport=menu.getBoundingClientRect(), rect=row.getBoundingClientRect()
+        if(rect.bottom>viewport.bottom-5)menu.scrollTop+=rect.bottom-viewport.bottom+5
+        else if(rect.top<viewport.top+5)menu.scrollTop+=rect.top-viewport.top-5
+        group.querySelector('button[aria-pressed="true"]')?.focus({preventScroll:true})
+      })
       return
     }
   }
-  reasoningPopover.value=null
   closeModelMenu(true)
 }
 
@@ -1878,7 +1895,7 @@ function requestParams(mode) {
   if (mode === 'video') {
     return {
       ratio: params.ratio,
-      duration: Math.min(VIDEO_DURATION_CEILING, Math.max(VIDEO_DURATION_FLOOR, Math.round(Number(params.duration) || 5))),
+      duration:normalizeVideoDuration(params.duration,currentModel.value),
       resolution: params.resolution,
       generateAudio: params.generateAudio === true,
     }
@@ -2012,7 +2029,7 @@ function restoreDrafts() {
 let themeObserver = null
 let greetingTimer = null
 function onDocumentPointerDown(event) {
-  if (modelMenuOpen.value && !event.target?.closest?.('.ch-model, .ch-reasoning-pop')) closeModelMenu()
+  if (modelMenuOpen.value && !event.target?.closest?.('.ch-model')) closeModelMenu()
   if (attachMenuOpen.value && !event.target?.closest?.('.ch-attach-wrap, .ch-attach-compact-wrap, .ch-file-add')) attachMenuOpen.value = false
   if ((promptHistoryOpen.value || pendingDeleteEntry.value) && !event.target?.closest?.('.ch-editor')) closePromptHistory()
 }
@@ -2541,9 +2558,9 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-usage-ring circle { fill: none; stroke-width: 2.4; }
 .ch-usage-track { stroke: var(--ch-card-border); }
 .ch-usage-fill { stroke: var(--ch-accent); stroke-linecap: round; }
-.ch-usage-panel { position: fixed; z-index: 10000; right: 12px; top: 80px; width: min(360px, calc(100vw - 24px)); max-height: min(520px, calc(100dvh - 80px)); overflow: auto; padding: 14px; border: 1px solid rgba(128,138,155,.36); border-radius: 14px; color: #e8ecf5; background: #181d27; box-shadow: 0 16px 42px rgba(0,0,0,.48); font-size: 12px; isolation: isolate; scrollbar-gutter: stable; }
-.ch-usage-panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.ch-usage-panel header button { border: 0; color: inherit; background: transparent; cursor: pointer; }
+.ch-usage-panel { position: fixed; z-index: 10000; box-sizing:border-box; max-width:calc(100vw - 24px); overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere; padding:0 14px 14px; border: 1px solid rgba(128,138,155,.36); border-radius: 14px; color: #e8ecf5; background: #181d27; box-shadow: 0 16px 42px rgba(0,0,0,.48); font-size: 12px; isolation: isolate; scrollbar-gutter: stable; }
+.ch-usage-panel header { display: flex; position:sticky; top:0; z-index:1; background:inherit; align-items: center; justify-content: space-between; padding:8px 0; }
+.ch-usage-panel header button { width:30px; height:30px; border: 0; color: inherit; background: transparent; cursor: pointer; }
 .ch-usage-panel h4 { margin: 12px 0 4px; font-size: 12px; }
 .ch-usage-panel h4 small { color: var(--ch-muted); font-weight: 400; }
 .ch-usage-panel dl { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 5px 12px; margin: 0; }
@@ -2672,16 +2689,14 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .ch-model-option img { width: 16px; height: 16px; flex: none; border-radius: 4px; object-fit: contain; }
 .ch-model-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-model-option:hover { background: var(--ch-chip-hover); }
-.ch-model-option[aria-selected="true"] { background: var(--ch-selected); }
-.ch-reasoning-pop { position:fixed; z-index:10050; box-sizing:border-box; display:grid; gap:10px; padding:12px; border:1px solid var(--ch-card-border,#3a4352); border-radius:15px; background:#202632; color:#f2f5fa; box-shadow:0 16px 42px rgba(0,0,0,.46),inset 0 1px 0 rgba(255,255,255,.05); font:12px/1.4 "Microsoft YaHei UI",system-ui,sans-serif; }
-.ch-reasoning-pop header { display:grid; gap:3px; min-width:0; text-align:left; }
-.ch-reasoning-pop header span { color:#93a0b4; font-size:10.5px; letter-spacing:.08em; }
-.ch-reasoning-pop header strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#f5f7fb; font-size:13px; font-weight:600; }
-.ch-reasoning-pop > div { display:flex; flex-wrap:wrap; gap:6px; }
-.ch-reasoning-pop button { min-width:34px; min-height:28px; padding:3px 10px; border:1px solid rgba(255,255,255,.13); border-radius:999px; background:rgba(255,255,255,.035); color:#b8c3d4; font:inherit; font-size:11.5px; line-height:1.3; cursor:pointer; transition:background .13s,border-color .13s,color .13s; }
-.ch-reasoning-pop button:hover { color:#fff; background:rgba(255,255,255,.09); }
-.ch-reasoning-pop button[aria-pressed="true"] { color:#fff; border-color:#70a2ff; background:rgba(78,129,230,.28); font-weight:600; }
-.ch-reasoning-pop button:focus-visible { outline:2px solid #8ab4ff; outline-offset:2px; }
+.ch-model-option[aria-pressed="true"] { background: var(--ch-selected); }
+.ch-model-list li:has(.ch-reasoning-levels) { background:var(--ch-selected); border-radius:8px; }
+.ch-model-option[aria-expanded="true"] { background:transparent; }
+.ch-reasoning-levels { display:flex; gap:4px; padding:0 7px 7px; flex-wrap:wrap; }
+.ch-reasoning-levels button { min-width:29px; min-height:28px; flex:1 0 auto; padding:3px 6px; font:inherit; font-size:12px; cursor:pointer; border-radius:6px; border:1px solid transparent; background:var(--ch-chip); color:var(--ch-text); }
+.ch-reasoning-levels button:hover { background:var(--ch-chip-hover); }
+.ch-reasoning-levels button[aria-pressed="true"] { background:var(--ch-card); border-color:var(--ch-accent); font-weight:650; }
+.ch-reasoning-levels button:focus-visible { outline:2px solid var(--ch-accent); outline-offset:1px; }
 .ch-check { width: 15px; height: 15px; margin-inline-start: auto; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ch-model-empty { padding: 8px; color: var(--ch-muted); font-size: 12px; }
 
@@ -3118,7 +3133,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
 .is-conversation .ch-composer-bar { position: relative; flex-wrap: wrap; }
 .is-conversation .ch-model { margin-inline-start: 0; min-width: 0; }
 .is-conversation .ch-model-toggle { max-width: min(220px, 100%); border-radius: 8px; }
-.is-conversation .ch-model-list { inset-inline: 0 auto; top: auto; bottom: calc(100% + 8px); width: min(280px, 100% + 80px); }
+.is-conversation .ch-model-list:popover-open { right:auto;left:clamp(8px,anchor(left),calc(100dvw - var(--ch-model-menu-width) - 8px)); top:auto;bottom:calc(anchor(top) + 8px); }
 .is-conversation .ch-configure { display: inline-flex; }
 .is-conversation .ch-send { margin-inline-start: auto; width: 36px; height: 36px; }
 .is-conversation .ch-send:disabled { opacity: 1; background: var(--ch-muted); }
@@ -3176,7 +3191,7 @@ defineExpose({ draftModes, busy, addMessageImage, focusPrompt: () => promptEl.va
   .is-conversation .ch-modes { justify-content: space-between; width: 100%; }
   .is-conversation .ch-mode { padding-inline: 4px; font-size: 12px; white-space: nowrap; }
   .is-conversation .ch-model { flex: 1 1 100px; max-width: min(170px, 100%); }
-  .is-conversation .ch-model-list { width: min(244px, calc(100vw - var(--ch-dock) - 36px)); }
+  .is-conversation .ch-model-list:popover-open { --ch-model-menu-width:min(244px,calc(100dvw - 16px)); }
 }
 @media (max-height: 560px) {
   .is-conversation .ch-scroll { padding-block: 12px; }

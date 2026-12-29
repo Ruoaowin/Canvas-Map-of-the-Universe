@@ -9,6 +9,7 @@ import { desktopError } from './store.js';
 import { agentAccountChanged, resolveAgentAccount } from './agent-image-context.js';
 import { referenceSizeMessage } from './reference-images.js';
 import { desktopVideoProfile } from './video-profiles.js';
+import { videoDeclaration } from '../../shared/video-model-declarations.js';
 import { defaultResultPreferences, resultFormat } from '../../shared/canvas-result-preferences.js';
 import { geminiSvgLayering } from '../../shared/image-output-fields.js';
 import { desktopGptImageProfile, STANDARD_IMAGE_QUALITIES } from '../../shared/image-size-presets.js';
@@ -97,7 +98,8 @@ function parametersFor(task, values = {}) {
   const resolutionPattern = video ? /^(?:2K|4K|360p|480p|512p|540p|720p|768p|1080p)$/ : /^(?:1K|2K|4K|480p|720p|1080p)$/;
   if (!/^(?:\d{1,2}:\d{1,2}|auto|adaptive)$/.test(ratio) || !resolutionPattern.test(resolution)) throw desktopError('比例或分辨率无效');
   if (!Number.isInteger(count) || count < 1 || count > 4 || (video && count !== 1)) throw desktopError('生成数量无效');
-  if (video && (!Number.isInteger(duration) || duration < 1 || duration > 45)) throw desktopError('视频时长无效');
+  const declaredVideo=isCustomVideo && videoDeclaration(task.selection.model.model);
+  if (video && (!Number.isInteger(duration) || duration < (declaredVideo?.spec?.duration.min??1) || duration > (declaredVideo?.spec?.duration.max??45))) throw desktopError(declaredVideo?`视频时长应为 ${declaredVideo.spec.duration.min}–${declaredVideo.spec.duration.max} 秒的整数`:'视频时长无效');
   const generateAudio = values.generateAudio ?? task.parameters?.generateAudio;
   return { ratio, resolution, count, duration, ...(video && typeof generateAudio === 'boolean' ? { generateAudio } : {}), ...(qualities.includes(quality) ? { quality } : {}), ...(['auto', 'opaque', 'transparent'].includes(background) ? { background } : {}), ...(acceptSvg ? { acceptSvg: true } : {}) };
 }

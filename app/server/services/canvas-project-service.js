@@ -542,8 +542,44 @@ export function createCanvasProjectService({ dataDir, ownsAsset } = {}) {
     });
   }
 
+  // Keep the original host ledger; renderer input cannot supply either the snapshot or revision.
+  function editNode(userId,target,commit){
+    return withLock(userId,async()=>{
+      const index=await readIndex(userId);
+      const meta=index.projects.find(p=>p.id===target.projectId);
+      if(!meta||meta.status==='archived'||meta.revision!==target.revision)throw Error('项目版本冲突，请重新载入');
+      const file=`projects/${meta.id}.json`,prev=readLocalJson(userId,file,null);
+      const matches=prev?.document?.nodes?.filter(n=>String(n.id)===String(target.nodeId));
+      if(prev?.revision!==meta.revision||matches?.length!==1||matches[0].assetId!==target.assetId)throw Error('节点已变更，请重新载入');
+      return commit(matches[0],()=>{
+        const record=buildRecord({...meta,revision:meta.revision+1,document:prev.document});
+        const {document,...summary}=record;
+        return {summary,project:projectSummary(record),cas(){
+          checkDesktopAssets(userId,document);
+          writeLocalJson(userId,file,{...prev,revision:record.revision,updatedAt:record.updatedAt,document});
+        }};
+      });
+    });
+  }
+  function editRecovery(userId,j,repair=false){
+    const {target,asset,version}=j;
+    const current=readLocalJson(userId,`projects/${target.projectId}.json`,null);
+    const nodes=current?.document?.nodes?.filter(n=>String(n.id)===String(target.nodeId));
+    if(nodes?.length!==1)throw Error('恢复失败：项目节点缺失');
+    const [node]=nodes;
+    if(current.revision===target.revision&&node.assetId===target.assetId&&(node.editVersion||null)===target.parent)return false;
+    if(current.revision!==target.revision+1||node.assetId!==asset.id||node.editVersion!==version.id)throw Error('恢复失败：项目版本不明确');
+    if(repair){
+      const index=readLocalJson(userId,'index.json',null);
+      const pos=index?.projects?.findIndex(p=>p.id===target.projectId);
+      if(!(pos>=0)||![target.revision,current.revision].includes(index.projects[pos].revision))throw Error('恢复失败：项目索引冲突');
+      index.projects[pos]=j.summary;
+      writeLocalJson(userId,'index.json',index);
+    }
+    return true;
+  }
   return {
-    list, create, get, save, rename, duplicate, archive, remove, removeMany, pluginProject,
+    editNode,editRecovery,list, create, get, save, rename, duplicate, archive, remove, removeMany, pluginProject,
     getStorageStatus: storageStatus,
   };
 }

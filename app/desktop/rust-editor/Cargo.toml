@@ -1,0 +1,17 @@
+[package]
+name="vel_editor"
+version="0.1.0"
+edition="2021"
+publish=false
+build=false
+[lib]
+crate-type=["cdylib","rlib"]
+[dependencies]
+png={path="vendor/png-0.18.1"}
+crc32fast={path="vendor/crc32fast-1.5.5"}
+serde_json={path="vendor/serde_json-1.0.154",features=["float_roundtrip"]}
+blake3={path="vendor/blake3-1.8.7",features=["pure"]}
+ruzstd={path="vendor/ruzstd-0.9.1",features=[]}
+flate2={path="vendor/flate2-1.1.11",features=[]}
+[profile.release]
+strip="debuginfo"

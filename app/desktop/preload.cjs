@@ -35,6 +35,13 @@ contextBridge.exposeInMainWorld('walangxDesktop', Object.freeze({
   openUpdatePage: url => invoke('open-update-page', url),
   imageAction: (action, bytes, name) => invoke('image-action', action, bytes, name),
   exportAssets: ids => invoke('export-assets', ids),
+  localEdit: request=>invoke('local-edit',request),
+  onEditorClose:callback=>{
+    if(typeof callback!=='function')return ()=>{}
+    const listener=()=>callback()
+    ipcRenderer.on('studio:editor-close',listener)
+    return ()=>ipcRenderer.removeListener('studio:editor-close',listener)
+  },
   exportProject: (id,options,name) => invoke('project-export',id,options,name),
   importProject: () => invoke('project-import'),
   pluginManage: (method,params) => invoke('plugin-manage',method,params),

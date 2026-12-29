@@ -39,6 +39,13 @@ function loadReleaseConfiguration() {
 
 const config = loadReleaseConfiguration()
 await mkdir(runtimeDir, { recursive: true })
+if(process.platform==='win32') {
+  const editor=join(root,'rust-editor')
+  const target=join(root,'node_modules','.cache','rust-editor')
+  const env={...process.env,CARGO_TARGET_DIR:target,RUSTFLAGS:'--cfg blake3_sse2_rust --cfg blake3_sse41_rust --cfg blake3_avx2_rust --cfg fast_arithmetic="64" -A unexpected_cfgs'}
+  execFileSync('cargo',['build','--release','--locked','--offline','--manifest-path',join(editor,'Cargo.toml')],{cwd:editor,env,windowsHide:true,stdio:'inherit'})
+  await copyFile(join(target,'release','vel_editor.dll'),join(runtimeDir,'vel_editor.node'))
+}
 const runtimePath = await realpath(runtimeDir)
 const publicDir = await mkdtemp(join(runtimePath, 'public-'))
 try {

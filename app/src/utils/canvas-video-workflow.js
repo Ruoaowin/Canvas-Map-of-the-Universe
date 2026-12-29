@@ -132,6 +132,7 @@ export function videoCapabilitiesForModel(model = {}) {
         ? resolution.values.map((value) => VIDEO_RESOLUTION_ALIASES[value] || String(value).toLowerCase()).filter((value, index, values) => values.indexOf(value) === index)
         : [],
       durationMin: Number(duration.min || VIDEO_DURATION_MIN),
+      durationDefault: Number(duration.default)||5,
       durationMax: Number(duration.max || VIDEO_DURATION_MAX),
       durationStep: Number(duration.step || 1),
       durationOptions: Array.isArray(duration.options) ? duration.options : [],
@@ -195,7 +196,7 @@ export function videoDurationOptionsForModel(model = {}) {
 export function normalizeVideoDuration(value, model = {}) {
   const capabilities = videoCapabilitiesForModel(model)
   const range = videoDurationRangeForModel(model)
-  const fallback = Math.min(range.max, Math.max(range.min, 5))
+  const fallback = Math.min(range.max, Math.max(range.min, capabilities.durationDefault || 5))
   const n = integerDuration(value, fallback)
   const options = videoDurationOptionsForModel(model)
   if (Array.isArray(capabilities.durationOptions) && capabilities.durationOptions.length && options.length) {

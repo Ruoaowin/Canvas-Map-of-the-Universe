@@ -1,0 +1,18 @@
+[package]
+name="memchr"
+version="2.8.3"
+edition="2021"
+license="Unlicense OR MIT"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+[features]
+alloc=[]
+default=["std"]
+libc=[]
+logging=[]
+rustc-dep-of-std=[]
+std=["alloc"]
+use_std=["std"]

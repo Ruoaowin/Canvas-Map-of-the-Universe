@@ -1,0 +1,12 @@
+[package]
+name="cfg-if"
+version="1.0.5"
+edition="2018"
+license="MIT OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+[features]
+rustc-dep-of-std=[]

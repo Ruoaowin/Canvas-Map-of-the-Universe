@@ -19,6 +19,7 @@
 
 import { CATALOG_SPEC_RULES } from './model-catalog.generated.js'
 import { PLATFORM_SCHEMA_RULES } from './model-schema.generated.js'
+import { videoModelDeclarations,videoDeclaration } from '../../shared/video-model-declarations.js'
 
 const text = (id, match, contextTokens, maxOutputTokens, source, note, releasedAt) => ({
   id,
@@ -36,6 +37,7 @@ const text = (id, match, contextTokens, maxOutputTokens, source, note, releasedA
 })
 
 export const MODEL_SPEC_RULES = Object.freeze([
+  ...videoModelDeclarations.map(({id,slug,match,spec})=>({id,match,spec,category:'video',confidence:'catalog',verifiedAt:'2026-12-29',source:`https://www.waytoagi.com/p/model-archive/${slug}`})),
   // ───────────── 视频（2026-04 之后）─────────────
   {
     id: 'seedance-2.5',
@@ -109,6 +111,8 @@ const RULES_BY_CATEGORY = MODEL_SPEC_RULES.reduce((map, rule) => {
 export function modelSpecFor(name) {
   const text = String(name || '')
   if (!text) return null
+  const exact=videoDeclaration(text)
+  if(exact)return MODEL_SPEC_RULES.find(rule=>rule.id===exact.id)
   const hits = MODEL_SPEC_RULES.filter(rule => rule.match.test(text))
   if (!hits.length) return null
   const concrete = hits.filter(rule => rule.confidence !== 'pending')

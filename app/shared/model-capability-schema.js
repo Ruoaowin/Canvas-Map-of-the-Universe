@@ -282,7 +282,7 @@ function normalizeField(field = {}) {
   }
   if (output.min !== undefined && output.max !== undefined && output.max < output.min) output.max = output.min
   if (output.default !== undefined && Array.isArray(output.values) && !output.values.includes(String(output.default))) output.default = output.values[0] || ''
-  if (output.default !== undefined && Array.isArray(output.options) && !output.options.includes(Number(output.default))) output.default = output.options[0]
+  if (output.default !== undefined && Array.isArray(output.options) && output.options.length && !output.options.includes(Number(output.default))) output.default = output.options[0]
   if (output.type === 'media-list' || output.type === 'document-list') {
     output.min = Math.max(0, Math.round(number(output.min, 0)))
     output.max = Math.max(output.min, Math.round(number(output.max, 0)))

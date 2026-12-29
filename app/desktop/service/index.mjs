@@ -6,6 +6,7 @@ import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { createCanvasProjectRoutes } from '../../server/routes/canvas-projects.js';
 import { createProjectArchive } from './project-archive.mjs';
+import {createEditStore} from './editor.js';
 import { createCanvasProjectService } from '../../server/services/canvas-project-service.js';
 import { desktopAudioFeature } from '../../shared/desktop-model-config.js';
 import { defaultResultPreferences, resultPreferenceError, RESULT_FORMATS } from '../../shared/canvas-result-preferences.js';
@@ -63,6 +64,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const assets = openAssets(dataDir, store);
   const platform = providedPlatform || createDesktopPlatform({ vault: credentials, openExternal, cloudOrigin });
   const projects = createCanvasProjectService({ dataDir, ownsAsset: (_userId, id) => Boolean(assets.get(id)) });
+  const editor=createEditStore({projects,assets,store,dataDir});
   const plugins = await createPluginHost({dir:join(dataDir,'plugins-v1'),projects,assets,userId:localUser.id,trust:pluginTrust,policies:pluginPolicies,workerPath:pluginWorkerPath,appVersion});
   const prompts = createPromptLibrary({ file: promptLibraryFile });
   const covers = createPromptCovers({ dir: join(dataDir, 'prompt-covers'), allowedHosts: prompts.coverHosts });
@@ -582,7 +584,7 @@ export async function startDesktopService({ dataDir, sessionToken, sealSecret, o
   const channelSettings = { export: models.exportChannels, import: models.importChannels };
   const { callScripts } = models;
   const projectArchive=createProjectArchive({projects,assets,userId:localUser.id});
-  return { origin: `http://127.0.0.1:${port}`, port, storage, plugins, channelSettings, projectArchive, callScripts, liveUpdateBlockReason, holdForLiveRestart() {
+  return { origin: `http://127.0.0.1:${port}`, port, storage, plugins, channelSettings, projectArchive, editor, callScripts, liveUpdateBlockReason, holdForLiveRestart() {
     if (restartHeld) return 'busy';
     const reason = liveUpdateBlockReason();
     if (!reason) restartHeld = true;

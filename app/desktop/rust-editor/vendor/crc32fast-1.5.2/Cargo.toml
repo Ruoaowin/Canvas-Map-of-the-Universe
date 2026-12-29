@@ -1,0 +1,15 @@
+[package]
+name="crc32fast"
+version="1.5.2"
+edition="2021"
+license="MIT OR Apache-2.0"
+build=false
+autobins=false
+[lib]
+path="src/lib.rs"
+[dependencies]
+cfg-if = {path="../cfg-if-1.0.5", default-features=true, features=[] }
+[features]
+default=["std"]
+nightly=[]
+std=[]
