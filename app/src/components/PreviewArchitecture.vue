@@ -3255,6 +3255,7 @@ import {
   canvasNodeContentScale,
   imageNodeSize,
   imageNodeSizeFromPixels,
+  importedImageSize, importedBatchLayout,
   imageResolutionLabel,
   layoutCanvasNodesByFlow,
   normalizeCanvasNodeSize,
@@ -5500,6 +5501,7 @@ function canvasCardDefaultSize(card) {
     return { w: 340, h: 300 + Math.max(0, Math.min(fieldCount, 6) - 2) * 32 }
   }
   if (isVideoCard(card)) return card?._blankUpload ? videoNodeSizeFromPixels(3, 4) : videoNodeSizeFromPixels(16, 9)
+  if (card?._uniformImport) return importedImageSize(card._pixelW,card._pixelH)
   if (Number(card?._pixelW) > 0 && Number(card?._pixelH) > 0) {
     return imageNodeSizeFromPixels(card._pixelW, card._pixelH)
   }
@@ -16463,6 +16465,26 @@ async function deleteSharedAssets(items) {
   return deleted
 }
 
+async function prepareImportedImage(card, source) {
+  if (isVideoCard(card) || card._manualSize) return
+  card._uniformImport = true
+  let w, h
+  if (!source && isDesktopStudio && card._imageId) {
+    try {
+      const info = await api('GET', `/api/canvas/images/${encodeURIComponent(card._imageId)}/info`)
+      w=info.image?.width; h=info.image?.height
+    } catch { /* fall through to the browser decoder */ }
+  }
+  if (!(w>0 && h>0)) {
+    try { ({w,h}=await loadImageDims(source || card.url)) } catch { /* retry on load */ }
+  }
+  const size=importedImageSize(w,h)
+  card.cw=size.w; card.ch=size.h
+  if(w>0 && h>0){
+    card._pixelW=w;card._pixelH=h;card.r=ratioLabelFromPixels(w,h)
+    if(card._imageId)card._originalPixels={id:card._imageId,width:w,height:h}
+  }
+}
 function useLocalAssets(target, items) {
   const project = activeProjectId.value
   if (!project || projectBusy.value || projectHydrating) return '请等待当前项目加载完成。'
@@ -16482,19 +16504,19 @@ function useLocalAssets(target, items) {
   const occupied = new Set(canvasImportExistingIds())
   for (const card of additions) if (occupied.has(card.id)) card.id = crypto.randomUUID()
   switchPage('workspace')
-  nextTick(() => {
+  nextTick(async () => {
+    for (const card of additions) await prepareImportedImage(card)
     if (activeProjectId.value !== project || projectHydrating || projectBusy.value) return
     if (additions.length) {
       const before = captureCanvasHistoryState()
       const cols = Math.ceil(Math.sqrt(additions.length))
-      const w = Math.max(...additions.map(c => c.cw)) + 28, h = Math.max(...additions.map(c => c.ch)) + 28
-      const width = w * cols, height = h * Math.ceil(additions.length/cols)
+      const {width,height,positions}=importedBatchLayout(additions,cols,28)
       const view = canvasImportViewportRect()
       const middle = clientToWorld(view.left + view.width/2, view.top + view.height/2)
       const center = findOpenCanvasNodeCenter(middle.x, middle.y, width, height)
       additions.forEach((card,i) => {
-        card.cx = Math.round(center.x - width/2 + i%cols*w + 14)
-        card.cy = Math.round(center.y - height/2 + Math.floor(i/cols)*h + 14)
+        card.cx = Math.round(center.x - width/2 + positions[i].x)
+        card.cy = Math.round(center.y - height/2 + positions[i].y)
         available.set(card.assetId,card)
       })
       cards.value = [...cards.value, ...additions]
@@ -16523,6 +16545,7 @@ function importSharedAssetToCanvas(item, index = 0, position = null) {
   const rect = viewport?.getBoundingClientRect?.()
   const center = position || (rect ? clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2) : { x: 240, y: 180 })
   const card = galleryItemToCard(item, index)
+  if (!isVideoCard(card) && !card._manualSize) card._uniformImport=true
   card.cx = center.x - (Number(card.cw) || 260) / 2 + index * 28
   card.cy = center.y - (Number(card.ch) || 260) / 2 + index * 28
   card._libraryImported = true
@@ -16531,11 +16554,23 @@ function importSharedAssetToCanvas(item, index = 0, position = null) {
   scheduleCanvasProjectSave()
 }
 
-function importSharedAssetsToCanvas(items) {
+async function importSharedAssetsToCanvas(items) {
   if (sharedAssetLibraryActionBusy.value || !Array.isArray(items)) return
   const available = new Set(sharedAssetLibraryItems.value.map(item => String(item.id)))
   const selected = items.filter(item => available.has(String(item.id)))
-  selected.forEach(importSharedAssetToCanvas)
+  const project=activeProjectId.value
+  const fresh=selected.filter(item=>!cards.value.some(card=>String(extractStoredImageId(card))===String(item.id)))
+  const additions=fresh.map((item,index)=>({...galleryItemToCard(item,index),_libraryImported:true}))
+  for(const card of additions)await prepareImportedImage(card)
+  if(project!==activeProjectId.value||projectHydrating||projectBusy.value)return
+  if(additions.length){
+    const {width,height,positions}=importedBatchLayout(additions)
+    const view=canvasImportViewportRect(),middle=clientToWorld(view.left+view.width/2,view.top+view.height/2)
+    const center=findOpenCanvasNodeCenter(middle.x,middle.y,width,height)
+    additions.forEach((card,i)=>{card.cx=center.x-width/2+positions[i].x;card.cy=center.y-height/2+positions[i].y})
+    cards.value=compactCanvasCards([...additions,...cards.value],{persist:false})
+    scheduleCanvasProjectSave()
+  }
   const ids = new Set(selected.map(item => String(item.id)))
   setCanvasPick(cards.value.filter(card => ids.has(String(extractStoredImageId(card)))).map(card => card.id))
   canvasAssetLibraryOpen.value = false
@@ -20434,6 +20469,7 @@ async function onCanvasDrop(e) {
 }
 
 async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId = null) {
+  const importProject=activeProjectId.value
   if (!fileList?.length) return
   if (!user.value) {
     goHomeForAuth()
@@ -20467,6 +20503,7 @@ async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId =
   }
   const selectedFiles = targetCard ? targetSupported.slice(0, 1) : supported
   const preparedFiles = await prepareUploadFiles(selectedFiles, { mediaOnly: true })
+  if(importProject!==activeProjectId.value)return
   if (workflowTarget && (findCardById(targetCardId) !== targetCard || (targetCard._blankUpload && targetCard._uploading))) return
   if (!preparedFiles.length) return
   const files = preparedFiles
@@ -20511,6 +20548,12 @@ async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId =
       targetCard._uploadError = ''
       targetCard._uploading = true
       targetCard._mediaBroken = false
+      if(!video && !workflowTarget && !targetCard._manualSize){
+        targetCard._originalPixels=null
+        targetCard._pixelW=targetCard._pixelH=0
+        await prepareImportedImage(targetCard, objectUrl)
+        if(importProject!==activeProjectId.value || targetCard._objectUrl!==objectUrl)return
+      }
       if (normalizeMediaDuration(videoMetadata?.duration)) targetCard._duration = normalizeMediaDuration(videoMetadata.duration)
       batch.push({ card: targetCard, file: f })
       continue
@@ -20534,14 +20577,24 @@ async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId =
       _objectUrl: objectUrl,
       _uploading: true,
       ...(normalizeMediaDuration(videoMetadata?.duration) ? { _duration: normalizeMediaDuration(videoMetadata.duration) } : {}),
-      cx: origin.x + (i % 3) * (size.w + gap),
-      cy: origin.y + Math.floor(i / 3) * (size.h + gap),
+      cx: origin.x,
+      cy: origin.y,
       cw: size.w,
       ch: size.h,
     }
     batch.push({ card, file: f })
   }
-  if (!targetCard) cards.value.unshift(...batch.map(x => x.card))
+  if (!targetCard) {
+    const incoming=batch.map(x=>x.card)
+    for(const card of incoming)await prepareImportedImage(card,card._objectUrl)
+    if(importProject!==activeProjectId.value){
+      for(const card of incoming)URL.revokeObjectURL(card._objectUrl)
+      return
+    }
+    const {positions}=importedBatchLayout(incoming,3,gap)
+    incoming.forEach((card,i)=>{card.cx+=positions[i].x;card.cy+=positions[i].y})
+    cards.value.unshift(...incoming)
+  }
   else cards.value = cards.value.slice()
 
   await Promise.all(batch.map(({ card, file }) => rememberCanvasPendingMedia(card, file)))
@@ -20612,6 +20665,9 @@ async function importCanvasMediaFiles(fileList, clientX, clientY, targetCardId =
           _objectUrl: '',
           _blankUpload: false,
           _source: 'upload',
+          ...(!video && card._uniformImport && card._pixelW && card._pixelH ? {
+            _originalPixels:{id:item.id,width:card._pixelW,height:card._pixelH}
+          } : {}),
           ...(video && normalizeMediaDuration(item.layout?._duration, videoUploadMetadata.get(file)?.duration)
             ? { _duration: normalizeMediaDuration(item.layout?._duration, videoUploadMetadata.get(file)?.duration) }
             : {}),
@@ -22471,7 +22527,7 @@ function onCanvasCardImageLoad(card, event) {
   if (isImageNode(card) && pixelWidth > 0 && pixelHeight > 0) {
     const naturalWidth = Math.round(pixelWidth)
     const naturalHeight = Math.round(pixelHeight)
-    const size = displaySizeFromPixels(naturalWidth, naturalHeight, card.cw)
+    const size = card._uniformImport ? importedImageSize(naturalWidth,naturalHeight) : displaySizeFromPixels(naturalWidth, naturalHeight, card.cw)
     const nextRatio = ratioLabelFromPixels(naturalWidth, naturalHeight)
     const preserveManualSize = card._manualSize === true
     changed = (!preserveManualSize && (Number(card.cw) !== size.w || Number(card.ch) !== size.h)) ||

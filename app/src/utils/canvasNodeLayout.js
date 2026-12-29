@@ -59,6 +59,29 @@ export function imageNodeSize(ratio = '1:1') {
   return { w: Math.max(140, Math.round(h * (aspectW / aspectH))), h }
 }
 
+// Only newly imported photographs use this size policy. Existing layouts and
+// generated / sliced artwork keep their own width and geometry.
+export const IMPORT_IMAGE_HEIGHT = imageNodeSize('1:1').h
+export function importedImageSize(width, height) {
+  const ratio = Number(width) / Number(height)
+  const aspect = Number.isFinite(ratio) && ratio > 0 ? ratio : 1
+  return { w: Math.max(1, Math.round(IMPORT_IMAGE_HEIGHT * aspect)), h: IMPORT_IMAGE_HEIGHT }
+}
+
+export function importedBatchLayout(cards, columns = 3, gap = 24) {
+  let x = 0, y = 0, rowHeight = 0, width = 0
+  const positions = cards.map(({cw, ch}, i) => {
+    if (i && i % columns === 0) { y += rowHeight + gap; x = rowHeight = 0 }
+    const pos = {x, y}
+    rowHeight = Math.max(rowHeight, ch)
+    x += cw
+    width = Math.max(width, x)
+    x += gap
+    return pos
+  })
+  return { positions, width, height:y+rowHeight }
+}
+
 export function imageNodeSizeFromPixels(pixelWidth, pixelHeight, preferredWidth = 0) {
   const sourceWidth = Number(pixelWidth)
   const sourceHeight = Number(pixelHeight)
@@ -143,6 +166,7 @@ export function compactPromptNode(card) {
 
 export function upgradeImageNodeSize(card) {
   if (!card) return false
+  if (card._uniformImport === true) return false
   const kind = String(card.kind || card.type || '').toLowerCase()
   if (kind === 'directorstage' || kind === 'prompt' || kind === 'info' || kind === 'video' || kind === 'canvas-import-tool' || (kind === 'media' && card.mediaType === 'video')) return false
   if (card._manualSize === true) return false
